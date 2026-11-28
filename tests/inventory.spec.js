@@ -37,7 +37,7 @@ test.describe('Inventory', () => {
     const s = Date.now().toString(36);
     const api = (m, u, b) => page.evaluate(([m, u, b]) => App.api(m, u, b), [m, u, b]);
     const sup = await api('POST', '/suppliers', { name: `Filter Supplier ${s}` });
-    const mk = (tag, supplier_id) => api('POST', '/products', { sku: `SUPF-${tag}-${s}`, name: `SupFilter ${tag} ${s}`, price: 10, cost: 5, supplier_id });
+    const mk = (tag, supplier_id) => api('POST', '/products', { sku: `SUPF-${tag}-${s}`, name: `SupFilter ${tag} ${s}`, price: 10, cost: 5, supplier_id, brand: tag === 'A' ? `Brand ${s}` : null });
     const withSup = await mk('A', sup.id);
     const noSup = await mk('B', null);
 
@@ -54,6 +54,13 @@ test.describe('Inventory', () => {
     await page.locator('#inv-supplier-filter').selectOption(String(sup.id));
     await expect(page.locator(`#inv-row-${noSup.id}`)).toHaveCount(0);
     await expect(page.locator(`#inv-row-${withSup.id}`)).toBeVisible();
+    // Brand has its own column, on the branch-filtered list too
+    await expect(page.locator(`#inv-row-${withSup.id} td`).nth(3)).toHaveText(`Brand ${s}`);
+    const branchId = (await api('GET', '/branches'))[0].id;
+    await page.locator('#inv-branch-filter').selectOption(String(branchId));
+    await expect(page.locator(`#inv-row-${withSup.id} td`).nth(3)).toHaveText(`Brand ${s}`);
+    await expect(page.locator(`#inv-row-${noSup.id}`)).toHaveCount(0);
+    await page.locator('#inv-branch-filter').selectOption('');
     await page.locator('#inv-supplier-filter').selectOption('none');
     await expect(page.locator(`#inv-row-${withSup.id}`)).toHaveCount(0);
     await expect(page.locator(`#inv-row-${noSup.id}`)).toBeVisible();

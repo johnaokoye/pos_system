@@ -488,7 +488,7 @@ Object.assign(App, {
     const stockHeader = branchName ? `Stock (${branchName})` : 'Stock';
     const first = this._invTakeRows();
     return `<table class="sticky-table">
-      <thead><tr><th></th><th>SKU</th><th>Name</th><th>Category</th><th>Price</th>${this._canSeeInventoryCost() ? '<th>Cost</th>' : ''}<th>${stockHeader}</th><th>Status</th><th>Actions</th></tr></thead>
+      <thead><tr><th></th><th>SKU</th><th>Name</th><th>Brand</th><th>Category</th><th>Price</th>${this._canSeeInventoryCost() ? '<th>Cost</th>' : ''}<th>${stockHeader}</th><th>Status</th><th>Actions</th></tr></thead>
       <tbody id="inv-tbody">${first}</tbody>
     </table>
     <div id="inv-more" style="padding:10px;text-align:center;color:var(--text-muted);font-size:12px;${this._invTable.shown < products.length ? '' : 'display:none'}">
@@ -532,6 +532,7 @@ Object.assign(App, {
           <td style="width:52px">${p.image_path ? `<img src="${p.image_path}" class="prod-img-thumb" alt="" loading="lazy" decoding="async">` : `<div class="prod-img-placeholder"${canEdit ? ` onclick="App.showProductForm(${p.id})"` : ''}>📷</div>`}</td>
           <td style="font-family:monospace;font-size:12px">${p.sku}</td>
           <td class="fw-600">${p.name}${p.has_variations > 0 ? `<span class="has-vars-badge">${p.has_variations} var</span>` : ''}${p.used_of_product_id ? `<span class="badge-pill badge-purple" style="font-size:10px;margin-left:6px">Used</span>` : ''}${p.merged_into_product_id ? `<span class="badge-pill badge-secondary" style="font-size:10px;margin-left:6px" title="Merged into ${p.merged_into_sku||''}">Merged → ${p.merged_into_sku||'?'}</span>` : ''}${Number(p.consignment_qty) > 0 ? `<span class="badge-pill badge-warning" style="font-size:10px;margin-left:6px" title="${p.consignment_qty} of the stock${branchName ? ` at ${this.escapeAttr(branchName)}` : ''} belongs to a supplier (consignment)">Consignment ${Number(p.consignment_qty)}</span>` : ''}</td>
+          <td>${p.brand ? this.escapeAttr(p.brand) : '<span style="color:var(--text-muted)">—</span>'}</td>
           <td style="color:var(--text-muted)">${p.category_name || '—'}</td>
           <td>${this.fmt(p.price)}</td>
           ${showCost ? `<td style="color:var(--text-muted)">${this.fmt(p.cost)}</td>` : ''}
@@ -554,7 +555,7 @@ Object.assign(App, {
           </td>
         </tr>
         <tr id="inv-hist-${p.id}" style="display:none">
-          <td colspan="${showCost ? 9 : 8}" style="padding:0;background:var(--bg-secondary)"></td>
+          <td colspan="${showCost ? 10 : 9}" style="padding:0;background:var(--bg-secondary)"></td>
         </tr>`).join('')}`;
   },
 
