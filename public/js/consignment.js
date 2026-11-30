@@ -229,7 +229,7 @@ Object.assign(App, {
       btns.push(`<button class="btn btn-danger" onclick="App._consRejectAgreement(${a.id})">Reject</button>`);
       if (!mine) btns.push(`<button class="btn btn-success" ${a.revenue_treatment ? '' : 'disabled title="Set the revenue and GCT treatment first"'} onclick="App._consApproveAgreement(${a.id})">Approve</button>`);
     }
-    if (a.status === 'approved' && this.can('consignment_agreements')) btns.push(`<button class="btn btn-outline" onclick="App._consAgreementAction(${a.id}, 'end')">End Agreement</button>`);
+    if (a.status === 'approved' && this.can('consignment_agreements')) btns.push(`<button class="btn btn-outline" onclick="App.showConsAddItems(${a.id})">+ Add Items</button>`, `<button class="btn btn-outline" onclick="App._consAgreementAction(${a.id}, 'end')">End Agreement</button>`);
     this.showModal(`
       <div class="modal" style="max-width:760px">
         <div class="modal-header"><span class="modal-title">Consignment Agreement ${a.agreement_number}</span><div style="display:flex;gap:8px;align-items:center">${this._consBadge(a.status)}<button class="modal-close">✕</button></div></div>
@@ -255,7 +255,7 @@ Object.assign(App, {
           </div>
           <div style="font-weight:600;margin-bottom:4px">Items and agreed costs</div>
           <table style="width:100%"><thead><tr style="color:var(--text-muted);font-size:12px"><th style="text-align:left">Item</th><th style="text-align:left">Unit</th><th style="text-align:right">Cost now</th><th style="text-align:left;padding-left:12px">History (effective from)</th></tr></thead>
-            <tbody>${a.items.map(it => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 0">${esc(it.product_name)}${it.sku ? ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>` : ''}</td>
+            <tbody>${a.items.map(it => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 0">${esc(it.product_name)}${it.sku ? ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>` : ''}${it.added_at ? `<div style="font-size:11px;color:var(--text-muted)">Added ${this.fmtDate(it.added_at)}${it.added_by_name ? ` by ${esc(it.added_by_name)}` : ''}${it.added_from_grn_number ? ` (sent instead on ${esc(it.added_from_grn_number)})` : ''}</div>` : ''}</td>
               <td>${esc(it.unit_label || 'Each')}</td>
               <td style="text-align:right"><span class="fw-600">${it.current_unit_cost != null ? this.fmt(it.current_unit_cost) : '—'}</span>${Number(it.units_per) > 1 && it.current_cost != null ? `<div style="font-size:11px;color:var(--text-muted)">${this.fmt(it.current_cost)} / ${esc(it.stock_unit)}</div>` : ''}</td>
               <td style="padding-left:12px;font-size:12px">${it.costs.map(c => `${this.fmt(c.unit_cost ?? c.cost)} from ${this.fmtDate(c.effective_from)}`).join(' · ')}</td></tr>`).join('')}</tbody></table>
@@ -297,6 +297,44 @@ Object.assign(App, {
       },
     });
   },
+  // More items on an approved agreement: same item rows as the agreement form
+  // (#ca-items / .ca-item), and the date the agreed costs start.
+  async showConsAddItems(id) {
+    let a, products;
+    try { [a, products] = await Promise.all([this.api('GET', `/consignment/agreements/${id}`), this.api('GET', '/products?active=1')]); }
+    catch (e) { this.alert(e.message, 'error'); return; }
+    const on = new Set(a.items.map(i => Number(i.product_id)));
+    this._consProducts = products.filter(p => !p.is_rental && !p.is_service && !p.is_non_inventory && !on.has(Number(p.id)));
+    const today = this._storeDay(new Date());
+    const from = a.start_date && a.start_date > today ? a.start_date : today;
+    this.showModal(`
+      <div class="modal" style="max-width:720px">
+        <div class="modal-header"><span class="modal-title">Add Items to ${this.escapeAttr(a.agreement_number)}</span><button class="modal-close">✕</button></div>
+        <div class="modal-body">
+          <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${this.escapeAttr(a.supplier_name)} will consign these too, on the agreement's existing terms. Each item's agreed cost is per the unit chosen. They can be ordered and received from the date below.</p>
+          <div style="font-weight:600;font-size:13px;margin:6px 0">Items, unit and agreed cost (per that unit)</div>
+          <div id="ca-items"></div>
+          <button class="btn btn-sm btn-outline" onclick="App._consAddItemRow()">+ Add Item</button>
+          <div class="form-group" style="margin-top:12px;max-width:220px"><label>Agreed costs effective from</label><input id="ca-add-from" type="date" value="${from}"${a.start_date ? ` min="${a.start_date}"` : ''}${a.end_date ? ` max="${a.end_date}"` : ''}></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.viewConsAgreement(${a.id})">Cancel</button>
+          <button class="btn btn-primary" onclick="App._consSaveAddedItems(${a.id})">Add to Agreement</button>
+        </div>
+      </div>`);
+    this._consAddItemRow();
+  },
+
+  async _consSaveAddedItems(id) {
+    const items = [...document.querySelectorAll('.ca-item')].map(r => ({ product_id: r.querySelector('.ca-prod').value, uom_id: r.querySelector('.ca-unit')?.value || null, cost: r.querySelector('.ca-cost').value })).filter(i => i.product_id);
+    if (!items.length) { this.alert('Choose at least one item', 'error'); return; }
+    try {
+      const a = await this.api('POST', `/consignment/agreements/${id}/items`, { items, effective_from: document.getElementById('ca-add-from')?.value || undefined });
+      this.alert(`${items.length} item${items.length === 1 ? '' : 's'} added to ${a.agreement_number}`, 'success');
+      this.viewConsAgreement(id);
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
   async _consAddCost(id) {
     try {
       await this.api('POST', `/consignment/agreements/${id}/costs`, { product_id: document.getElementById('cac-prod').value, cost: document.getElementById('cac-cost').value, effective_from: document.getElementById('cac-date').value });

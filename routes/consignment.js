@@ -123,7 +123,9 @@ async function loadAgreement(id) {
   if (!a) return null;
   const today = storeToday();
   const { rows: items } = await db.execute({
-    sql: `SELECT i.id, i.product_id, i.active, i.uom_id, i.purchase_unit, i.units_per, p.name AS product_name, p.sku, ${BASE_UNIT_SQL} AS base_unit_name
+    sql: `SELECT i.id, i.product_id, i.active, i.uom_id, i.purchase_unit, i.units_per, p.name AS product_name, p.sku, ${BASE_UNIT_SQL} AS base_unit_name,
+            i.added_at, i.added_from_grn_id, (SELECT g.grn_number FROM consignment_grns g WHERE g.id = i.added_from_grn_id) AS added_from_grn_number,
+            (SELECT ae.first_name || ' ' || ae.last_name FROM employees ae WHERE ae.id = i.added_by) AS added_by_name
           FROM consignment_agreement_items i JOIN products p ON p.id = i.product_id
           WHERE i.agreement_id = ? ORDER BY p.name`,
     args: [a.id],
@@ -181,6 +183,12 @@ async function validateAgreement(b) {
   if (b.settlement_frequency && !FREQUENCIES.includes(b.settlement_frequency)) throw err(400, 'Settlement is monthly or every 14 days');
   const items = Array.isArray(b.items) ? b.items : [];
   if (!items.length) throw err(400, 'Add at least one item with its agreed cost');
+  return validateItems(items);
+}
+
+// Each line: a stocked retail item without variations, once, with an agreed
+// cost (per the line's unit, uom_id) — resolved into it.unit.
+async function validateItems(items) {
   const seen = new Set();
   for (const it of items) {
     if (!it.product_id) throw err(400, 'Each line needs an item');
@@ -193,6 +201,7 @@ async function validateAgreement(b) {
     if (!(Number(it.cost) >= 0) || it.cost === '' || it.cost == null) throw err(400, `Enter the agreed cost for ${p.name}`);
     // The unit the supplier deals in; the agreed cost is per that unit.
     try { it.unit = await resolvePurchaseUnit(db, p, it.uom_id ?? null); } catch (e) { throw err(400, e.message); }
+    it.product_name = p.name;
   }
   return items;
 }
@@ -338,6 +347,57 @@ router.post('/agreements/:id/costs', requirePermission('consignment_agreements')
     await db.execute({ sql: 'INSERT INTO consignment_agreement_costs (agreement_item_id, cost, effective_from, created_by) VALUES (?,?,?,?)', args: [it.id, perStockUnit(cost, it.units_per), effective_from, req.employee?.id || null] });
     res.json(await loadAgreement(req.params.id));
   } catch (e) { send(res, e); }
+});
+
+// More items on an approved agreement (the supplier starts consigning another
+// product). Same rule as a new agreed cost: consignment_agreements, no fresh
+// Finance approval — the agreement's terms are unchanged; each item records
+// who added it and when (added_by/added_at). Body: items [{ product_id,
+// uom_id?, cost (per that unit) }], effective_from (the cost's first day;
+// default today, not before the agreement starts or after it ends).
+// Refused for an item already on it, or on another approved agreement with
+// the same supplier (orders, the PO receive block and Move to Consignment
+// Order would not know which one it's under).
+router.post('/agreements/:id/items', requirePermission('consignment_agreements'), async (req, res) => {
+  const tx = await db.transaction('write');
+  let committed = false;
+  try {
+    const { rows: [a] } = await tx.execute({ sql: 'SELECT * FROM consignment_agreements WHERE id = ?', args: [req.params.id] });
+    if (!a) throw err(404, 'Agreement not found');
+    if (['draft', 'rejected'].includes(a.status)) throw err(400, `${a.agreement_number} is still a ${a.status} — add the items with Edit`);
+    if (a.status !== 'approved') throw err(400, `${a.agreement_number} is ${a.status} — items can be added once it's approved, and not after it has ended`);
+    const day = req.body.effective_from ? String(req.body.effective_from) : storeToday();
+    if (!isDay(day)) throw err(400, 'The effective date is not a valid date');
+    if (a.start_date && day < a.start_date) throw err(400, `The agreed cost can't start before the agreement does (${a.start_date})`);
+    if (a.end_date && day > a.end_date) throw err(400, `The agreement ends on ${a.end_date}, before that date`);
+    const items = Array.isArray(req.body.items) ? req.body.items.filter(i => i && i.product_id) : [];
+    if (!items.length) throw err(400, 'Add at least one item with its agreed cost');
+    await validateItems(items);
+    for (const it of items) {
+      const { rows: [here] } = await tx.execute({ sql: 'SELECT active FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ?', args: [a.id, it.product_id] });
+      if (here) throw err(400, `${it.product_name} is already on ${a.agreement_number}${Number(here.active) ? '' : ' (taken off it)'}`);
+      const { rows: [other] } = await tx.execute({
+        sql: `SELECT a2.agreement_number FROM consignment_agreement_items i JOIN consignment_agreements a2 ON a2.id = i.agreement_id
+              WHERE i.product_id = ? AND i.active = 1 AND a2.supplier_id = ? AND a2.id != ? AND a2.status IN ('submitted', 'approved') LIMIT 1`,
+        args: [it.product_id, a.supplier_id, a.id],
+      });
+      if (other) throw err(400, `${it.product_name} is already on ${other.agreement_number} with this supplier`);
+    }
+    for (const it of items) {
+      const u = it.unit || { uom_id: null, purchase_unit: null, units_per: 1 };
+      const r = await tx.execute({ sql: `INSERT INTO consignment_agreement_items (agreement_id, product_id, active, uom_id, purchase_unit, units_per, added_by, added_at)
+          VALUES (?,?,1,?,?,?,?,CURRENT_TIMESTAMP)`, args: [a.id, it.product_id, u.uom_id, u.purchase_unit, Number(u.units_per) || 1, req.employee?.id || null] });
+      await tx.execute({ sql: 'INSERT INTO consignment_agreement_costs (agreement_item_id, cost, effective_from, created_by) VALUES (?,?,?,?)',
+        args: [Number(r.lastInsertRowid), perStockUnit(it.cost, u.units_per), day, req.employee?.id || null] });
+    }
+    await tx.commit();
+    committed = true;
+    console.log(`[consignment] ${items.length} item(s) added to ${a.agreement_number} by employee ${req.employee?.id || '?'}`);
+    res.status(201).json(await loadAgreement(a.id));
+  } catch (e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    send(res, e);
+  }
 });
 
 router.post('/agreements/:id/end', requirePermission('consignment_agreements'), async (req, res) => {
