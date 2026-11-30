@@ -847,7 +847,7 @@ Object.assign(App, {
     const zoneStyle = `display:flex;flex-direction:column;gap:${gap}px`;
     const body = `<div style="${zoneStyle}">${zones.top}</div><div style="${zoneStyle};flex:1;justify-content:center">${zones.middle}</div><div style="${zoneStyle}">${zones.bottom}</div>`;
 
-    return `<div style="width:${w}px;min-height:${h}px;max-height:${h}px;background:#fff;border:1px solid #999;padding:${pad}px;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;gap:${gap}px;font-family:Arial,sans-serif;flex-shrink:0">${body}</div>`;
+    return `<div class="lp-label" style="width:${w}px;min-height:${h}px;max-height:${h}px;background:#fff;border:1px solid #999;padding:${pad}px;box-sizing:border-box;overflow:hidden;display:flex;flex-direction:column;gap:${gap}px;font-family:Arial,sans-serif;flex-shrink:0">${body}</div>`;
   },
 
   _lpApplyBarcodes(container) {
@@ -906,7 +906,7 @@ Object.assign(App, {
     win.document.write(`<!DOCTYPE html><html><head><meta charset="UTF-8">
 <title>Labels \u2014 ${p.name}</title>
 <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.6/dist/JsBarcode.all.min.js"><\/script>
-<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;background:#e0e0e0;padding:20px}.toolbar{background:#fff;padding:10px 16px;margin-bottom:16px;border-radius:6px;display:flex;align-items:center;gap:10px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.1)}.toolbar button{padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:500}.pbtn{background:#10703a;color:#fff}.cbtn{background:#e0e0e0;color:#333}.labels-wrap{display:flex;flex-wrap:wrap;gap:4px;background:#fff;padding:12px;border-radius:4px}@media print{body{background:#fff;padding:0}.toolbar{display:none!important}.labels-wrap{padding:0;gap:2mm}}</style>
+<style>*{box-sizing:border-box;margin:0;padding:0}body{font-family:Arial,sans-serif;background:#e0e0e0;padding:20px}.toolbar{background:#fff;padding:10px 16px;margin-bottom:16px;border-radius:6px;display:flex;align-items:center;gap:10px;font-size:13px;box-shadow:0 1px 4px rgba(0,0,0,.1)}.toolbar button{padding:6px 16px;border:none;border-radius:4px;cursor:pointer;font-size:13px;font-weight:500}.pbtn{background:#10703a;color:#fff}.cbtn{background:#e0e0e0;color:#333}.labels-wrap{display:flex;flex-wrap:wrap;gap:4px;background:#fff;padding:12px;border-radius:4px}@media print{body{background:#fff;padding:0}.toolbar{display:none!important}.labels-wrap{padding:0;gap:2mm}.lp-label{border:none!important}}</style>
 </head><body>
 <div class="toolbar">
   <strong>${p.name}</strong>
