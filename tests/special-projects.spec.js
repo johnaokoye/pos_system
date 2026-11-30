@@ -307,3 +307,38 @@ test.describe('Special Project custom items', () => {
     expect(p.revenue).toBe(102701.25);
   });
 });
+
+test.describe('Special Projects list search and filters', () => {
+  test('the list API searches item, SKU, P.O. # and notes, and filters by person, branch and invoice', async ({ page }) => {
+    const tag = `SRCH${Date.now()}`;
+    const q = await createProject(page, [{ ...line, item_no: `${tag}-SKU`, description: `Scaffold tower ${tag}` }], { po_number: `PO-${tag}`, notes: `site ${tag} notes` });
+    const ids = async params => (await api(page, 'GET', `/quotations?quote_type=special_project&limit=500&${params}`)).map(r => r.id);
+    for (const term of [`${tag}-SKU`, `Scaffold tower ${tag}`, `PO-${tag}`, `site ${tag}`, q.quote_number]) {
+      expect(await ids(`q=${encodeURIComponent(term)}`)).toContain(q.id);
+    }
+    expect(await ids(`q=${tag}nothing`)).toEqual([]);
+    expect(await ids(`q=${tag}&employee_id=1`)).toContain(q.id);
+    expect(await ids(`q=${tag}&employee_id=999999`)).toEqual([]);
+    expect(await ids(`q=${tag}&branch_id=1`)).toContain(q.id);
+    expect(await ids(`q=${tag}&branch_id=999999`)).toEqual([]);
+    expect(await ids(`q=${tag}&converted=0`)).toContain(q.id);
+    expect(await ids(`q=${tag}&converted=1`)).toEqual([]);
+  });
+
+  test('the search box finds a project beyond the latest ones, and filters stay after a reload', async ({ page }) => {
+    const tag = `UISRCH${Date.now()}`;
+    const q = await createProject(page, [{ ...line, item_no: tag }]);
+    await page.evaluate(() => { App._spFilters = null; App.showSection('special-projects'); });
+    await page.fill('#sp-q', tag);
+    await expect(page.locator('#sp-tbody tr')).toHaveCount(1);
+    await expect(page.locator('#sp-tbody')).toContainText(q.quote_number);
+    await expect(page.locator('#sp-count')).toContainText('1 project');
+
+    await page.evaluate(() => App.renderSpecialProjects());
+    await expect(page.locator('#sp-q')).toHaveValue(tag);
+    await expect(page.locator('#sp-tbody tr')).toHaveCount(1);
+
+    await page.click('button:has-text("Clear")');
+    await expect(page.locator('#sp-q')).toHaveValue('');
+  });
+});

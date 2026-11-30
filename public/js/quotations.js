@@ -150,9 +150,17 @@ Object.assign(App, {
     if (this.section === 'special-orders') return this.renderSpecialOrders();
     const c = document.getElementById('content');
     if (this.section === 'special-projects') c.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
-    const projects = await this.api('GET', '/quotations?quote_type=special_project&limit=100');
+    // Filters survive a re-render (after approving, converting, …) until cleared.
+    const f = this._spFilters = Object.assign({ q: '', status: '', employee_id: '', branch_id: '', start: '', end: '', converted: '', special: false }, this._spFilters || {});
+    const [projects, employees, branches] = await Promise.all([
+      this.api('GET', `/quotations?${this._spListParams(f)}`),
+      this.api('GET', '/employees').catch(() => []),
+      this.api('GET', '/branches').catch(() => this.currentUser.branches || []),
+    ]);
     if (this.section !== 'special-projects') return;
-    this._specialProjectsAll = projects;
+    const esc = v => this.escapeAttr(v ?? '');
+    const sel = (a, b) => String(a) === String(b) ? ' selected' : '';
+    const staff = [...employees].sort((a, b) => (b.active - a.active) || `${a.first_name} ${a.last_name}`.localeCompare(`${b.first_name} ${b.last_name}`));
     c.innerHTML = `
       <div class="section-header">
         <h2>Special Projects</h2>
@@ -162,35 +170,95 @@ Object.assign(App, {
         </div>
       </div>
       <p style="font-size:12px;color:var(--text-muted);margin:-8px 0 14px">Custom quotes/invoices for one-off jobs — free-form pricing, needs a supervisor's approval before it can go to the customer.</p>
-      <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center">
-        <select id="sp-list-status" onchange="App.filterSpecialProjectsList()" style="width:170px">
-          <option value="">All Statuses</option>
-          ${Object.entries(this._spStatusLabels).map(([k,l]) => `<option value="${k}">${l}</option>`).join('')}
-        </select>
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text)">
-          <input type="checkbox" id="sp-list-special" onchange="App.filterSpecialProjectsList()" style="width:16px;height:16px;cursor:pointer">
-          Special orders only
-        </label>
+      <div class="card" style="padding:12px 14px;margin-bottom:14px">
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+          <div style="flex:1 1 280px">
+            <label style="font-size:11px">Search</label>
+            <input type="search" id="sp-q" value="${esc(f.q)}" placeholder="Quote #, customer, phone, P.O. #, invoice #, item, SKU, notes…" oninput="App._spSearchSoon()" onkeydown="if(event.key==='Enter')App.filterSpecialProjectsList()">
+          </div>
+          <div><label style="font-size:11px">Status</label>
+            <select id="sp-list-status" onchange="App.filterSpecialProjectsList()" style="width:160px">
+              <option value="">All Statuses</option>
+              ${Object.entries(this._spStatusLabels).map(([k,l]) => `<option value="${k}"${sel(k, f.status)}>${l}</option>`).join('')}
+            </select></div>
+          <div><label style="font-size:11px">Prepared By</label>
+            <select id="sp-employee" onchange="App.filterSpecialProjectsList()" style="width:170px">
+              <option value="">Anyone</option>
+              ${staff.map(e => `<option value="${e.id}"${sel(e.id, f.employee_id)}>${esc(`${e.first_name} ${e.last_name}`)}${e.active ? '' : ' (inactive)'}</option>`).join('')}
+            </select></div>
+          <div><label style="font-size:11px">Branch</label>
+            <select id="sp-branch" onchange="App.filterSpecialProjectsList()" style="width:150px">
+              <option value="">All Branches</option>
+              ${this._reportBranchOptions(branches.map(b => ({ active: 1, ...b })), f.branch_id)}
+            </select></div>
+          <div><label style="font-size:11px">From</label><input type="date" id="sp-start" value="${esc(f.start)}" onchange="App.filterSpecialProjectsList()" style="width:140px"></div>
+          <div><label style="font-size:11px">To</label><input type="date" id="sp-end" value="${esc(f.end)}" onchange="App.filterSpecialProjectsList()" style="width:140px"></div>
+          <div><label style="font-size:11px">Invoice</label>
+            <select id="sp-converted" onchange="App.filterSpecialProjectsList()" style="width:140px">
+              <option value="">Any</option>
+              <option value="1"${sel('1', f.converted)}>Invoiced</option>
+              <option value="0"${sel('0', f.converted)}>Not invoiced</option>
+            </select></div>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text);padding-bottom:8px">
+            <input type="checkbox" id="sp-list-special" onchange="App.filterSpecialProjectsList()" style="width:16px;height:16px;cursor:pointer"${f.special ? ' checked' : ''}>
+            Special orders only
+          </label>
+          <button class="btn btn-secondary btn-sm" style="margin-bottom:4px" onclick="App._spClearFilters()">Clear</button>
+        </div>
       </div>
       <div class="card">
+        <div id="sp-count" style="font-size:12px;color:var(--text-muted);padding:10px 14px 0">${this._spCountText(projects)}</div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Quotation #</th><th>Customer</th><th>Employee</th><th>Total</th><th>Status</th><th>Invoice #</th><th>Date</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Quotation #</th><th>Customer</th><th>Employee</th><th>Branch</th><th>Total</th><th>Status</th><th>Invoice #</th><th>Date</th><th>Actions</th></tr></thead>
             <tbody id="sp-tbody">${this.buildSpecialProjectRows(projects)}</tbody>
           </table>
         </div>
       </div>`;
   },
 
+  _SP_LIST_LIMIT: 500,
+
+  _spListParams(f) {
+    const p = new URLSearchParams({ quote_type: 'special_project', limit: String(this._SP_LIST_LIMIT) });
+    if (f.q && f.q.trim()) p.set('q', f.q.trim());
+    if (f.status) p.set('status', f.status);
+    if (f.employee_id) p.set('employee_id', f.employee_id);
+    if (f.branch_id) p.set('branch_id', f.branch_id);
+    if (f.start) p.set('start', f.start);
+    if (f.end) p.set('end', f.end);
+    if (f.converted) p.set('converted', f.converted);
+    if (f.special) p.set('special_order', '1');
+    return p.toString();
+  },
+
+  _spCountText(projects) {
+    const total = projects.reduce((s, p) => s + (Number(p.total) || 0), 0);
+    const more = projects.length >= this._SP_LIST_LIMIT ? ` — showing the latest ${this._SP_LIST_LIMIT}; narrow the search to see older ones` : '';
+    return `${projects.length} project${projects.length === 1 ? '' : 's'} · ${this.fmt(total)}${more}`;
+  },
+
+  _spSearchSoon() {
+    clearTimeout(this._spSearchTimer);
+    this._spSearchTimer = setTimeout(() => this.filterSpecialProjectsList(), 350);
+  },
+
+  _spClearFilters() {
+    this._spFilters = null;
+    this.renderSpecialProjects();
+  },
+
   buildSpecialProjectRows(projects) {
-    if (!projects.length) return '<tr><td colspan="8" class="empty-state">No special projects found</td></tr>';
+    if (!projects.length) return '<tr><td colspan="9" class="empty-state">No special projects found</td></tr>';
     const canManage = this.can('special_projects');
     const canApprove = this.can('special_projects_approve');
+    const esc = v => this.escapeAttr(v ?? '');
     return projects.map(p => `
       <tr>
-        <td class="fw-600">${p.quote_number}${p.is_special_order ? ` <span class="badge-pill badge-purple" style="font-size:10px" title="Includes Q items — things Purchasing has to order">SPECIAL ORDER</span>` : ''}</td>
-        <td>${p.customer_name || '<em style="color:#999">No Customer</em>'}</td>
-        <td>${p.employee_name||'-'}</td>
+        <td class="fw-600">${p.quote_number}${p.is_special_order ? ` <span class="badge-pill badge-purple" style="font-size:10px" title="Includes Q items — things Purchasing has to order">SPECIAL ORDER</span>` : ''}${p.po_number ? `<div style="font-size:11px;color:var(--text-muted);font-weight:normal">P.O. ${esc(p.po_number)}</div>` : ''}</td>
+        <td>${p.customer_name ? esc(p.customer_name) : '<em style="color:#999">No Customer</em>'}</td>
+        <td>${esc(p.employee_name) || '-'}</td>
+        <td style="font-size:12px;color:var(--text-muted)">${esc(p.branch_name) || '—'}</td>
         <td class="fw-600">${this.fmt(p.total)}</td>
         <td><span class="badge-pill ${this._spStatusBadge[p.status]||'badge-info'}">${this._spStatusLabels[p.status]||p.status}</span></td>
         <td>${p.converted_tx_number ? `<a href="#" style="font-family:monospace;font-size:12px;color:var(--primary);text-decoration:none;font-weight:600" onclick="event.preventDefault();App.viewTransaction(${p.converted_to_tx})">${p.converted_tx_number}</a>` : '<span style="color:var(--text-muted)">—</span>'}</td>
@@ -207,12 +275,24 @@ Object.assign(App, {
       </tr>`).join('');
   },
 
-  filterSpecialProjectsList() {
-    const status = document.getElementById('sp-list-status')?.value || '';
-    const specialOnly = document.getElementById('sp-list-special')?.checked || false;
-    const filtered = (this._specialProjectsAll||[]).filter(p => (!status || p.status === status) && (!specialOnly || p.is_special_order));
+  // Reads the filter bar and reloads the list from the server, so the search
+  // covers every project, not just the ones already on screen.
+  async filterSpecialProjectsList() {
+    const val = id => document.getElementById(id)?.value || '';
+    const f = this._spFilters = {
+      q: val('sp-q'), status: val('sp-list-status'), employee_id: val('sp-employee'), branch_id: val('sp-branch'),
+      start: val('sp-start'), end: val('sp-end'), converted: val('sp-converted'),
+      special: document.getElementById('sp-list-special')?.checked || false,
+    };
+    const seq = this._spListSeq = (this._spListSeq || 0) + 1;
+    let projects;
+    try { projects = await this.api('GET', `/quotations?${this._spListParams(f)}`); }
+    catch (e) { return this.alert(e.message, 'error'); }
+    if (seq !== this._spListSeq) return; // a newer search already answered
     const tbody = document.getElementById('sp-tbody');
-    if (tbody) tbody.innerHTML = this.buildSpecialProjectRows(filtered);
+    if (tbody) tbody.innerHTML = this.buildSpecialProjectRows(projects);
+    const count = document.getElementById('sp-count');
+    if (count) count.textContent = this._spCountText(projects);
   },
 
   // ─── Special Orders ─────────────────────────────────────────────────────

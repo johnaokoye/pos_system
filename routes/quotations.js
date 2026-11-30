@@ -55,7 +55,7 @@ const canSeeSpecialProjects = req => can(req.employee && req.employee.permission
 
 router.get('/', async (req, res) => {
   try {
-    const { status, customer_id, quote_number, quote_type, start, end, special_order, limit = 100 } = req.query;
+    const { status, customer_id, quote_number, quote_type, start, end, special_order, q: search, employee_id, branch_id, converted, limit = 100 } = req.query;
     let sql = `SELECT q.*, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE 1=1`;
     const params = [];
     if (status) { sql += ' AND q.status = ?'; params.push(status); }
@@ -65,6 +65,22 @@ router.get('/', async (req, res) => {
     if (start) { sql += ' AND date(q.created_at, ?) >= ?'; params.push(storeOffsetModifier(), start); }
     if (end) { sql += ' AND date(q.created_at, ?) <= ?'; params.push(storeOffsetModifier(), end); }
     if (special_order === '1') { sql += ` AND ${IS_SPECIAL_ORDER_SQL}`; }
+    // Free-text search (Special Projects list): quote #, customer (name,
+    // business name, account #, phone), customer P.O. #, notes, the invoice it
+    // became, who prepared it, and any line's item name or SKU.
+    if (search && String(search).trim()) {
+      const like = `%${String(search).trim()}%`;
+      sql += ` AND (q.quote_number LIKE ? OR q.po_number LIKE ? OR q.notes LIKE ? OR t.transaction_number LIKE ?
+        OR (c.first_name || ' ' || c.last_name) LIKE ? OR c.business_name LIKE ? OR c.customer_number LIKE ? OR c.phone LIKE ?
+        OR (e.first_name || ' ' || e.last_name) LIKE ?
+        OR EXISTS (SELECT 1 FROM quotation_items sqi2 WHERE sqi2.quote_id = q.id AND (sqi2.product_name LIKE ? OR sqi2.sku LIKE ?)))`;
+      params.push(like, like, like, like, like, like, like, like, like, like, like);
+    }
+    // Prepared by: the quote's employee, or the salesperson it was first raised by.
+    if (employee_id) { sql += ' AND (q.employee_id = ? OR q.original_employee_id = ?)'; params.push(Number(employee_id), Number(employee_id)); }
+    if (branch_id) { sql += ' AND q.branch_id = ?'; params.push(Number(branch_id)); }
+    if (converted === '1') { sql += ' AND q.converted_to_tx IS NOT NULL'; }
+    else if (converted === '0') { sql += ' AND q.converted_to_tx IS NULL'; }
     // Special Projects stay invisible to anyone without special_projects/
     // special_projects_approve, even in the unfiltered list — "only a few
     // people" means they don't show up at all, not just that they can't be
@@ -73,7 +89,7 @@ router.get('/', async (req, res) => {
     // for them too — correct, they shouldn't see internal special projects.
     if (!canSeeSpecialProjects(req)) { sql += " AND q.quote_type != 'special_project'"; }
     sql += ' ORDER BY q.created_at DESC LIMIT ?';
-    params.push(parseInt(limit));
+    params.push(Math.min(1000, Math.max(1, parseInt(limit) || 100)));
     const { rows } = await db.execute({ sql, args: params });
     for (const r of rows) if (r.quote_type === 'rental') r.total = rentalQuoteSummary(r).total;
     res.json(rows);
