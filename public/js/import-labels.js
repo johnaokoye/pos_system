@@ -822,7 +822,8 @@ Object.assign(App, {
       if (k === 'name' && fields.name && p.name)
         return `<div style="${ta}font-weight:700;font-size:${Math.round(b*1.3)}px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.25">${p.name}</div>`;
       if (k === 'sku' && fields.sku && p.sku)
-        return `<div style="${ta}font-size:${b}px;font-family:monospace;color:#444;line-height:1.2">SKU: ${p.sku}</div>`;
+        // The SKU is what staff read off the shelf: large, heavy and black, no "SKU:" prefix.
+        return `<div style="${ta}font-size:${Math.round(b*1.7)}px;font-weight:900;font-family:Arial,Helvetica,sans-serif;color:#000;letter-spacing:0.02em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.15">${p.sku}</div>`;
       if (k === 'barcode' && fields.barcode && p.barcode)
         return `<svg class="lp-bc" data-value="${p.barcode}" style="display:block;flex-shrink:0;${barcodeMargin}" height="${Math.max(18, Math.round(28*sc))}"></svg>`;
       if (k === 'price' && fields.price)
