@@ -153,6 +153,21 @@ router.post('/', async (req, res) => {
     if (!items || items.length === 0) return res.status(400).json({ error: 'No items in purchase request' });
     if (!REQUEST_TYPES.includes(request_type)) return res.status(400).json({ error: 'Invalid request_type' });
 
+    // Same form sent again (double click, or a retry after a later step
+    // failed): hand back the request it already made instead of a duplicate.
+    const clientKey = String(req.body.client_key || '').trim().slice(0, 100) || null;
+    const existing = async () => {
+      if (!clientKey) return null;
+      const { rows: [pr] } = await db.execute({ sql: PR_SELECT + ' WHERE pr.client_key = ?', args: [clientKey] });
+      if (!pr) return null;
+      const { rows: prItems } = await db.execute({ sql: 'SELECT * FROM purchase_request_items WHERE pr_id = ?', args: [pr.id] });
+      pr.items = prItems;
+      pr.already_created = true;
+      return pr;
+    };
+    const again = await existing();
+    if (again) return res.json(again);
+
     const pr_number = await nextNumber(db, 'purchase_requests', 'pr_number', 'PR-', 6);
     let processedItems;
     try { processedItems = await processPRItems(items, request_type); }
@@ -162,11 +177,11 @@ router.post('/', async (req, res) => {
     let committed = false;
     try {
       const result = await tx.execute({
-        sql: 'INSERT INTO purchase_requests (pr_number, branch_id, employee_id, department, notes, internal_notes, required_date, request_type, supplier_id, currency, is_online_purchase, tax_rate, tax_amount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        sql: 'INSERT INTO purchase_requests (pr_number, branch_id, employee_id, department, notes, internal_notes, required_date, request_type, supplier_id, currency, is_online_purchase, tax_rate, tax_amount, client_key) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         // The requester is whoever raises it (the form doesn't send one).
         args: [pr_number, branch_id||null, employee_id||req.employee?.id||null, department||null, notes||null, String(req.body.internal_notes || '').trim() || null, required_date||null,
                request_type, supplier_id||null, currency||null, is_online_purchase?1:0,
-               parseFloat(tax_rate)||0, parseFloat(tax_amount)||0]
+               parseFloat(tax_rate)||0, parseFloat(tax_amount)||0, clientKey]
       });
       const prId = Number(result.lastInsertRowid);
       for (const item of processedItems) {
@@ -186,6 +201,11 @@ router.post('/', async (req, res) => {
       // throws and would crash the process (unhandled rejection), so only
       // roll back if the commit itself never happened.
       if (!committed) await tx.rollback();
+      // Two copies of the same form at once: the other one won the key.
+      if (!committed && clientKey && /UNIQUE/i.test(e.message) && /client_key/i.test(e.message)) {
+        const won = await existing();
+        if (won) return res.json(won);
+      }
       res.status(committed ? 500 : 400).json({ error: e.message });
     }
   } catch(e) { res.status(500).json({ error: e.message }); }

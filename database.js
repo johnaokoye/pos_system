@@ -3894,6 +3894,11 @@ async function _init() {
     )`,
     // A purchase request raised for a Shop Use request's stock shortage.
     'ALTER TABLE purchase_requests ADD COLUMN shop_use_request_id INTEGER REFERENCES shop_use_requests(id)',
+    // One key per opened PR form (POST /purchase-requests client_key): a second
+    // POST with the same key — a double click while documents upload, or a
+    // retry after the submit step failed — returns the request already made.
+    'ALTER TABLE purchase_requests ADD COLUMN client_key TEXT',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_requests_client_key ON purchase_requests(client_key) WHERE client_key IS NOT NULL',
     // Cycle counts allow for stock that moves while a count is open: each
     // upload line records the system on-hand when it was saved, and the line's
     // variance is measured against that (expected_at_count) rather than the

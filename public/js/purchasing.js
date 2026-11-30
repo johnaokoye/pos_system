@@ -303,6 +303,11 @@ Object.assign(App, {
     const currencies = ['USD','EUR','GBP','CAD','AUD','JMD','TTD','BBD','GYD','BSD','HTG','MXN','CNY','JPY','INR','NGN','GHS','KES','ZAR'];
     if (!currencies.includes(defaultCurrency)) currencies.unshift(defaultCurrency);
     this._editingPRId = editId || null;
+    // One key per new form: the server returns the request already made if
+    // this form is sent twice (see savePR). Not crypto.randomUUID — it's
+    // missing on plain-http LAN addresses.
+    this._prClientKey = editId ? null : `pr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
+    this._prSaving = false;
     const pr = editId ? await this.api('GET', `/purchase-requests/${editId}`) : null;
     const prCurrency = (pr && pr.currency) || defaultCurrency;
     // Match the PR's own department to the list loosely (older PRs were free
@@ -395,8 +400,8 @@ Object.assign(App, {
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-outline" onclick="App.savePR('draft')">${editId ? 'Save Changes' : 'Save Draft'}</button>
-          <button class="btn btn-primary" onclick="App.savePR('submitted')">Submit Request</button>
+          <button class="btn btn-outline pr-save-btn" onclick="App.savePR('draft')">${editId ? 'Save Changes' : 'Save Draft'}</button>
+          <button class="btn btn-primary pr-save-btn" onclick="App.savePR('submitted')">Submit Request</button>
         </div>
       </div>`);
     this._prAllProducts = products;
@@ -814,6 +819,16 @@ Object.assign(App, {
     const taxable = items.reduce((s, i) => s + (i.tax_exempt ? 0 : i.unit_cost * i.quantity), 0);
     const tax_amount = parseFloat((taxable * taxRate / 100).toFixed(2));
 
+    // One save at a time: a second click while this one (often a slow
+    // document upload) is still going used to create a second request.
+    if (this._prSaving) return;
+    this._prSaving = true;
+    const btns = [...document.querySelectorAll('.pr-save-btn')];
+    const labels = btns.map(b => b.textContent);
+    btns.forEach(b => { b.disabled = true; });
+    const busy = text => { const b = btns[initialStatus === 'submitted' ? 1 : 0]; if (b) b.textContent = text; };
+    busy('Saving…');
+    const wasEditing = !!this._editingPRId;
     try {
       const payload = {
         branch_id: branch_id||null, department: department||null, notes: notes||null,
@@ -824,23 +839,37 @@ Object.assign(App, {
       };
       const pr = this._editingPRId
         ? await this.api('PUT', `/purchase-requests/${this._editingPRId}`, payload)
-        : await this.api('POST', '/purchase-requests', payload);
+        : await this.api('POST', '/purchase-requests', { ...payload, client_key: this._prClientKey });
+      // From here on this form edits that request: if a later step fails and
+      // the user clicks again, it's updated, never created a second time.
+      this._editingPRId = pr.id;
       // Documents picked on the form go up once the request exists. The
       // request itself is saved either way; a failed file is reported.
-      const files = [...(document.getElementById('pr-files')?.files || [])];
+      const fileInput = document.getElementById('pr-files');
+      const files = [...(fileInput?.files || [])];
       let uploadError = null;
       if (files.length) {
+        busy(`Uploading ${files.length} document${files.length === 1 ? '' : 's'}…`);
         try { await this._uploadPRFiles(pr.id, files, document.getElementById('pr-files-type').value); }
         catch (e) { uploadError = e.message; }
+        if (fileInput) fileInput.value = ''; // never sent twice on a retry
       }
-      if (initialStatus === 'submitted') {
+      if (initialStatus === 'submitted' && pr.status !== 'submitted') {
+        busy('Submitting…');
         await this.api('PATCH', `/purchase-requests/${pr.id}/status`, { status: 'submitted' });
       }
+      this._prSaving = false;
       this.closeModal();
-      this.alert(this._editingPRId ? 'Purchase request updated' : 'Purchase request created');
+      this.alert(wasEditing ? 'Purchase request updated' : `Purchase request ${pr.pr_number} created`);
       this.renderPurchasing('requests');
       if (uploadError) this.alert(`Request saved, but a document didn't upload — ${uploadError}. Add it from the request's View screen.`, 'error');
-    } catch(e) { this.alert(e.message, 'error'); }
+    } catch(e) {
+      this._prSaving = false;
+      btns.forEach((b, i) => { b.disabled = false; b.textContent = labels[i]; });
+      // Saved, then a later step failed: the buttons now update that request.
+      if (!wasEditing && this._editingPRId && btns[0]) btns[0].textContent = 'Save Changes';
+      this.alert(e.message, 'error');
+    }
   },
 
   // A converted PR's PO number, as a link that opens the PO — only for
