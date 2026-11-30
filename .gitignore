@@ -21,6 +21,8 @@ uploads/shop-use-attachments/*
 uploads/shop-use-signatures/*
 uploads/ap-payment-attachments/*
 uploads/payment-advices/*
+uploads/rental-photos/*
+uploads/wo-attachments/*
 !uploads/products/.gitkeep
 !uploads/po-attachments/.gitkeep
 !uploads/branding/.gitkeep
@@ -33,6 +35,8 @@ uploads/payment-advices/*
 !uploads/quote-attachments/.gitkeep
 !uploads/approval-signatures/.gitkeep
 !uploads/payment-request-attachments/.gitkeep
+!uploads/rental-photos/.gitkeep
+!uploads/wo-attachments/.gitkeep
 .env
 .vercel
 test-results/
