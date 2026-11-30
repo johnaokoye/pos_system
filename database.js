@@ -3814,6 +3814,16 @@ async function _init() {
     'ALTER TABLE consignment_agreement_items ADD COLUMN added_from_grn_id INTEGER REFERENCES consignment_grns(id)',
     'ALTER TABLE consignment_agreement_items ADD COLUMN added_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE consignment_agreement_items ADD COLUMN added_at DATETIME',
+    // Items added to an approved agreement wait for Finance (active = 0 until
+    // then): approval_status pending|approved|rejected, NULL = on it from the
+    // start (approved with the agreement).
+    'ALTER TABLE consignment_agreement_items ADD COLUMN approval_status TEXT',
+    'ALTER TABLE consignment_agreement_items ADD COLUMN approved_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE consignment_agreement_items ADD COLUMN approved_at DATETIME',
+    'ALTER TABLE consignment_agreement_items ADD COLUMN approval_signature TEXT',
+    'ALTER TABLE consignment_agreement_items ADD COLUMN rejected_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE consignment_agreement_items ADD COLUMN rejected_at DATETIME',
+    'ALTER TABLE consignment_agreement_items ADD COLUMN rejection_reason TEXT',
     'ALTER TABLE direct_receipts ADD COLUMN po_id INTEGER REFERENCES purchase_orders(id)',
     'ALTER TABLE direct_receipts ADD COLUMN po_linked_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE direct_receipts ADD COLUMN po_linked_at DATETIME',

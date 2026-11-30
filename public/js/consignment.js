@@ -54,7 +54,7 @@ Object.assign(App, {
       <thead><tr><th>Agreement #</th><th>Supplier</th><th>From</th><th>To</th><th>Items</th><th>Revenue</th><th>Status</th></tr></thead>
       <tbody>${rows.length ? rows.map(a => `<tr style="cursor:pointer" onclick="App.viewConsAgreement(${a.id})">
         <td class="fw-600">${a.agreement_number}</td><td>${this.escapeAttr(a.supplier_name)}</td><td>${this.fmtDate(a.start_date)}</td><td>${a.end_date ? this.fmtDate(a.end_date) : '—'}</td>
-        <td>${a.item_count}</td><td>${a.revenue_treatment ? (a.revenue_treatment === 'principal' ? 'Principal' : 'Agent') : '<span style="color:var(--text-muted)">not set</span>'}</td><td>${this._consBadge(a.status)}</td></tr>`).join('')
+        <td>${a.item_count}${Number(a.pending_item_count) ? ` <span class="badge-pill badge-warning" style="font-size:10px" title="Items added since approval, waiting for Finance">+${a.pending_item_count} awaiting Finance</span>` : ''}</td><td>${a.revenue_treatment ? (a.revenue_treatment === 'principal' ? 'Principal' : 'Agent') : '<span style="color:var(--text-muted)">not set</span>'}</td><td>${this._consBadge(a.status)}</td></tr>`).join('')
         : '<tr><td colspan="7" class="empty-state">No consignment agreements yet</td></tr>'}</tbody></table></div></div>`;
   },
 
@@ -253,14 +253,17 @@ Object.assign(App, {
               <div class="form-group"><label>Finance notes</label><input id="caf-notes" value="${esc(a.finance_notes)}"></div>
               <button class="btn btn-sm btn-primary" onclick="App._consSetFinance(${a.id})">Save Treatment</button>` : ''}
           </div>
+          ${a.pending_item_count ? `<div style="background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:10px 12px;margin-bottom:10px">
+            <strong>${a.pending_item_count} added item${a.pending_item_count === 1 ? '' : 's'} waiting for Finance.</strong> ${a.pending_item_count === 1 ? 'It' : 'They'} can't be ordered or received until approved.
+            ${fin && a.status === 'approved' ? `<div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-sm btn-success" onclick="App._consApproveAddedItems(${a.id})">Approve ticked items</button><button class="btn btn-sm btn-danger" onclick="App._consRejectAddedItems(${a.id})">Reject ticked items</button></div>` : ''}</div>` : ''}
           <div style="font-weight:600;margin-bottom:4px">Items and agreed costs</div>
           <table style="width:100%"><thead><tr style="color:var(--text-muted);font-size:12px"><th style="text-align:left">Item</th><th style="text-align:left">Unit</th><th style="text-align:right">Cost now</th><th style="text-align:left;padding-left:12px">History (effective from)</th></tr></thead>
-            <tbody>${a.items.map(it => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 0">${esc(it.product_name)}${it.sku ? ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>` : ''}${it.added_at ? `<div style="font-size:11px;color:var(--text-muted)">Added ${this.fmtDate(it.added_at)}${it.added_by_name ? ` by ${esc(it.added_by_name)}` : ''}${it.added_from_grn_number ? ` (sent instead on ${esc(it.added_from_grn_number)})` : ''}</div>` : ''}</td>
+            <tbody>${a.items.map(it => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 0">${esc(it.product_name)}${it.sku ? ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>` : ''}${it.added_at ? `<div style="font-size:11px;color:var(--text-muted)">Added ${this.fmtDate(it.added_at)}${it.added_by_name ? ` by ${esc(it.added_by_name)}` : ''}${it.added_from_grn_number ? ` (sent instead on ${esc(it.added_from_grn_number)})` : ''}${it.approval_status === 'approved' && it.item_approved_by_name ? ` · approved by ${esc(it.item_approved_by_name)} ${this.fmtDate(it.approved_at)}` : ''}</div>` : ''}${this._consItemApprovalHtml(it, fin)}</td>
               <td>${esc(it.unit_label || 'Each')}</td>
               <td style="text-align:right"><span class="fw-600">${it.current_unit_cost != null ? this.fmt(it.current_unit_cost) : '—'}</span>${Number(it.units_per) > 1 && it.current_cost != null ? `<div style="font-size:11px;color:var(--text-muted)">${this.fmt(it.current_cost)} / ${esc(it.stock_unit)}</div>` : ''}</td>
               <td style="padding-left:12px;font-size:12px">${it.costs.map(c => `${this.fmt(c.unit_cost ?? c.cost)} from ${this.fmtDate(c.effective_from)}`).join(' · ')}</td></tr>`).join('')}</tbody></table>
           ${a.status === 'approved' && this.can('consignment_agreements') ? `<div class="input-row" style="margin-top:10px;align-items:flex-end">
-            <div class="form-group"><label>New agreed cost for</label><select id="cac-prod">${a.items.map(it => `<option value="${it.product_id}">${esc(it.product_name)} — per ${esc(it.unit_label || 'Each')}</option>`).join('')}</select></div>
+            <div class="form-group"><label>New agreed cost for</label><select id="cac-prod">${a.items.filter(it => it.active).map(it => `<option value="${it.product_id}">${esc(it.product_name)} — per ${esc(it.unit_label || 'Each')}</option>`).join('')}</select></div>
             <div class="form-group"><label>Cost (per the item's unit)</label><input id="cac-cost" type="number" step="0.01" min="0" style="width:120px"></div>
             <div class="form-group"><label>Effective from</label><input id="cac-date" type="date"></div>
             <div class="form-group"><button class="btn btn-sm btn-outline" onclick="App._consAddCost(${a.id})">Add Cost</button></div></div>` : ''}
@@ -303,7 +306,7 @@ Object.assign(App, {
     let a, products;
     try { [a, products] = await Promise.all([this.api('GET', `/consignment/agreements/${id}`), this.api('GET', '/products?active=1')]); }
     catch (e) { this.alert(e.message, 'error'); return; }
-    const on = new Set(a.items.map(i => Number(i.product_id)));
+    const on = new Set(a.items.filter(i => i.approval_status !== 'rejected').map(i => Number(i.product_id)));
     this._consProducts = products.filter(p => !p.is_rental && !p.is_service && !p.is_non_inventory && !on.has(Number(p.id)));
     const today = this._storeDay(new Date());
     const from = a.start_date && a.start_date > today ? a.start_date : today;
@@ -311,7 +314,7 @@ Object.assign(App, {
       <div class="modal" style="max-width:720px">
         <div class="modal-header"><span class="modal-title">Add Items to ${this.escapeAttr(a.agreement_number)}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${this.escapeAttr(a.supplier_name)} will consign these too, on the agreement's existing terms. Each item's agreed cost is per the unit chosen. They can be ordered and received from the date below.</p>
+          <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${this.escapeAttr(a.supplier_name)} will consign these too, on the agreement's existing terms. Each item's agreed cost is per the unit chosen. Finance approves them before they can be ordered or received; the costs apply from the date below.</p>
           <div style="font-weight:600;font-size:13px;margin:6px 0">Items, unit and agreed cost (per that unit)</div>
           <div id="ca-items"></div>
           <button class="btn btn-sm btn-outline" onclick="App._consAddItemRow()">+ Add Item</button>
@@ -319,7 +322,7 @@ Object.assign(App, {
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.viewConsAgreement(${a.id})">Cancel</button>
-          <button class="btn btn-primary" onclick="App._consSaveAddedItems(${a.id})">Add to Agreement</button>
+          <button class="btn btn-primary" onclick="App._consSaveAddedItems(${a.id})">Send to Finance</button>
         </div>
       </div>`);
     this._consAddItemRow();
@@ -330,7 +333,53 @@ Object.assign(App, {
     if (!items.length) { this.alert('Choose at least one item', 'error'); return; }
     try {
       const a = await this.api('POST', `/consignment/agreements/${id}/items`, { items, effective_from: document.getElementById('ca-add-from')?.value || undefined });
-      this.alert(`${items.length} item${items.length === 1 ? '' : 's'} added to ${a.agreement_number}`, 'success');
+      this.alert(`${items.length} item${items.length === 1 ? '' : 's'} sent to Finance for ${a.agreement_number}`, 'success');
+      this.viewConsAgreement(id);
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
+  // Status line for an item added after approval: waiting for Finance (with a
+  // tick box for Finance, not on their own additions) or turned down.
+  _consItemApprovalHtml(it, fin) {
+    if (it.approval_status === 'pending') {
+      const own = Number(it.added_by) === Number(this.currentUser?.id);
+      const box = fin ? (own ? '<span style="font-size:11px;color:var(--text-muted)"> (you added it — someone else approves)</span>'
+        : ` <label style="font-weight:400;font-size:12px"><input type="checkbox" class="cai-pick" value="${it.id}" checked> approve/reject</label>`) : '';
+      return `<div><span class="badge-pill badge-warning" style="font-size:10px">AWAITING FINANCE</span>${box}</div>`;
+    }
+    if (it.approval_status === 'rejected') return `<div style="font-size:11px;color:var(--danger)">Turned down by ${this.escapeAttr(it.item_rejected_by_name || 'Finance')} ${this.fmtDate(it.rejected_at)}: ${this.escapeAttr(it.rejection_reason || '')}</div>`;
+    return '';
+  },
+
+  _consPickedAddedItems() {
+    const ids = [...document.querySelectorAll('.cai-pick:checked')].map(b => Number(b.value));
+    if (!ids.length) this.alert('Tick the items first', 'error');
+    return ids;
+  },
+
+  _consApproveAddedItems(id) {
+    const item_ids = this._consPickedAddedItems();
+    if (!item_ids.length) return;
+    this._showApprovalDialog({
+      title: 'Approve Added Items',
+      intro: `${item_ids.length} item${item_ids.length === 1 ? '' : 's'} will go live on this agreement at the agreed cost shown — they can then be ordered and received. Your signature is recorded.`,
+      approve: async (signature) => {
+        await this.api('POST', `/consignment/agreements/${id}/items/approve`, { item_ids, signature });
+        this.alert('Added items approved', 'success');
+        if (this._consTab === 'agreements' && document.getElementById('cons-body')) this._consAgreementsTab();
+        this.viewConsAgreement(id);
+      },
+    });
+  },
+
+  async _consRejectAddedItems(id) {
+    const item_ids = this._consPickedAddedItems();
+    if (!item_ids.length) return;
+    const reason = prompt('Reason for turning these items down:');
+    if (reason == null) return;
+    try {
+      await this.api('POST', `/consignment/agreements/${id}/items/reject`, { item_ids, reason });
+      if (this._consTab === 'agreements' && document.getElementById('cons-body')) this._consAgreementsTab();
       this.viewConsAgreement(id);
     } catch (e) { this.alert(e.message, 'error'); }
   },

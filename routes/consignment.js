@@ -23,7 +23,7 @@ const settlement = require('../lib/consignmentSettlement');
 
 const canView = requireAnyPermission('consignment', 'consignment_finance');
 const err = (status, message) => Object.assign(new Error(message), { status });
-const send = (res, e) => res.status(e.status || 500).json({ error: e.message });
+const send = (res, e) => res.status(e.status || 500).json({ error: e.message, ...(e.status && e.code ? { code: e.code } : {}) });
 const isDay = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 const RESPONSIBLE = ['supplier', 'total_tools'];
 const TRIGGERS = ['sale'];
@@ -113,7 +113,8 @@ router.post('/opening-stock', requirePermission('consignment_opening_record'), a
 const AGREEMENT_SELECT = `SELECT a.*, s.name AS supplier_name, s.supplier_number,
   ce.first_name || ' ' || ce.last_name AS created_by_name, ae.first_name || ' ' || ae.last_name AS approved_by_name,
   fe.first_name || ' ' || fe.last_name AS finance_set_by_name, re.first_name || ' ' || re.last_name AS rejected_by_name,
-  (SELECT COUNT(*) FROM consignment_agreement_items i WHERE i.agreement_id = a.id AND i.active = 1) AS item_count
+  (SELECT COUNT(*) FROM consignment_agreement_items i WHERE i.agreement_id = a.id AND i.active = 1) AS item_count,
+  (SELECT COUNT(*) FROM consignment_agreement_items i WHERE i.agreement_id = a.id AND i.approval_status = 'pending') AS pending_item_count
   FROM consignment_agreements a JOIN suppliers s ON s.id = a.supplier_id
   LEFT JOIN employees ce ON ce.id = a.created_by LEFT JOIN employees ae ON ae.id = a.approved_by
   LEFT JOIN employees fe ON fe.id = a.finance_set_by LEFT JOIN employees re ON re.id = a.rejected_by`;
@@ -125,7 +126,10 @@ async function loadAgreement(id) {
   const { rows: items } = await db.execute({
     sql: `SELECT i.id, i.product_id, i.active, i.uom_id, i.purchase_unit, i.units_per, p.name AS product_name, p.sku, ${BASE_UNIT_SQL} AS base_unit_name,
             i.added_at, i.added_from_grn_id, (SELECT g.grn_number FROM consignment_grns g WHERE g.id = i.added_from_grn_id) AS added_from_grn_number,
-            (SELECT ae.first_name || ' ' || ae.last_name FROM employees ae WHERE ae.id = i.added_by) AS added_by_name
+            (SELECT ae.first_name || ' ' || ae.last_name FROM employees ae WHERE ae.id = i.added_by) AS added_by_name, i.added_by,
+            i.approval_status, i.approved_at, i.rejected_at, i.rejection_reason,
+            (SELECT pe.first_name || ' ' || pe.last_name FROM employees pe WHERE pe.id = i.approved_by) AS item_approved_by_name,
+            (SELECT re2.first_name || ' ' || re2.last_name FROM employees re2 WHERE re2.id = i.rejected_by) AS item_rejected_by_name
           FROM consignment_agreement_items i JOIN products p ON p.id = i.product_id
           WHERE i.agreement_id = ? ORDER BY p.name`,
     args: [a.id],
@@ -144,6 +148,7 @@ async function loadAgreement(id) {
     it.current_unit_cost = perUnit(it.current_cost, it.units_per); // per the line's unit
   }
   a.items = items;
+  a.pending_item_count = items.filter(i => i.approval_status === 'pending').length;
   return a;
 }
 
@@ -154,6 +159,7 @@ router.get('/agreements', canView, async (req, res) => {
     const args = [];
     if (status) { sql += ' AND a.status = ?'; args.push(status); }
     if (supplier_id) { sql += ' AND a.supplier_id = ?'; args.push(supplier_id); }
+    if (req.query.pending_items === '1') sql += " AND EXISTS (SELECT 1 FROM consignment_agreement_items pi WHERE pi.agreement_id = a.id AND pi.approval_status = 'pending')";
     sql += ' ORDER BY a.id DESC LIMIT 500';
     res.json((await db.execute({ sql, args })).rows);
   } catch (e) { send(res, e); }
@@ -341,8 +347,9 @@ router.post('/agreements/:id/costs', requirePermission('consignment_agreements')
     const cost = Number(req.body.cost);
     if (!(cost >= 0) || req.body.cost === '' || req.body.cost == null) return res.status(400).json({ error: 'Enter the agreed cost' });
     if (!isDay(effective_from)) return res.status(400).json({ error: 'Enter the date the cost takes effect' });
-    const { rows: [it] } = await db.execute({ sql: 'SELECT i.id, i.units_per FROM consignment_agreement_items i JOIN consignment_agreements a ON a.id = i.agreement_id WHERE i.agreement_id = ? AND i.product_id = ? AND a.status != \'ended\'', args: [req.params.id, product_id] });
-    if (!it) return res.status(400).json({ error: "That item isn't on this agreement" });
+    const { rows: [it] } = await db.execute({ sql: 'SELECT i.id, i.units_per, i.approval_status FROM consignment_agreement_items i JOIN consignment_agreements a ON a.id = i.agreement_id WHERE i.agreement_id = ? AND i.product_id = ? AND a.status != \'ended\'', args: [req.params.id, product_id] });
+    if (!it || it.approval_status === 'rejected') return res.status(400).json({ error: "That item isn't on this agreement" });
+    if (it.approval_status === 'pending') return res.status(400).json({ error: 'That item is waiting for Finance to approve it on the agreement — its cost can be changed once it is approved' });
     // Entered per the agreement line's unit.
     await db.execute({ sql: 'INSERT INTO consignment_agreement_costs (agreement_item_id, cost, effective_from, created_by) VALUES (?,?,?,?)', args: [it.id, perStockUnit(cost, it.units_per), effective_from, req.employee?.id || null] });
     res.json(await loadAgreement(req.params.id));
@@ -350,14 +357,15 @@ router.post('/agreements/:id/costs', requirePermission('consignment_agreements')
 });
 
 // More items on an approved agreement (the supplier starts consigning another
-// product). Same rule as a new agreed cost: consignment_agreements, no fresh
-// Finance approval — the agreement's terms are unchanged; each item records
-// who added it and when (added_by/added_at). Body: items [{ product_id,
-// uom_id?, cost (per that unit) }], effective_from (the cost's first day;
-// default today, not before the agreement starts or after it ends).
-// Refused for an item already on it, or on another approved agreement with
-// the same supplier (orders, the PO receive block and Move to Consignment
-// Order would not know which one it's under).
+// product). Added by consignment_agreements, they wait for Finance:
+// approval_status 'pending' with active = 0, so they can't be ordered or
+// received (every use reads active = 1) until POST /items/approve. Body:
+// items [{ product_id, uom_id?, cost (per that unit) }], effective_from (the
+// cost's first day; default today, not before the agreement starts or after
+// it ends). Refused for an item already on it or waiting on it, or on another
+// submitted/approved agreement with the same supplier (orders, the PO receive
+// block and Move to Consignment Order would not know which one it's under).
+// A rejected item can be put forward again.
 router.post('/agreements/:id/items', requirePermission('consignment_agreements'), async (req, res) => {
   const tx = await db.transaction('write');
   let committed = false;
@@ -374,30 +382,105 @@ router.post('/agreements/:id/items', requirePermission('consignment_agreements')
     if (!items.length) throw err(400, 'Add at least one item with its agreed cost');
     await validateItems(items);
     for (const it of items) {
-      const { rows: [here] } = await tx.execute({ sql: 'SELECT active FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ?', args: [a.id, it.product_id] });
-      if (here) throw err(400, `${it.product_name} is already on ${a.agreement_number}${Number(here.active) ? '' : ' (taken off it)'}`);
-      const { rows: [other] } = await tx.execute({
-        sql: `SELECT a2.agreement_number FROM consignment_agreement_items i JOIN consignment_agreements a2 ON a2.id = i.agreement_id
-              WHERE i.product_id = ? AND i.active = 1 AND a2.supplier_id = ? AND a2.id != ? AND a2.status IN ('submitted', 'approved') LIMIT 1`,
-        args: [it.product_id, a.supplier_id, a.id],
-      });
+      const { rows: [here] } = await tx.execute({ sql: 'SELECT id, active, approval_status FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ?', args: [a.id, it.product_id] });
+      if (here && here.approval_status === 'pending') throw err(400, `${it.product_name} is already waiting for Finance to approve it on ${a.agreement_number}`);
+      if (here && here.approval_status === 'rejected') it.replaces = Number(here.id);
+      else if (here) throw err(400, `${it.product_name} is already on ${a.agreement_number}${Number(here.active) ? '' : ' (taken off it)'}`);
+      const other = await otherAgreementWith(tx, it.product_id, a, true);
       if (other) throw err(400, `${it.product_name} is already on ${other.agreement_number} with this supplier`);
     }
     for (const it of items) {
       const u = it.unit || { uom_id: null, purchase_unit: null, units_per: 1 };
-      const r = await tx.execute({ sql: `INSERT INTO consignment_agreement_items (agreement_id, product_id, active, uom_id, purchase_unit, units_per, added_by, added_at)
-          VALUES (?,?,1,?,?,?,?,CURRENT_TIMESTAMP)`, args: [a.id, it.product_id, u.uom_id, u.purchase_unit, Number(u.units_per) || 1, req.employee?.id || null] });
+      if (it.replaces) {
+        await tx.execute({ sql: 'DELETE FROM consignment_agreement_costs WHERE agreement_item_id = ?', args: [it.replaces] });
+        await tx.execute({ sql: 'DELETE FROM consignment_agreement_items WHERE id = ?', args: [it.replaces] });
+      }
+      const r = await tx.execute({ sql: `INSERT INTO consignment_agreement_items (agreement_id, product_id, active, approval_status, uom_id, purchase_unit, units_per, added_by, added_at)
+          VALUES (?,?,0,'pending',?,?,?,?,CURRENT_TIMESTAMP)`, args: [a.id, it.product_id, u.uom_id, u.purchase_unit, Number(u.units_per) || 1, req.employee?.id || null] });
       await tx.execute({ sql: 'INSERT INTO consignment_agreement_costs (agreement_item_id, cost, effective_from, created_by) VALUES (?,?,?,?)',
         args: [Number(r.lastInsertRowid), perStockUnit(it.cost, u.units_per), day, req.employee?.id || null] });
     }
     await tx.commit();
     committed = true;
-    console.log(`[consignment] ${items.length} item(s) added to ${a.agreement_number} by employee ${req.employee?.id || '?'}`);
+    console.log(`[consignment] ${items.length} item(s) put forward for ${a.agreement_number} by employee ${req.employee?.id || '?'}; waiting for Finance`);
     res.status(201).json(await loadAgreement(a.id));
   } catch (e) {
     if (!committed) await tx.rollback().catch(() => {});
     send(res, e);
   }
+});
+
+// The same supplier's other submitted/approved agreement holding the item
+// (with pending = true, also one where it's waiting for approval).
+async function otherAgreementWith(ex, productId, a, pending) {
+  const { rows: [other] } = await ex.execute({
+    sql: `SELECT a2.agreement_number FROM consignment_agreement_items i JOIN consignment_agreements a2 ON a2.id = i.agreement_id
+          WHERE i.product_id = ? AND (i.active = 1${pending ? " OR i.approval_status = 'pending'" : ''}) AND a2.supplier_id = ? AND a2.id != ? AND a2.status IN ('submitted', 'approved') LIMIT 1`,
+    args: [productId, a.supplier_id, a.id],
+  });
+  return other || null;
+}
+
+// Pending items on an agreement named by item_ids (all pending when omitted).
+async function pendingItems(ex, a, itemIds) {
+  const { rows } = await ex.execute({
+    sql: `SELECT i.*, p.name AS product_name FROM consignment_agreement_items i JOIN products p ON p.id = i.product_id
+          WHERE i.agreement_id = ? AND i.approval_status = 'pending' ORDER BY p.name`,
+    args: [a.id],
+  });
+  const ids = Array.isArray(itemIds) && itemIds.length ? new Set(itemIds.map(Number)) : null;
+  const chosen = ids ? rows.filter(r => ids.has(Number(r.id))) : rows;
+  if (ids && chosen.length !== ids.size) throw err(400, 'Some of those items are no longer waiting for approval — reopen the agreement');
+  if (!chosen.length) throw err(400, `Nothing on ${a.agreement_number} is waiting for approval`);
+  return chosen;
+}
+
+// Finance approves added items (consignment_finance, signature, never items
+// they put forward themselves): they go live on the agreement — orderable,
+// receivable, and the PO receive block covers them.
+router.post('/agreements/:id/items/approve', requirePermission('consignment_finance'), async (req, res) => {
+  try {
+    const { rows: [a] } = await db.execute({ sql: 'SELECT * FROM consignment_agreements WHERE id = ?', args: [req.params.id] });
+    if (!a) throw err(404, 'Agreement not found');
+    if (a.status !== 'approved') throw err(400, `${a.agreement_number} is ${a.status} — added items are approved only on an approved agreement`);
+    const items = await pendingItems(db, a, req.body.item_ids);
+    const own = items.filter(i => Number(i.added_by) === Number(req.employee?.id));
+    if (own.length) throw err(403, `You put forward ${own.map(i => i.product_name).join(', ')}, so someone else has to approve ${own.length === 1 ? 'it' : 'them'}`);
+    for (const it of items) {
+      const other = await otherAgreementWith(db, it.product_id, a, false);
+      if (other) throw err(400, `${it.product_name} has since gone on ${other.agreement_number} with this supplier — reject it here`);
+    }
+    // Before the write transaction: saving a drawn signature may upload it.
+    const sig = await resolveApprovalSignature(db, req.employee?.id, req.body.signature);
+    const tx = await db.transaction('write');
+    let committed = false;
+    try {
+      for (const it of items) {
+        const r = await tx.execute({ sql: "UPDATE consignment_agreement_items SET active = 1, approval_status = 'approved', approved_by = ?, approved_at = CURRENT_TIMESTAMP, approval_signature = ? WHERE id = ? AND approval_status = 'pending'",
+          args: [req.employee?.id || null, sig, it.id] });
+        if (!r.rowsAffected) throw err(409, `${it.product_name} was just approved or rejected by someone else — reopen the agreement`);
+      }
+      await tx.commit();
+      committed = true;
+    } finally { if (!committed) await tx.rollback().catch(() => {}); }
+    console.log(`[consignment] ${items.length} added item(s) approved on ${a.agreement_number} by employee ${req.employee?.id || '?'}`);
+    res.json(await loadAgreement(a.id));
+  } catch (e) { send(res, e); }
+});
+
+router.post('/agreements/:id/items/reject', requirePermission('consignment_finance'), async (req, res) => {
+  try {
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Give the reason' });
+    const { rows: [a] } = await db.execute({ sql: 'SELECT * FROM consignment_agreements WHERE id = ?', args: [req.params.id] });
+    if (!a) return res.status(404).json({ error: 'Agreement not found' });
+    const items = await pendingItems(db, a, req.body.item_ids);
+    for (const it of items) {
+      await db.execute({ sql: "UPDATE consignment_agreement_items SET approval_status = 'rejected', rejected_by = ?, rejected_at = CURRENT_TIMESTAMP, rejection_reason = ? WHERE id = ? AND approval_status = 'pending'",
+        args: [req.employee?.id || null, reason, it.id] });
+    }
+    res.json(await loadAgreement(a.id));
+  } catch (e) { send(res, e); }
 });
 
 router.post('/agreements/:id/end', requirePermission('consignment_agreements'), async (req, res) => {
@@ -492,8 +575,9 @@ router.post('/orders', requirePermission('consignment_agreements'), async (req, 
     const items = (Array.isArray(req.body.items) ? req.body.items : []).filter(i => Number(i.quantity) > 0);
     if (!items.length) throw err(400, 'Add at least one item and quantity');
     for (const i of items) {
-      const { rows: [on] } = await tx.execute({ sql: 'SELECT id, uom_id FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ? AND active = 1', args: [a.id, i.product_id] });
-      if (!on) throw err(400, `An item isn't on ${a.agreement_number}`);
+      const { rows: [on] } = await tx.execute({ sql: 'SELECT id, uom_id, active, approval_status FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ?', args: [a.id, i.product_id] });
+      if (on && on.approval_status === 'pending') throw err(400, `An item is waiting for Finance to approve it on ${a.agreement_number} — it can be ordered once approved`);
+      if (!on || !Number(on.active)) throw err(400, `An item isn't on ${a.agreement_number}`);
       const { rows: [p] } = await tx.execute({ sql: 'SELECT id, name, base_unit_id FROM products WHERE id = ?', args: [i.product_id] });
       try { i.unit = await resolvePurchaseUnit(tx, p, i.uom_id !== undefined ? i.uom_id : on.uom_id); } catch (e) { throw err(400, e.message); }
       i.qty = parseQty(i.quantity, i.unit.allow_decimal);
@@ -634,7 +718,9 @@ router.post('/orders/:id/grns', requirePermission('consignment_receive'), async 
       if (!p) throw err(400, `Pick the item sent instead of ${orig.product_name}`);
       if (Number(p.id) === Number(orig.product_id)) throw err(400, `${p.name} is the item ordered — enter it as received, not as a substitute`);
       if (p.active === 0 || p.is_service || p.is_rental || Number(p.has_variations) > 0) throw err(400, `${p.name} isn't a stocked retail item, so it can't be received as a substitute`);
-      const { rows: [onAg] } = await tx.execute({ sql: 'SELECT active FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ?', args: [o.agreement_id, p.id] });
+      const { rows: [onAg] } = await tx.execute({ sql: 'SELECT active, approval_status FROM consignment_agreement_items WHERE agreement_id = ? AND product_id = ?', args: [o.agreement_id, p.id] });
+      if (onAg && onAg.approval_status === 'pending') throw err(400, `${p.name} is waiting for Finance to approve it on ${o.agreement_number} — it can come in once approved`);
+      if (onAg && onAg.approval_status === 'rejected') throw err(400, `Finance turned ${p.name} down for ${o.agreement_number} — it can't come in on it as a substitute`);
       if (onAg && !Number(onAg.active)) throw err(400, `${p.name} was taken off ${o.agreement_number} — it can't come in on it as a substitute`);
       subs.push({ orig, product: p, unit_quantity: round3(uq), quantity: stockUnits(uq, orig.units_per) });
     }
