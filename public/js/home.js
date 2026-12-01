@@ -98,11 +98,49 @@ Object.assign(App, {
       hourly: 'temperature_2m,weather_code,precipitation_probability,is_day,precipitation,cloud_cover', forecast_hours: '24',
       temperature_unit: unit === 'F' ? 'fahrenheit' : 'celsius', wind_speed_unit: unit === 'F' ? 'mph' : 'kmh',
     });
-    const w = await fetch(`https://api.open-meteo.com/v1/forecast?${qs}`).then(r => r.json());
-    if (!w.current) return { error: 'Weather is unavailable right now.' };
+    // Open-Meteo sometimes answers "The service is overloaded" for a while:
+    // try three times, then fall back to the last forecast this browser got
+    // (up to 6 hours old, shown with its time), and Home retries later.
+    let w = null;
+    for (const wait of [0, 1500, 4000]) {
+      if (wait) await new Promise(r => setTimeout(r, wait));
+      try { w = await fetch(`https://api.open-meteo.com/v1/forecast?${qs}`).then(r => r.json()); } catch { w = null; }
+      if (w?.current) break;
+    }
+    const keepKey = `homeWx:${city}|${unit}`;
+    if (!w?.current) {
+      let kept = null;
+      try { kept = JSON.parse(localStorage.getItem(keepKey) || 'null'); } catch {}
+      if (kept?.w?.current && Date.now() - kept.at < 6 * 3600e3) return { city, unit, at: kept.at, place, w: kept.w, stale: true };
+      return { error: 'The weather service is busy right now — trying again shortly.', place };
+    }
     this._homeDropTraceRain(w);
+    try { localStorage.setItem(keepKey, JSON.stringify({ at: Date.now(), w })); } catch {}
     this._homeWeather = { city, unit, at: Date.now(), place, w };
     return this._homeWeather;
+  },
+
+  // Sunrise and sunset worked out here from the latitude/longitude (the
+  // standard solar-position formulas, as in SunCalc; within about a minute),
+  // so the Sun card doesn't depend on the weather service. Shaped like the
+  // forecast's `daily` so _homePaintSun takes either.
+  _homeSunTimes(lat, lon, day = new Date()) {
+    const rad = Math.PI / 180, dayMs = 864e5, J1970 = 2440588, J2000 = 2451545, J0 = 0.0009, e = rad * 23.4397;
+    const noonDay = new Date(day); noonDay.setHours(12, 0, 0, 0);
+    const d = noonDay.valueOf() / dayMs - 0.5 + J1970 - J2000;
+    const lw = rad * -lon, phi = rad * lat;
+    const n = Math.round(d - J0 - lw / (2 * Math.PI));
+    const ds = J0 + lw / (2 * Math.PI) + n;
+    const M = rad * (357.5291 + 0.98560028 * ds);
+    const L = M + rad * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M)) + rad * 102.9372 + Math.PI;
+    const dec = Math.asin(Math.sin(e) * Math.sin(L));
+    const transit = x => J2000 + x + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L);
+    const noon = transit(ds);
+    const w = Math.acos((Math.sin(-0.833 * rad) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec)));
+    if (!Number.isFinite(w)) return null; // polar day/night
+    const set = transit(J0 + (w + lw) / (2 * Math.PI) + n);
+    const toIso = j => new Date((j + 0.5 - J1970) * dayMs).toISOString();
+    return { daily: { sunrise: [toIso(noon - (set - noon))], sunset: [toIso(set)] } };
   },
 
   // Sky for the moment: night / dawn / day / dusk from sunrise–sunset (or the
@@ -184,7 +222,7 @@ Object.assign(App, {
       const sky = this._homeSkyClass(now, wx);
       document.getElementById('home-sky').className = `home-sky ${sky}`;
       stars.style.display = sky === 'night' ? '' : 'none';
-      if (wx?.w && sec === 0) this._homePaintSun(wx.w, now);
+      if (sec === 0 && (wx?.w || this._homeSunOnly)) this._homePaintSun(wx?.w || this._homeSunOnly, now);
     };
     // Hands sweep smoothly: positioned every animation frame from the exact
     // time (milliseconds included) rather than stepped once a second.
@@ -213,10 +251,40 @@ Object.assign(App, {
     tick();
     this._homeTimer = setInterval(tick, 1000);
 
-    try { wx = await this._homeLoadWeather(); } catch { wx = { error: 'Weather is unavailable right now.' }; }
+    this._homeTick = tick;
+    this._homeSetWx = v => { wx = v; };
+    await this._homeShowWeather();
+  },
+
+  // Loads the forecast and paints the weather box, hourly strip, Next 3 days
+  // and the Sun card. When the service is down: sunrise/sunset still show
+  // (worked out locally), the other cards say so, and it tries again every
+  // 5 minutes while Home is open. A forecast kept from earlier is shown with
+  // its time.
+  async _homeShowWeather() {
+    clearTimeout(this._homeWxRetry);
+    const tick = this._homeTick || (() => {});
+    let wx;
+    try { wx = await this._homeLoadWeather(); } catch { wx = { error: 'The weather service is busy right now — trying again shortly.' }; }
     if (this.section !== 'home' || !document.getElementById('home-weather')) return;
+    const retry = () => { this._homeWxRetry = setTimeout(() => { if (this.section === 'home' && document.getElementById('home-weather')) this._homeShowWeather(); }, 5 * 60e3); };
     const el = document.getElementById('home-weather');
-    if (wx.error) { el.innerHTML = `<div style="opacity:.85;font-size:14px">⛅ ${this.escapeAttr(wx.error)}</div>`; wx = null; tick(); return; }
+    if (wx.error) {
+      el.innerHTML = `<div style="opacity:.85;font-size:14px">⛅ ${this.escapeAttr(wx.error)}</div>`;
+      const msg = '<div style="color:var(--text-muted);font-size:13px;grid-column:1/-1">Forecast unavailable right now — it will load when the weather service is back.</div>';
+      const fc = document.getElementById('home-forecast');
+      if (fc) fc.innerHTML = msg;
+      const sun = wx.place ? this._homeSunTimes(wx.place.lat, wx.place.lon) : null;
+      this._homeSunOnly = sun;
+      if (sun) this._homePaintSun(sun, new Date());
+      this._homeSetWx?.(null);
+      tick();
+      if (wx.place) retry(); // no city / not found: nothing to retry
+      return;
+    }
+    this._homeSunOnly = null;
+    this._homeSetWx?.(wx);
+    if (wx.stale) retry();
     const cur = wx.w.current, unit = wx.unit, deg = `°${unit}`;
     this._homePaintSkyFx(cur);
     el.innerHTML = `
@@ -224,6 +292,7 @@ Object.assign(App, {
       <div>
         <div class="home-temp">${Math.round(cur.temperature_2m)}<sup onclick="App._homeToggleUnit()" title="Switch to °${unit === 'C' ? 'F' : 'C'}">${deg}</sup></div>
         <div class="home-cond">${this._homeWeatherText[cur.weather_code] || ''} · ${this.escapeAttr(wx.place.name)}</div>
+        ${wx.stale ? `<div style="font-size:12px;opacity:.85">As of ${new Date(wx.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} — the weather service is busy, updating when it's back</div>` : ''}
         <div class="home-meta"><span>Feels like ${Math.round(cur.apparent_temperature)}${deg}</span><span>💧 ${cur.relative_humidity_2m}%</span><span>💨 ${Math.round(cur.wind_speed_10m)} ${unit === 'F' ? 'mph' : 'km/h'}</span><span>H ${Math.round(wx.w.daily.temperature_2m_max[0])}° · L ${Math.round(wx.w.daily.temperature_2m_min[0])}°</span></div>
       </div>`;
     const hr = wx.w.hourly;
