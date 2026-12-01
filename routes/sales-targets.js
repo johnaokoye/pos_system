@@ -15,7 +15,7 @@ const { refreshStoreTz, toDate } = require('../lib/storeTime');
 // scan a store's full transaction history; that covers the current month from
 // any day within it, on the store clock too.
 const CURRENT_SALES_SELECT = `
-  SELECT COALESCE(salesperson_id, created_by, employee_id) as employee_id, total, created_at
+  SELECT COALESCE(salesperson_id, created_by, employee_id) as employee_id, total - COALESCE(rental_deposit, 0) as total, created_at
   FROM transactions
   WHERE status = 'completed' AND COALESCE(salesperson_id, created_by, employee_id) IS NOT NULL AND date(created_at) >= date('now', '-32 days')`;
 

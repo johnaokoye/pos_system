@@ -2307,6 +2307,16 @@ Object.assign(App, {
         <div class="stat-card orange"><div class="stat-label">Discounts Given</div><div class="stat-value">${this.fmt(s.total_discounts)}</div></div>
         <div class="stat-card"><div class="stat-label">Avg Order Value</div><div class="stat-value">${this.fmt(s.avg_order)}</div></div>
       </div>
+      ${sales.deposits && (sales.deposits.taken || sales.deposits.released || sales.deposits.refunded) ? `
+      <div class="card" id="sales-rental-deposits" style="margin-bottom:16px">
+        <div class="card-header"><span class="card-title">Rental Deposits</span><span style="font-size:11px;color:var(--text-muted)">held for customers — not in the sales figures above</span></div>
+        <div class="stats-grid" style="padding:10px">
+          <div class="stat-card"><div class="stat-label">Deposits Taken</div><div class="stat-value">${this.fmt(sales.deposits.taken)}</div></div>
+          <div class="stat-card"><div class="stat-label">Applied to Charges</div><div class="stat-value">${this.fmt(sales.deposits.applied_to_charges)}</div><div class="stat-sub">extra time, damage, pickup — counted as sales</div></div>
+          <div class="stat-card"><div class="stat-label">Refund Due at Return</div><div class="stat-value">${this.fmt(sales.deposits.refund_due)}</div></div>
+          <div class="stat-card"><div class="stat-label">Refunds Paid Out</div><div class="stat-value">${this.fmt(sales.deposits.refunded)}</div><div class="stat-sub">${sales.deposits.refunds} refund${sales.deposits.refunds === 1 ? '' : 's'}</div></div>
+        </div>
+      </div>` : ''}
       <div class="two-col" style="margin-bottom:16px">
         <div class="card">
           <div class="card-header"><span class="card-title">Daily Sales</span></div>

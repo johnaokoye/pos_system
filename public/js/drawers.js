@@ -374,7 +374,7 @@ Object.assign(App, {
       <table class="table" style="margin-bottom:0"><thead><tr><th>Return #</th><th>Sale</th><th>Customer</th><th>Paid By</th><th>By</th><th style="text-align:right">Amount</th></tr></thead>
         <tbody>${r.refunds.map(x => `<tr>
           <td><strong>${esc(x.return_number)}</strong><div style="font-size:11px;color:var(--text-muted,#777)">${this.fmtDateTime(x.refunded_at)}</div></td>
-          <td>${esc(x.transaction_number)}</td>
+          <td>${esc(x.transaction_number || (x.kind === 'rental_deposit' ? 'Rental deposit refund' : ''))}</td>
           <td>${esc(x.customer_name) || 'Walk-in'}</td>
           <td>${esc(refundLabel[x.refund_method] || x.refund_method)}</td>
           <td>${esc(x.employee_name) || '—'}</td>
@@ -410,6 +410,7 @@ Object.assign(App, {
           </tr>` : ''}</tbody>
       </table>
       <p style="font-size:12px;color:var(--text-muted,#777);margin:6px 0 0">Expected cash = cash sales &amp; account payments ${m(r.cash_sales)}${r.payouts_total ? ` − petty cash ${m(r.payouts_total)}` : ''}${r.cash_refunds ? ` − cash refunds ${m(r.cash_refunds)}` : ''}${r.float.included_in_cash ? ` + float ${m(r.float.opening)}` : ''} = <strong>${m(cash.expected)}</strong></p>
+      ${r.deposits_taken ? `<p class="drawer-deposits-taken" style="font-size:12px;color:var(--text-muted,#777);margin:4px 0 0">Includes rental deposits taken: <strong>${m(r.deposits_taken)}</strong> (${r.deposits_taken_count}) — held for the customer, not sales.</p>` : ''}
       ${sum ? this._drawerOverallHtml(sum, m) : ''}
       ${payoutsHtml}
       ${refundsHtml}
@@ -583,7 +584,7 @@ Object.assign(App, {
               <thead><tr style="background:var(--bg-alt)"><th style="padding:4px 6px;text-align:left">Return #</th><th style="padding:4px 6px;text-align:left">Sale</th><th style="padding:4px 6px;text-align:left">Paid By</th><th style="padding:4px 6px;text-align:right">Amount</th></tr></thead>
               <tbody>${r.refunds.map(x => `<tr>
                 <td style="padding:3px 6px"><strong>${this.escapeAttr(x.return_number)}</strong></td>
-                <td style="padding:3px 6px">${this.escapeAttr(x.transaction_number || '')}</td>
+                <td style="padding:3px 6px">${this.escapeAttr(x.transaction_number || (x.kind === 'rental_deposit' ? 'Rental deposit refund' : ''))}</td>
                 <td style="padding:3px 6px">${({ cash: 'Cash', card: 'Card', check: 'Cheque', direct_deposit: 'Bank transfer' })[x.refund_method] || this.escapeAttr(x.refund_method)}</td>
                 <td style="padding:3px 6px;text-align:right">${m(x.total)}</td>
               </tr>`).join('')}

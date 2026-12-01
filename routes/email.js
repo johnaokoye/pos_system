@@ -3578,7 +3578,7 @@ function drawerReportPdfModel(sess, s) {
   if ((r.refunds || []).length) {
     const paidBy = { cash: 'Cash', card: 'Card', check: 'Cheque', direct_deposit: 'Bank transfer' };
     tables.push({ heading: 'Refunds Paid', mainCol: 2, columns: [{ label: 'Return #', width: 1.4 }, { label: 'Sale', width: 1.4 }, { label: 'Customer', width: 2.4 }, { label: 'Paid By', width: 1.3 }, { label: 'Amount', width: 1.2, align: 'right' }],
-      rows: r.refunds.map(x => ({ cells: [x.return_number, x.transaction_number || '', x.customer_name || 'Walk-in', paidBy[x.refund_method] || x.refund_method, fmt(x.total)],
+      rows: r.refunds.map(x => ({ cells: [x.return_number, x.transaction_number || (x.kind === 'rental_deposit' ? 'Rental deposit refund' : ''), x.customer_name || 'Walk-in', paidBy[x.refund_method] || x.refund_method, fmt(x.total)],
         sub: [pdfDateTime(x.refunded_at), x.employee_name].filter(Boolean).join(' · ') })) });
   }
   if ((sess.account_payments || []).length) {
@@ -3608,6 +3608,7 @@ function drawerReportPdfModel(sess, s) {
       { label: 'Cash sales & payments', value: fmt(r.cash_sales) },
       r.payouts_total ? { label: `Petty cash (${r.payouts_count})`, value: `-${fmt(r.payouts_total)}` } : null,
       r.cash_refunds ? { label: 'Cash refunds', value: `-${fmt(r.cash_refunds)}` } : null,
+      r.deposits_taken ? { label: 'Rental deposits taken (in the tenders, not sales)', value: fmt(r.deposits_taken), style: 'muted' } : null,
       { label: 'Expected cash', value: fmt(cash.expected) },
       { label: 'Cash counted', value: money(cash.counted) },
       { label: 'Cash variance', value: signed(cash.variance) },

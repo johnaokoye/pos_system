@@ -1,4 +1,5 @@
 const express = require('express');
+const { SALE_TOTAL_SQL, saleTotalSql } = require('../lib/rentalDeposits');
 const router = express.Router();
 const { db } = require('../database');
 const { requireAuth, requirePermission, requireAnyPermission } = require('../lib/permissions');
@@ -22,8 +23,23 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
     const bf = branch_id ? ' AND branch_id = ?' : '';
     const bp = branch_id ? [branch_id] : [];
 
-    const { rows: [summary] } = await db.execute({ sql: `SELECT COUNT(*) as transaction_count, SUM(total) as gross_sales, SUM(tax_amount) as total_tax, SUM(discount_amount) as total_discounts, AVG(total) as avg_order FROM transactions WHERE status='completed' AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf}`, args: [s, e, ...bp] });
-    const { rows: byDay } = await db.execute({ sql: `SELECT ${sd('created_at')} as date, COUNT(*) as transactions, SUM(total) as sales FROM transactions WHERE status='completed' AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf} GROUP BY ${sd('created_at')} ORDER BY date`, args: [s, e, ...bp] });
+    // Rental deposits aren't sales (lib/rentalDeposits.js): total − rental_deposit.
+    const sale = saleTotalSql('transactions');
+    const { rows: [summary] } = await db.execute({ sql: `SELECT COUNT(*) as transaction_count, SUM(${sale}) as gross_sales, SUM(tax_amount) as total_tax, SUM(discount_amount) as total_discounts, AVG(${sale}) as avg_order FROM transactions WHERE status='completed' AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf}`, args: [s, e, ...bp] });
+    const { rows: byDay } = await db.execute({ sql: `SELECT ${sd('created_at')} as date, COUNT(*) as transactions, SUM(${sale}) as sales FROM transactions WHERE status='completed' AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf} GROUP BY ${sd('created_at')} ORDER BY date`, args: [s, e, ...bp] });
+    // Deposits on their own: taken at checkout, released at return (part
+    // applied to charges, the rest owed back) and refunds paid out.
+    const rbf = branch_id ? ' AND ra.branch_id = ?' : '';
+    const { rows: [dep] } = await db.execute({ sql: `SELECT
+        COALESCE(SUM(CASE WHEN rental_deposit > 0 THEN rental_deposit END), 0) as taken,
+        COALESCE(SUM(CASE WHEN rental_deposit < 0 THEN -rental_deposit END), 0) as released,
+        COALESCE(SUM(CASE WHEN rental_deposit < 0 AND total < 0 THEN -total END), 0) as refund_due
+      FROM transactions WHERE status='completed' AND rental_deposit != 0 AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf}`, args: [s, e, ...bp] });
+    const { rows: [paid] } = await db.execute({ sql: `SELECT COALESCE(SUM(ra.deposit_return_amount), 0) as refunded, COUNT(*) as refunds
+      FROM rental_agreements ra WHERE ra.deposit_return_amount > 0 AND ra.deposit_return_method IN ('cash','bank_transfer','original_card','store_credit')
+        AND ${sd('ra.deposit_return_recorded_at')} BETWEEN date(?) AND date(?)${rbf}`, args: [s, e, ...bp] });
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const deposits = { taken: r2(dep.taken), released: r2(dep.released), applied_to_charges: r2(dep.released - dep.refund_due), refund_due: r2(dep.refund_due), refunded: r2(paid.refunded), refunds: Number(paid.refunds) || 0 };
     // Sums per-leg amounts from transaction_payments (so a split-tender
     // sale's cash portion and card portion land in separate buckets),
     // falling back to the whole transaction total for any transaction with
@@ -39,10 +55,11 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
         SELECT t.id as transaction_id, t.payment_method, t.total as amount
         FROM transactions t
         WHERE t.status='completed' AND ${sd('t.created_at')} BETWEEN date(?) AND date(?)${bfAliased} AND NOT EXISTS (SELECT 1 FROM transaction_payments tp2 WHERE tp2.transaction_id = t.id)
+          AND NOT (t.payment_method = 'refund' AND COALESCE(t.rental_deposit, 0) < 0)
       )
       GROUP BY payment_method`, args: [s, e, ...bp, s, e, ...bp] });
 
-    res.json({ summary, byDay, byMethod });
+    res.json({ summary, byDay, byMethod, deposits });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -174,8 +191,8 @@ router.get('/dashboard', requireAuth, async (req, res) => {
     await refreshStoreTz();
     const storeOffset = storeOffsetModifier();
     const storeDayToday = storeToday();
-    const { rows: [todayStats] } = await db.execute({ sql: `SELECT COUNT(*) as transactions, COALESCE(SUM(total),0) as sales FROM transactions t WHERE t.status='completed' AND date(t.created_at, ?) = date(?) ${warehouseExclude}${bf}${ef}`, args: [storeOffset, storeDayToday, ...bp, ...ep] });
-    const { rows: [monthStats] } = await db.execute({ sql: `SELECT COUNT(*) as transactions, COALESCE(SUM(total),0) as sales FROM transactions t WHERE t.status='completed' AND date(t.created_at, ?) >= date(?) ${warehouseExclude}${bf}${ef}`, args: [storeOffset, `${storeDayToday.slice(0, 7)}-01`, ...bp, ...ep] });
+    const { rows: [todayStats] } = await db.execute({ sql: `SELECT COUNT(*) as transactions, COALESCE(SUM(${SALE_TOTAL_SQL}),0) as sales FROM transactions t WHERE t.status='completed' AND date(t.created_at, ?) = date(?) ${warehouseExclude}${bf}${ef}`, args: [storeOffset, storeDayToday, ...bp, ...ep] });
+    const { rows: [monthStats] } = await db.execute({ sql: `SELECT COUNT(*) as transactions, COALESCE(SUM(${SALE_TOTAL_SQL}),0) as sales FROM transactions t WHERE t.status='completed' AND date(t.created_at, ?) >= date(?) ${warehouseExclude}${bf}${ef}`, args: [storeOffset, `${storeDayToday.slice(0, 7)}-01`, ...bp, ...ep] });
     const { rows: [totalCustomers] } = await db.execute({ sql: 'SELECT COUNT(*) as count FROM customers WHERE active=1', args: [] });
     // Mirrors the /inventory report's low-stock logic (branch_inventory rows,
     // falling back to products.stock_qty only for products with no branch
@@ -190,7 +207,7 @@ router.get('/dashboard', requireAuth, async (req, res) => {
           AND NOT EXISTS (SELECT 1 FROM branch_inventory bi2 JOIN branches b2 ON bi2.branch_id = b2.id WHERE bi2.product_id = p.id AND b2.active = 1)
       )`, args: [] });
     const { rows: recentTx } = await db.execute({ sql: `SELECT t.*, c.first_name || ' ' || c.last_name as customer_name FROM transactions t LEFT JOIN customers c ON t.customer_id = c.id WHERE 1=1 ${warehouseExclude}${bf}${ef} ORDER BY t.created_at DESC LIMIT 5`, args: [...bp, ...ep] });
-    const { rows: last7Days } = await db.execute({ sql: `SELECT date(t.created_at, ?) as date, COALESCE(SUM(t.total),0) as sales, COUNT(*) as transactions FROM transactions t WHERE t.status='completed' AND date(t.created_at, ?) >= date(?, '-6 days') ${warehouseExclude}${bf}${ef} GROUP BY date(t.created_at, ?) ORDER BY date`, args: [storeOffset, storeOffset, storeDayToday, ...bp, ...ep, storeOffset] });
+    const { rows: last7Days } = await db.execute({ sql: `SELECT date(t.created_at, ?) as date, COALESCE(SUM(${SALE_TOTAL_SQL}),0) as sales, COUNT(*) as transactions FROM transactions t WHERE t.status='completed' AND date(t.created_at, ?) >= date(?, '-6 days') ${warehouseExclude}${bf}${ef} GROUP BY date(t.created_at, ?) ORDER BY date`, args: [storeOffset, storeOffset, storeDayToday, ...bp, ...ep, storeOffset] });
 
     // Cross-branch/company performance has no place on a salesperson's
     // personal view — only computed for everyone else.
@@ -201,9 +218,9 @@ router.get('/dashboard', requireAuth, async (req, res) => {
     // or at a branch since deactivated count in the headline too, so they get
     // their own card when there are any.
     const monthStartDay = `${storeDayToday.slice(0, 7)}-01`;
-    const locSums = `COALESCE(SUM(CASE WHEN date(t.created_at, ?) = date(?) THEN t.total ELSE 0 END), 0) as today_sales,
+    const locSums = `COALESCE(SUM(CASE WHEN date(t.created_at, ?) = date(?) THEN ${SALE_TOTAL_SQL} ELSE 0 END), 0) as today_sales,
         COUNT(CASE WHEN date(t.created_at, ?) = date(?) THEN 1 END) as today_transactions,
-        COALESCE(SUM(t.total), 0) as month_sales,
+        COALESCE(SUM(${SALE_TOTAL_SQL}), 0) as month_sales,
         COUNT(t.id) as month_transactions`;
     const locArgs = [storeOffset, storeDayToday, storeOffset, storeDayToday];
     let byLocation = [];
@@ -1696,7 +1713,7 @@ router.get('/sales-by-promotion', requirePermission('reports'), async (req, res)
     });
     // All completed sales per branch, so promo sales can be shown as a share.
     const { rows: allSales } = await db.execute({
-      sql: `SELECT t.branch_id, COALESCE(SUM(t.total), 0) as total FROM transactions t
+      sql: `SELECT t.branch_id, COALESCE(SUM(${SALE_TOTAL_SQL}), 0) as total FROM transactions t
             WHERE t.status = 'completed' AND ${sd('t.created_at')} BETWEEN date(?) AND date(?)${bf}
             GROUP BY t.branch_id`,
       args: [s, e, ...bp],
@@ -1788,7 +1805,7 @@ router.get('/hourly-sales', requirePermission('reports'), async (req, res) => {
 
     const { rows } = await db.execute({
       sql: `SELECT CAST(strftime('%w', ${local}) AS INTEGER) as dow, CAST(strftime('%H', ${local}) AS INTEGER) as hour,
-              COUNT(*) as tickets, COALESCE(SUM(t.total), 0) as revenue
+              COUNT(*) as tickets, COALESCE(SUM(${SALE_TOTAL_SQL}), 0) as revenue
             FROM transactions t
             WHERE t.status = 'completed' AND date(${local}) BETWEEN date(?) AND date(?)${bf}
             GROUP BY dow, hour`,

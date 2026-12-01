@@ -1345,7 +1345,12 @@ Object.assign(App, {
   // the deposit-refund policy for this agreement's original payment method,
   // amount, and age — pre-selected here but not locked, since real-world
   // exceptions happen; picking a different method just skips the policy note.
-  recordDepositReturn(id, refundAmount, customerName, requiredMethod, requiredReason) {
+  // Cash comes from the safe unless a till is picked (Paid From); a till's
+  // refund comes off its expected cash. A deposit refund is a payout, never
+  // a negative sale (lib/rentalDeposits.js).
+  async recordDepositReturn(id, refundAmount, customerName, requiredMethod, requiredReason) {
+    let tills = [];
+    try { tills = await this.api('GET', '/drawers/sessions?status=open'); } catch (e) {}
     const methods = [['cash','Cash Refund'], ['bank_transfer','Bank Transfer'], ['original_card','Refund to Original Card']];
     this.showModal(`
       <div class="modal" style="max-width:440px">
@@ -1354,9 +1359,16 @@ Object.assign(App, {
           <p style="font-size:13px">Refund of <strong>${this.fmt(refundAmount)}</strong> due to <strong>${customerName||'this customer'}</strong>. Record how it was actually given back.</p>
           ${requiredReason ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;margin-bottom:12px">${requiredReason}</div>` : ''}
           <div class="form-group"><label>Refund Method</label>
-            <select id="dr-method">
+            <select id="dr-method" onchange="document.getElementById('dr-from-wrap').style.display = this.value === 'cash' ? '' : 'none'">
               ${methods.map(([v,l]) => `<option value="${v}" ${v===requiredMethod?'selected':''}>${l}${v===requiredMethod?' (per policy)':''}</option>`).join('')}
             </select>
+          </div>
+          <div class="form-group" id="dr-from-wrap" style="${(requiredMethod || 'cash') === 'cash' ? '' : 'display:none'}"><label>Paid From</label>
+            <select id="dr-from">
+              <option value="">Safe (not from a till)</option>
+              ${(tills || []).filter(t => t.status === 'open').map(t => `<option value="${t.id}">Till: ${this.escapeAttr(t.drawer_name || 'Drawer')} — ${this.escapeAttr(t.employee_name || '')}${t.branch_name ? ` (${this.escapeAttr(t.branch_name)})` : ''}</option>`).join('')}
+            </select>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:3px">A refund paid from a till comes off that till's expected cash.</div>
           </div>
           <div class="form-group"><label>Reference # <span style="color:var(--text-muted);font-weight:400">(transfer ref, approval code, etc. — optional)</span></label>
             <input id="dr-reference" type="text">
@@ -1376,8 +1388,9 @@ Object.assign(App, {
     const method = document.getElementById('dr-method').value;
     const reference = document.getElementById('dr-reference').value.trim();
     const notes = document.getElementById('dr-notes').value.trim();
+    const from = method === 'cash' ? document.getElementById('dr-from')?.value : '';
     try {
-      await this.api('PATCH', `/rentals/agreements/${id}/deposit-return`, { method, reference, notes, employee_id: this.currentUser?.id || null });
+      await this.api('PATCH', `/rentals/agreements/${id}/deposit-return`, { method, reference, notes, employee_id: this.currentUser?.id || null, drawer_session_id: from ? Number(from) : null });
       this.closeModal();
       this.loadRentalDeposits();
       this.launchRentalSummary(id);

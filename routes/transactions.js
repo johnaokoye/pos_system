@@ -259,6 +259,7 @@ router.get('/', requireTransactionsList, async (req, res) => {
       ${CREDITED_SQL} as credited_id, ce.first_name || ' ' || ce.last_name as credited_name,
       ra.agreement_number as rental_agreement_number, q.quote_number as source_quote_number,
       CASE WHEN ra.checkout_transaction_id = t.id THEN 'checkout' WHEN ra.settlement_transaction_id = t.id THEN 'settlement' END as rental_role,
+      CASE WHEN ra.settlement_transaction_id = t.id THEN ra.checkout_transaction_id END as rental_checkout_transaction_id,
       wo.wo_number as work_order_number,
       CASE WHEN wo.assessment_transaction_id = t.id THEN 'assessment' WHEN wo.deposit_transaction_id = t.id THEN 'deposit' WHEN wo.final_transaction_id = t.id THEN 'final' END as wo_role,
       (SELECT COUNT(*) FROM returns rt WHERE rt.original_transaction_id = t.id) as return_count,
@@ -533,6 +534,27 @@ async function exchangeCreditError(conn, returnId, customerId) {
 // customer filters as the sales list, plus the return or original sale
 // number; a salesperson only sees returns of sales that are theirs. Must
 // stay above GET /:id, which would otherwise take "returns" as an id.
+// Rental deposit refunds paid out (or given as store credit) on the store
+// days start..end, by when they were recorded — RetailPOS Books takes them off
+// its Customer Rental Deposits liability (Dr liability / Cr cash, bank or
+// A/R). Each with the checkout ticket that took the deposit, so Books only
+// moves deposits it booked to the liability. Not sales (lib/rentalDeposits.js).
+router.get('/rental-deposit-refunds', requirePermission('transactions'), async (req, res) => {
+  try {
+    const s = req.query.start || storeToday();
+    const e = req.query.end || s;
+    const { rows } = await db.execute({ sql: `SELECT ra.id AS agreement_id, ra.agreement_number, ra.customer_id, ra.branch_id,
+        ra.deposit_return_method AS method, ra.deposit_return_amount AS amount, ra.deposit_return_reference AS reference,
+        ra.deposit_return_drawer_session_id AS drawer_session_id, ra.deposit_return_recorded_at AS recorded_at,
+        ra.checkout_transaction_id, ra.settlement_transaction_id
+      FROM rental_agreements ra
+      WHERE ra.deposit_return_amount > 0 AND ra.deposit_return_method IN ('cash','bank_transfer','original_card','store_credit')
+        AND date(ra.deposit_return_recorded_at, ?) BETWEEN date(?) AND date(?)
+      ORDER BY ra.deposit_return_recorded_at, ra.id`, args: [storeOffsetModifier(), s, e] });
+    res.json(rows);
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 router.get('/returns', requirePermission('transactions'), async (req, res) => {
   try {
     const { start, end, branch_id, customer_name, number, resolution, limit = 200 } = req.query;

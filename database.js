@@ -3181,6 +3181,14 @@ async function _init() {
     'ALTER TABLE rental_agreements ADD COLUMN deposit_return_notes TEXT',
     'ALTER TABLE rental_agreements ADD COLUMN deposit_return_recorded_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE rental_agreements ADD COLUMN deposit_return_recorded_at DATETIME',
+    // Rental deposits aren't sales (owner's rule, 2026-12-01): the signed
+    // deposit on a rental's checkout (+) and settlement (−) ticket, so sales
+    // figures use total − rental_deposit (SALE_TOTAL_SQL in lib/rentalDeposits.js).
+    'ALTER TABLE transactions ADD COLUMN rental_deposit REAL NOT NULL DEFAULT 0',
+    // A refund of what's left of the deposit is a payout: how much, and the
+    // till it came out of (NULL = the safe, the default).
+    'ALTER TABLE rental_agreements ADD COLUMN deposit_return_amount REAL',
+    'ALTER TABLE rental_agreements ADD COLUMN deposit_return_drawer_session_id INTEGER REFERENCES drawer_sessions(id)',
     // Time-of-day window (HH:MM, 24h) a promotion runs within on any day it's
     // eligible — e.g. a 2:00 PM-4:00 PM happy hour. NULL means no time-of-day
     // limit (runs all day). is_recurring=1 repeats that window every day
@@ -4246,6 +4254,25 @@ async function _init() {
       WHERE deposit_return_method IS NULL AND status = 'returned' AND settlement_transaction_id IS NOT NULL
       AND settlement_transaction_id IN (SELECT id FROM transactions WHERE total >= 0)`, args: [] });
   } catch(e) {}
+
+  // transactions.rental_deposit for rentals checked out/settled before it
+  // existed, from their 'DEPOSIT' lines (no product), so past days' sales
+  // figures leave deposits out too. Once.
+  try {
+    const { rows: [done] } = await db.execute({ sql: "SELECT value FROM settings WHERE key = 'backfill_rental_deposit'", args: [] });
+    if (!done) {
+      await db.execute({ sql: `UPDATE transactions SET rental_deposit = (
+          SELECT COALESCE(SUM(ti.total), 0) FROM transaction_items ti WHERE ti.transaction_id = transactions.id AND ti.sku = 'DEPOSIT' AND ti.product_id IS NULL)
+        WHERE id IN (SELECT transaction_id FROM transaction_items WHERE sku = 'DEPOSIT' AND product_id IS NULL)
+          AND id IN (SELECT checkout_transaction_id FROM rental_agreements WHERE checkout_transaction_id IS NOT NULL
+                     UNION SELECT settlement_transaction_id FROM rental_agreements WHERE settlement_transaction_id IS NOT NULL)`, args: [] });
+      await db.execute({ sql: `UPDATE rental_agreements SET deposit_return_amount = ROUND(-(SELECT total FROM transactions WHERE id = rental_agreements.settlement_transaction_id), 2)
+        WHERE deposit_return_amount IS NULL AND deposit_return_method IN ('cash', 'bank_transfer', 'original_card')
+          AND settlement_transaction_id IN (SELECT id FROM transactions WHERE total < 0)`, args: [] });
+      await db.execute({ sql: "UPDATE rental_agreements SET deposit_return_amount = credit_note_amount WHERE deposit_return_amount IS NULL AND credit_note_amount > 0", args: [] });
+      await db.execute({ sql: "INSERT OR REPLACE INTO settings (key, value) VALUES ('backfill_rental_deposit', '1')", args: [] });
+    }
+  } catch(e) { console.error('[db] rental_deposit backfill failed:', e.message); }
 
   // Add CRM + commissions permissions to existing security groups
   try {

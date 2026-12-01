@@ -668,7 +668,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
     const tx = await db.transaction('write');
     let committed = false;
     try {
-      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,discount_pre_tax) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,1)`, args: [transaction_number, agreement.customer_id, finalizeEmployeeId || null, agreement.customer_id, agreement.branch_id, drawer_session_id || null, rentalSubtotal + depositTotal + serviceFeesTotal, taxAmount, discountAmount, total, method, tendered, changeAmt, `Rental checkout ${agreement.agreement_number}`, 'pos', approvalCode] });
+      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,discount_pre_tax,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,1,?)`, args: [transaction_number, agreement.customer_id, finalizeEmployeeId || null, agreement.customer_id, agreement.branch_id, drawer_session_id || null, rentalSubtotal + depositTotal + serviceFeesTotal, taxAmount, discountAmount, total, method, tendered, changeAmt, `Rental checkout ${agreement.agreement_number}`, 'pos', approvalCode, depositTotal] });
       const checkoutTxId = Number(txResult.lastInsertRowid);
       // Per-leg rows are what drawer reconciliation and the tender reports
       // sum for a split sale (single-method checkouts fall back to
@@ -2495,7 +2495,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       if (!needsCashierHold) {
         const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
         const method = checkoutIsCredit ? 'credit' : (settlementAmount >= 0 ? (payment_method || 'cash') : 'refund');
-        const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, agreement.branch_id, drawer_session_id || null, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos'] });
+        const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, agreement.branch_id, drawer_session_id || null, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0)] });
         settlementTxId = Number(settleResult.lastInsertRowid);
 
         if (durationAdjustmentTotal !== 0) {
@@ -2605,7 +2605,7 @@ router.patch('/agreements/:id/collect-balance', (req, res, next) => {
       const changeAmt = tenderLegs ? 0 : Math.max(0, parseFloat((tendered - balance).toFixed(2)));
       const approvalCode = tenderLegs && tenderLegs.length === 1 ? tenderLegs[0].approval_code : null;
       const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
-      const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, employee_id || agreement.employee_id, agreement.customer_id, branch_id || agreement.branch_id, drawer_session_id || null, parseFloat((balance - agreement.tax_adjustment_total).toFixed(2)), agreement.tax_adjustment_total, balance, method, tendered, changeAmt, `Rental settlement ${agreement.agreement_number}`, 'pos', approvalCode] });
+      const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, employee_id || agreement.employee_id, agreement.customer_id, branch_id || agreement.branch_id, drawer_session_id || null, parseFloat((balance - agreement.tax_adjustment_total).toFixed(2)), agreement.tax_adjustment_total, balance, method, tendered, changeAmt, `Rental settlement ${agreement.agreement_number}`, 'pos', approvalCode, -(agreement.deposit_total || 0)] });
       settlementTxId = Number(settleResult.lastInsertRowid);
       if (tenderLegs) {
         for (const leg of tenderLegs) {
@@ -2684,7 +2684,7 @@ router.post('/agreements/:id/credit-note', requirePermission('rentals_credit_not
     try {
       await tx.execute({ sql: 'UPDATE customers SET account_balance = account_balance - ? WHERE id = ?', args: [amt, agreement.customer_id] });
       await tx.execute({ sql: `UPDATE rental_agreements SET credit_note_amount = ?, credit_note_issued_at = CURRENT_TIMESTAMP, credit_note_issued_by = ?,
-        deposit_return_method = 'store_credit', deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP WHERE id = ?`, args: [amt, employee_id || null, employee_id || null, agreement.id] });
+        deposit_return_method = 'store_credit', deposit_return_amount = ?, deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP WHERE id = ?`, args: [amt, employee_id || null, amt, employee_id || null, agreement.id] });
       await tx.commit();
       committed = true;
       const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [agreement.id] });
@@ -2699,20 +2699,22 @@ router.post('/agreements/:id/credit-note', requirePermission('rentals_credit_not
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Records HOW a due deposit refund was actually disbursed to the customer —
-// cash, bank transfer, or back to the original card. This is bookkeeping
-// only: the money itself already moved (or is expected to move) outside the
-// app the moment the settlement transaction posted as a 'refund'; this just
-// tells the Deposits dashboard which channel it went out through, mainly so
-// it can be checked against the policy in lib/rentals.js's
-// requiredDepositReturnMethod. Store credit is handled by POST
+// Records the deposit refund paid out to the customer — cash, bank transfer,
+// or back to the original card — and how much (what's left of the deposit,
+// the settlement's negative total). It's a payout, not a sale
+// (lib/rentalDeposits.js). Cash comes from the safe by default (owner's rule,
+// 2026-12-01); `drawer_session_id` names an open till it came out of instead,
+// which then comes off that till's expected cash (lib/drawerReport.js) — no
+// more than the till holds. Card and bank refunds never touch a till.
+// Checked against the policy in lib/rentals.js's requiredDepositReturnMethod. Store credit is handled by POST
 // .../credit-note instead (it actually moves money — account_balance — so it
 // keeps its own endpoint); a credit-checkout rental's refund is stamped
 // 'account_credit' automatically at return time and never reaches here.
 router.patch('/agreements/:id/deposit-return', requirePermission('rentals_deposit_refund'), async (req, res) => {
   try {
-    const { method, reference, notes, employee_id } = req.body;
+    const { method, reference, notes, employee_id, drawer_session_id } = req.body;
     const validMethods = ['cash', 'bank_transfer', 'original_card'];
+    if (drawer_session_id && method !== 'cash') return res.status(400).json({ error: 'Only a cash refund can come out of a till' });
     if (!validMethods.includes(method)) return res.status(400).json({ error: `method must be one of: ${validMethods.join(', ')}` });
 
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
@@ -2729,10 +2731,26 @@ router.patch('/agreements/:id/deposit-return', requirePermission('rentals_deposi
       : { rows: [null] };
     if (checkoutTx && checkoutTx.payment_method === 'credit') return res.status(400).json({ error: 'This rental was billed to a credit account — the refund already applied to account_balance automatically at return' });
 
-    await db.execute({
-      sql: `UPDATE rental_agreements SET deposit_return_method = ?, deposit_return_reference = ?, deposit_return_notes = ?, deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP WHERE id = ?`,
-      args: [method, reference || null, notes || null, employee_id || null, req.params.id],
+    if (agreement.deposit_return_method && !['not_applicable'].includes(agreement.deposit_return_method)) return res.status(400).json({ error: `The deposit refund was already recorded (${agreement.deposit_return_method.replace(/_/g, ' ')})` });
+    const amount = parseFloat((-settlementTx.total).toFixed(2));
+    let sessionId = null;
+    if (drawer_session_id) {
+      const { rows: [session] } = await db.execute({ sql: "SELECT id, status FROM drawer_sessions WHERE id = ?", args: [drawer_session_id] });
+      if (!session || session.status !== 'open') return res.status(400).json({ error: "That till isn't open. Pay the refund from the safe, or open the till first." });
+      const { loadDrawerSession } = require('../lib/drawerReport');
+      const r = (await loadDrawerSession(db, session.id)).report;
+      const inDrawer = Math.round((r.float.opening + r.cash_sales - r.payouts_total - r.cash_refunds) * 100) / 100;
+      if (amount > inDrawer + 0.001) return res.status(400).json({ error: `Only ${inDrawer.toFixed(2)} cash is in that till — pay the refund from the safe`, code: 'drawer_short' });
+      sessionId = session.id;
+    }
+
+    const result = await db.execute({
+      sql: `UPDATE rental_agreements SET deposit_return_method = ?, deposit_return_reference = ?, deposit_return_notes = ?, deposit_return_amount = ?, deposit_return_drawer_session_id = ?,
+              deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND (deposit_return_method IS NULL OR deposit_return_method = 'not_applicable')`,
+      args: [method, reference || null, notes || null, amount, sessionId, employee_id || req.employee?.id || null, req.params.id],
     });
+    if (!result.rowsAffected) return res.status(409).json({ error: 'The deposit refund was already recorded' });
     const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     res.json(updated);
   } catch(e) { res.status(500).json({ error: e.message }); }
