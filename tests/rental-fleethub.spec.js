@@ -207,6 +207,31 @@ test('replacing a fleet unit returns the old one and checks out the new one', as
   expect(full.fleet_units.map(f => [f.unit_number, f.status, f.item_id])).toEqual([[u(1), 'returned', line], [u(2), 'issued', line]]);
 });
 
+test('FleetHub down blocks only fleet equipment: a tool it never tracked still goes out', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const { guard, customer, branch, sku, u, agreement } = await setup(page, s, 1);
+  const ladder = await api(page, 'POST', '/products', { sku: `LAD-${s}`, name: `Ladder ${s}`, is_rental: 1, rental_classification: 'tool', rental_rate: 20, branch_id: branch.id, stock_qty: 3 });
+  // FleetHub has answered for the lift once (booking screen), so it's known equipment.
+  expect((await api(page, 'GET', `/rentals/fleet-readiness?skus=${sku}`)).items[sku].total).toBe(4);
+
+  await mock('/__mock/down', { down: true });
+  const due = await page.evaluate(() => App._storeDay(new Date(Date.now() + 3 * 86400000)));
+  const t = await api(page, 'POST', '/rentals/agreements', { customer_id: customer.id, branch_id: branch.id, due_date: due, items: [{ product_id: ladder.id, quantity: 1 }] });
+  await api(page, 'PATCH', `/rentals/agreements/${t.id}/checkout`, { payment_method: 'cash', amount_tendered: 1000000 });
+  expect((await api(page, 'GET', `/rentals/agreements/${t.id}/fleet-units`)).issue).toEqual([]);
+  await addPhoto(page, t.id, 'issue');
+  await api(page, 'PATCH', `/rentals/agreements/${t.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  expect((await api(page, 'GET', `/rentals/agreements/${t.id}`)).status).toBe('active');
+
+  // The lift stays blocked while FleetHub is down, and the message names it.
+  const a = await agreement();
+  await addPhoto(page, a.id, 'issue');
+  expect(await attempt(page, 'GET', `/rentals/agreements/${a.id}/fleet-units`)).toMatch(new RegExp(`${sku}\\) is fleet equipment`));
+  expect(await attempt(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, fleet_units: { [a.items[0].id]: [u(1)] } })).toMatch(/fleet equipment/);
+  await mock('/__mock/down', { down: false });
+  expect((await api(page, 'GET', `/rentals/agreements/${a.id}`)).status).toBe('awaiting_issue');
+});
+
 test('booking screens show how many fleet units are ready now, without blocking', async ({ page }) => {
   const s = `${Date.now()}`;
   const { branch, customer, sku, u } = await setup(page, s, 1);

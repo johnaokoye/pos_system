@@ -1855,7 +1855,7 @@ router.post('/agreements/:id/replace-item', requireRentalsManage, async (req, re
     try {
       fleetBack = await fleethub.unitsComingBack(db, agreement.id, [item], [{ item_id: item.id, quantity: qty, units: req.body.return_units }]);
       if (fleethub.enabled() && product.sku) {
-        const candidates = await fleethub.unitsForSku(product.sku);
+        const candidates = await fleethub.gateUnits(db, product.sku, product.name);
         if (candidates.length) {
           const plan = [{ item_id: item.id, product_name: product.name, sku: product.sku, quantity: qty, units: candidates, picked: [], need: qty }];
           fleetOut = await fleethub.checkOut(db, agreement, fleethub.chosenUnits(plan, { [item.id]: req.body.fleet_units }), { status: 'issued', employeeId: req.employee.id });

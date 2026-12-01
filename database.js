@@ -369,6 +369,13 @@ async function _init() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )` },
     { sql: 'CREATE INDEX IF NOT EXISTS idx_rental_fleet_units_agreement ON rental_fleet_units(agreement_id)' },
+    // SKUs FleetHub has said it has units for (lib/fleethub.js rememberTracked):
+    // while FleetHub can't be reached only these are blocked from going out.
+    { sql: `CREATE TABLE IF NOT EXISTS fleethub_tracked_skus (
+      sku TEXT PRIMARY KEY,
+      unit_count INTEGER NOT NULL DEFAULT 0,
+      seen_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
     { sql: `CREATE TABLE IF NOT EXISTS rental_agreement_photos (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       agreement_id INTEGER NOT NULL REFERENCES rental_agreements(id),
