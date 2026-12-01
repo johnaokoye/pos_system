@@ -1272,29 +1272,36 @@ Object.assign(App, {
     // for the register to pay out, and the method it actually went out
     // through (cash/bank transfer/original card/store credit) is recorded
     // here — see routes/rentals.js's deposit_return_method.
+    // Finance's rule (lib/rentalDeposits.js): all or part as store credit;
+    // the rest in cash from the office till (cash / debit card deposit, J$10,000
+    // or less) or by bank transfer through a Payables customer refund request.
     const methodLabels = { cash: 'Cash Refund', bank_transfer: 'Bank Transfer', original_card: 'Refunded to Original Card' };
     let creditCell;
     const refundDue = a.settlement_total < 0 ? parseFloat((-a.settlement_total).toFixed(2)) : 0;
-    if (a.credit_note_amount > 0) {
-      creditCell = `<span class="badge-pill badge-teal">Credit Note Issued</span> ${this.fmt(a.credit_note_amount)}
-        <div style="margin-top:4px"><button class="btn btn-sm btn-outline" onclick="App.launchRentalSummary(${a.id})">Receipt</button></div>`;
-    } else if (a.checkout_payment_method === 'credit' && refundDue > 0) {
+    const receiptBtn = `<div style="margin-top:4px"><button class="btn btn-sm btn-outline" onclick="App.launchRentalSummary(${a.id})">Receipt</button></div>`;
+    const parts = [];
+    if (a.credit_note_amount > 0) parts.push(`<span class="badge-pill badge-teal">Store Credit</span> ${this.fmt(a.credit_note_amount)}`);
+    if (methodLabels[a.deposit_return_method]) parts.push(`<span class="badge-pill badge-success">${methodLabels[a.deposit_return_method]}</span> ${this.fmt(a.deposit_return_amount ?? refundDue)}${a.deposit_return_reference ? ` <span style="color:var(--text-muted);font-size:11px">Ref: ${this.escapeAttr(a.deposit_return_reference)}</span>` : ''}`);
+    if (a.checkout_payment_method === 'credit' && refundDue > 0) {
       creditCell = `<span class="badge-pill badge-info">Applied to Account</span> ${this.fmt(refundDue)}`;
-    } else if (methodLabels[a.deposit_return_method]) {
-      creditCell = `<span class="badge-pill badge-success">${methodLabels[a.deposit_return_method]}</span> ${this.fmt(refundDue)}${a.deposit_return_reference ? ` <span style="color:var(--text-muted);font-size:11px">Ref: ${a.deposit_return_reference}</span>` : ''}
-        <div style="margin-top:4px"><button class="btn btn-sm btn-outline" onclick="App.launchRentalSummary(${a.id})">Receipt</button></div>`;
-    } else if (refundDue > 0) {
+    } else if (a.deposit_refund_remaining > 0) {
       const esc = (s) => (s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
       const custName = esc(a.customer_name);
-      const reqMethod = esc(a.required_deposit_return_method);
-      const reqReason = esc(a.required_deposit_return_reason);
-      const policyHint = a.required_deposit_return_method ? `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">Policy: ${methodLabels[a.required_deposit_return_method]}</div>` : '';
+      const left = a.deposit_refund_remaining;
+      const byBank = a.required_deposit_return_method === 'bank_transfer';
+      const how = byBank
+        ? (a.refund_request_number
+          ? `<div style="font-size:11px;margin-top:2px">Bank transfer: Payables ${this.escapeAttr(a.refund_request_number)} — ${a.refund_request_status === 'approved' ? 'approved, to pay' : 'awaiting approval'}</div>`
+          : `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">Bank transfer — Payables raises the request</div>`)
+        : `<div style="font-size:11px;color:var(--text-muted);margin-top:2px">Cash from the office till</div>`;
       const depositActions = [
-        this.can('rentals_deposit_refund') ? `<button class="btn btn-sm btn-outline" onclick="App.recordDepositReturn(${a.id},${refundDue},'${custName}','${reqMethod}','${reqReason}')">Record Refund</button>` : '',
-        this.can('rentals_credit_note') ? `<button class="btn btn-sm btn-outline" onclick="App.issueRentalCreditNote(${a.id},${refundDue},'${custName}')">Issue Credit Note</button>` : '',
+        !byBank && this.can('rentals_deposit_refund') ? `<button class="btn btn-sm btn-outline" onclick="App.recordDepositReturn(${a.id},${left},'${custName}','cash','${esc(a.required_deposit_return_reason)}')">Pay Cash Refund</button>` : '',
+        !(a.credit_note_amount > 0) && !a.refund_request_number && this.can('rentals_credit_note') ? `<button class="btn btn-sm btn-outline" onclick="App.issueRentalCreditNote(${a.id},${left},'${custName}')">Store Credit</button>` : '',
       ].filter(Boolean).join('');
-      creditCell = `<span class="badge-pill badge-warning">Refund Due</span> ${this.fmt(refundDue)}${policyHint}
+      creditCell = `${parts.length ? `${parts.join('<br>')}<br>` : ''}<span class="badge-pill badge-warning">Refund Due</span> ${this.fmt(left)}${how}
         ${depositActions ? `<div style="margin-top:4px;display:flex;gap:6px">${depositActions}</div>` : ''}`;
+    } else if (parts.length) {
+      creditCell = `${parts.join('<br>')}${receiptBtn}`;
     } else {
       creditCell = '<span style="color:var(--text-muted)">—</span>';
     }
@@ -1312,17 +1319,17 @@ Object.assign(App, {
 
   issueRentalCreditNote(id, maxAmount, customerName) {
     this.showModal(`
-      <div class="modal" style="max-width:400px">
-        <div class="modal-header"><span class="modal-title">Issue Credit Note</span><button class="modal-close">✕</button></div>
+      <div class="modal" style="max-width:420px">
+        <div class="modal-header"><span class="modal-title">Refund as Store Credit</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px">Issue a credit note to <strong>${customerName||'this customer'}</strong> instead of a cash/card refund — this adds the amount as store credit on their account.</p>
-          <div class="form-group"><label>Amount (max ${this.fmt(maxAmount)})</label>
+          <p style="font-size:13px">Give <strong>${this.escapeAttr(customerName||'this customer')}</strong> all or part of the ${this.fmt(maxAmount)} refund as store credit on their account — they can spend it on anything, including a retail purchase. Anything left is then refunded in cash from the office till (J$10,000 or less on a cash or debit card deposit) or by bank transfer through Payables.</p>
+          <div class="form-group"><label>Store credit (max ${this.fmt(maxAmount)})</label>
             <input id="cn-amount" type="number" step="0.01" min="0.01" max="${maxAmount}" value="${maxAmount}">
           </div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-success" onclick="App.confirmRentalCreditNote(${id})">Issue Credit Note</button>
+          <button class="btn btn-success" onclick="App.confirmRentalCreditNote(${id})">Issue Store Credit</button>
         </div>
       </div>`);
   },
@@ -1338,39 +1345,29 @@ Object.assign(App, {
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
-  // Records how a due deposit refund (refundAmount) was actually disbursed —
-  // cash, bank transfer, or back to the original card. requiredMethod/
-  // requiredReason (from routes/rentals.js's requiredDepositReturnMethod,
-  // attached server-side as required_deposit_return_method/_reason) reflect
-  // the deposit-refund policy for this agreement's original payment method,
-  // amount, and age — pre-selected here but not locked, since real-world
-  // exceptions happen; picking a different method just skips the policy note.
-  // Cash comes from the safe unless a till is picked (Paid From); a till's
-  // refund comes off its expected cash. A deposit refund is a payout, never
-  // a negative sale (lib/rentalDeposits.js).
+  // Pays a deposit refund in cash (refundAmount = what's left after any store
+  // credit). Finance's rule: cash only for a cash / debit card deposit when
+  // it's J$10,000 or less — the server refuses anything else, which is a bank
+  // transfer through Payables. Paid From = the office till (the default), or
+  // another open till, which comes off that till's expected cash. A deposit
+  // refund is a payout, never a negative sale (lib/rentalDeposits.js).
   async recordDepositReturn(id, refundAmount, customerName, requiredMethod, requiredReason) {
     let tills = [];
     try { tills = await this.api('GET', '/drawers/sessions?status=open'); } catch (e) {}
-    const methods = [['cash','Cash Refund'], ['bank_transfer','Bank Transfer'], ['original_card','Refund to Original Card']];
     this.showModal(`
       <div class="modal" style="max-width:440px">
-        <div class="modal-header"><span class="modal-title">Record Deposit Refund</span><button class="modal-close">✕</button></div>
+        <div class="modal-header"><span class="modal-title">Pay Cash Refund</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px">Refund of <strong>${this.fmt(refundAmount)}</strong> due to <strong>${customerName||'this customer'}</strong>. Record how it was actually given back.</p>
-          ${requiredReason ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;margin-bottom:12px">${requiredReason}</div>` : ''}
-          <div class="form-group"><label>Refund Method</label>
-            <select id="dr-method" onchange="document.getElementById('dr-from-wrap').style.display = this.value === 'cash' ? '' : 'none'">
-              ${methods.map(([v,l]) => `<option value="${v}" ${v===requiredMethod?'selected':''}>${l}${v===requiredMethod?' (per policy)':''}</option>`).join('')}
-            </select>
-          </div>
-          <div class="form-group" id="dr-from-wrap" style="${(requiredMethod || 'cash') === 'cash' ? '' : 'display:none'}"><label>Paid From</label>
+          <p style="font-size:13px">Cash refund of <strong>${this.fmt(refundAmount)}</strong> to <strong>${this.escapeAttr(customerName||'this customer')}</strong>.</p>
+          ${requiredReason ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;margin-bottom:12px">${this.escapeAttr(requiredReason)}</div>` : ''}
+          <div class="form-group"><label>Paid From</label>
             <select id="dr-from">
-              <option value="">Safe (not from a till)</option>
+              <option value="">Office Till</option>
               ${(tills || []).filter(t => t.status === 'open').map(t => `<option value="${t.id}">Till: ${this.escapeAttr(t.drawer_name || 'Drawer')} — ${this.escapeAttr(t.employee_name || '')}${t.branch_name ? ` (${this.escapeAttr(t.branch_name)})` : ''}</option>`).join('')}
             </select>
-            <div style="font-size:11px;color:var(--text-muted);margin-top:3px">A refund paid from a till comes off that till's expected cash.</div>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:3px">A refund paid from a POS till comes off that till's expected cash.</div>
           </div>
-          <div class="form-group"><label>Reference # <span style="color:var(--text-muted);font-weight:400">(transfer ref, approval code, etc. — optional)</span></label>
+          <div class="form-group"><label>Reference # <span style="color:var(--text-muted);font-weight:400">(voucher or receipt # — optional)</span></label>
             <input id="dr-reference" type="text">
           </div>
           <div class="form-group"><label>Notes <span style="color:var(--text-muted);font-weight:400">(optional)</span></label>
@@ -1379,18 +1376,17 @@ Object.assign(App, {
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-success" onclick="App.confirmDepositReturn(${id})">Record</button>
+          <button class="btn btn-success" onclick="App.confirmDepositReturn(${id})">Record Cash Refund</button>
         </div>
       </div>`);
   },
 
   async confirmDepositReturn(id) {
-    const method = document.getElementById('dr-method').value;
     const reference = document.getElementById('dr-reference').value.trim();
     const notes = document.getElementById('dr-notes').value.trim();
-    const from = method === 'cash' ? document.getElementById('dr-from')?.value : '';
+    const from = document.getElementById('dr-from')?.value;
     try {
-      await this.api('PATCH', `/rentals/agreements/${id}/deposit-return`, { method, reference, notes, employee_id: this.currentUser?.id || null, drawer_session_id: from ? Number(from) : null });
+      await this.api('PATCH', `/rentals/agreements/${id}/deposit-return`, { method: 'cash', reference, notes, employee_id: this.currentUser?.id || null, drawer_session_id: from ? Number(from) : null });
       this.closeModal();
       this.loadRentalDeposits();
       this.launchRentalSummary(id);
@@ -1502,16 +1498,18 @@ Object.assign(App, {
         dispositionLine = 'Balance due has not yet been collected — see POS Hold Recall.';
       }
     } else if (isReturned && a.balance_due < -0.004) {
-      if (a.credit_note_amount > 0) {
-        dispositionLine = `Issued as store credit on the customer's account: ${this.fmt(a.credit_note_amount)} on ${this.fmtDateTime(a.credit_note_issued_at)}${a.credit_note_issued_by_name ? ` by ${a.credit_note_issued_by_name}` : ''}.`;
-      } else if (a.checkout_payment_method === 'credit') {
-        dispositionLine = `Applied automatically to the customer's account balance: ${this.fmt(-a.settlement_total)}.`;
+      // A refund can be split: store credit first, then cash or a bank transfer.
+      const lines = [];
+      if (a.credit_note_amount > 0) lines.push(`Issued as store credit on the customer's account: ${this.fmt(a.credit_note_amount)} on ${this.fmtDateTime(a.credit_note_issued_at)}${a.credit_note_issued_by_name ? ` by ${a.credit_note_issued_by_name}` : ''}.`);
+      if (a.checkout_payment_method === 'credit') {
+        lines.push(`Applied automatically to the customer's account balance: ${this.fmt(-a.settlement_total)}.`);
       } else if (['cash','bank_transfer','original_card'].includes(a.deposit_return_method)) {
         const methodLabels = { cash: 'Cash', bank_transfer: 'Bank Transfer', original_card: 'Refund to Original Card' };
-        dispositionLine = `Refunded via ${methodLabels[a.deposit_return_method]} on ${this.fmtDateTime(a.deposit_return_recorded_at)}${a.deposit_return_reference ? ` — Ref: ${a.deposit_return_reference}` : ''}${a.deposit_return_recorded_by_name ? ` (recorded by ${a.deposit_return_recorded_by_name})` : ''}.`;
-      } else {
-        dispositionLine = 'Refund due — not yet disbursed.';
+        lines.push(`Refunded ${this.fmt(a.deposit_return_amount)} via ${methodLabels[a.deposit_return_method]} on ${this.fmtDateTime(a.deposit_return_recorded_at)}${a.deposit_return_reference ? ` — Ref: ${a.deposit_return_reference}` : ''}${a.deposit_return_recorded_by_name ? ` (recorded by ${a.deposit_return_recorded_by_name})` : ''}.`);
+      } else if (a.deposit_refund_remaining > 0) {
+        lines.push(`Refund due — ${this.fmt(a.deposit_refund_remaining)} not yet paid${a.required_deposit_return_method === 'bank_transfer' ? ' (bank transfer through Payables)' : ' (cash from the office till)'}.`);
       }
+      dispositionLine = lines.join(' ') || 'Refund due — not yet disbursed.';
     }
 
     const issueSignatures = [];
@@ -1609,7 +1607,7 @@ Object.assign(App, {
             <span class="badge-pill ${sc[a.display_status]||'badge-secondary'}" style="font-size:13px">${a.display_status.toUpperCase()}</span>
             ${a.checkout_payment_method === 'credit' ? `<span class="badge-pill badge-info" style="font-size:13px">Billed to Account</span>` : ''}
             ${a.special_project_number ? `<span class="badge-pill badge-danger" style="font-size:13px" title="Paid with the Special Project invoice">Special Project <a href="#" style="color:inherit" onclick="event.preventDefault();App.closeModal();App.viewQuote(${a.quotation_id})">${a.special_project_number}</a></span>` : ''}
-            ${a.credit_note_amount > 0 ? `<span class="badge-pill badge-teal" style="font-size:13px">Credit Note: ${this.fmt(a.credit_note_amount)}</span>` : ''}
+            ${a.credit_note_amount > 0 ? `<span class="badge-pill badge-teal" style="font-size:13px">Store Credit: ${this.fmt(a.credit_note_amount)}</span>` : ''}
             ${a.checkout_transaction_number?`<span style="font-size:13px">Checkout: ${a.checkout_transaction_number}</span>`:''}
             ${a.settlement_transaction_number?`<span style="font-size:13px">Settlement: ${a.settlement_transaction_number}</span>`:''}
           </div>

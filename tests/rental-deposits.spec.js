@@ -1,16 +1,29 @@
 import { test, expect } from './fixtures.js';
+import { request } from '@playwright/test';
 
 // Rental deposits aren't sales (lib/rentalDeposits.js, owner's rule
 // 2026-12-01): the checkout counts only the rental fees, charges taken from the
 // deposit at return (damage, extra time) count as sales that day, the refund
-// left over is a payout — from the safe by default, or from a till, which
-// then comes off that till's expected cash — and the till still counts the
-// deposit cash it took.
+// left over is a payout, and the till still counts the deposit cash it took.
+// Finance's refund rules: all or part as store credit; the rest in cash from
+// the office till (the default) or another till, which then comes off its
+// expected cash — only on a cash / debit card deposit, J$10,000 or less;
+// everything else by bank transfer through a Payables customer refund
+// request.
 const api = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d), [method, url, data]);
 const attempt = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d).then(() => 'accepted', e => e.message), [method, url, data]);
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const SIG = 'data:image/png;base64,' + PNG;
 const r2 = n => Math.round(n * 100) / 100;
+
+// A second Administrator, in its own session (no one approves their own request).
+async function asOther(page, username) {
+  const origin = new URL(page.url()).origin;
+  const ctx = await request.newContext({ baseURL: origin });
+  const r = await ctx.post('/api/employees/login', { data: { username, password: 'pw-123456' } });
+  if (!r.ok()) throw new Error(`login ${username}: ${(await r.json()).error}`);
+  return ctx;
+}
 
 const addPhoto = (page, id, stage) => page.evaluate(async ([id, stage, png]) => {
   const fd = new FormData(); fd.append('stage', stage);
@@ -19,7 +32,7 @@ const addPhoto = (page, id, stage) => page.evaluate(async ([id, stage, png]) => 
   if (!r.ok) throw new Error((await r.json()).error);
 }, [id, stage, PNG]);
 
-test('deposits stay out of sales; charges taken from them are sales; refunds come from the safe or a till', async ({ page }) => {
+test('deposits stay out of sales; charges taken from them are sales; refunds come from the office till or another till', async ({ page }) => {
   const s = `${Date.now()}`;
   const branch = (await api(page, 'GET', '/branches')).find(b => b.active !== 0 && !b.is_warehouse);
   const admins = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Administrator');
@@ -36,9 +49,9 @@ test('deposits stay out of sales; charges taken from them are sales; refunds com
   const sales = async () => api(page, 'GET', `/reports/sales?start=${today}&end=${today}&branch_id=${branch.id}`);
 
   // Out and back: checkout (cash, into the till), issue, return with a damage fee.
-  const rentAndReturn = async damage => {
+  const rentAndReturn = async (damage, payment_method = 'cash') => {
     const a = await api(page, 'POST', '/rentals/agreements', { customer_id: customer.id, branch_id: branch.id, due_date: due, items: [{ product_id: item.id, quantity: 1 }] });
-    const co = await api(page, 'PATCH', `/rentals/agreements/${a.id}/checkout`, { payment_method: 'cash', amount_tendered: 1000000, drawer_session_id: session.id });
+    const co = await api(page, 'PATCH', `/rentals/agreements/${a.id}/checkout`, { payment_method, amount_tendered: payment_method === 'cash' ? 1000000 : undefined, drawer_session_id: session.id });
     await addPhoto(page, a.id, 'issue');
     await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
     const before = await sales();
@@ -78,7 +91,7 @@ test('deposits stay out of sales; charges taken from them are sales; refunds com
   expect(report.deposits_taken).toBe(deposit);
   expect(report.tenders.find(t => t.key === 'refund')).toBeUndefined();
 
-  // Refund from the safe (the default): the till doesn't move.
+  // Refund from the office till (the default): the POS till doesn't move.
   await api(page, 'PATCH', `/rentals/agreements/${a.id}/deposit-return`, { method: 'cash' });
   report = (await api(page, 'GET', `/drawers/sessions/${session.id}`)).report;
   expect(report.tenders.find(t => t.key === 'cash').expected).toBe(cashBefore);
@@ -88,7 +101,7 @@ test('deposits stay out of sales; charges taken from them are sales; refunds com
   // A second rental refunded from the till: off its expected cash, listed as paid from it.
   const b = (await rentAndReturn(10)).a;
   const bCheckout = await api(page, 'GET', `/transactions/${b.checkout_transaction_id}`);
-  expect(await attempt(page, 'PATCH', `/rentals/agreements/${b.id}/deposit-return`, { method: 'bank_transfer', drawer_session_id: session.id })).toMatch(/Only a cash refund/);
+  expect(await attempt(page, 'PATCH', `/rentals/agreements/${b.id}/deposit-return`, { method: 'bank_transfer', drawer_session_id: session.id })).toMatch(/through Payables/);
   await api(page, 'PATCH', `/rentals/agreements/${b.id}/deposit-return`, { method: 'cash', drawer_session_id: session.id });
   report = (await api(page, 'GET', `/drawers/sessions/${session.id}`)).report;
   const bRefund = r2(-(await api(page, 'GET', `/transactions/${b.settlement_transaction_id}`)).total);
@@ -97,13 +110,96 @@ test('deposits stay out of sales; charges taken from them are sales; refunds com
 
   // RetailPOS Books' feed: both refunds, each with the checkout that took the deposit.
   const feed = await api(page, 'GET', `/transactions/rental-deposit-refunds?start=${today}&end=${today}`);
-  expect(feed.find(f => f.agreement_id === a.id)).toMatchObject({ method: 'cash', amount: r2(deposit - charges), drawer_session_id: null, checkout_transaction_id: a.checkout_transaction_id });
+  expect(feed.find(f => f.agreement_id === a.id)).toMatchObject({ kind: 'refund', method: 'cash', amount: r2(deposit - charges), drawer_session_id: null, checkout_transaction_id: a.checkout_transaction_id });
   expect(feed.find(f => f.agreement_id === b.id)).toMatchObject({ method: 'cash', amount: bRefund, drawer_session_id: session.id });
   const list = await api(page, 'GET', `/transactions?start=${today}&end=${today}&limit=500`);
   expect((list.transactions || list).find(t => t.id === a.settlement_transaction_id).rental_checkout_transaction_id).toBe(a.checkout_transaction_id);
 
-  // The Record Refund dialog offers the safe first, then open tills.
+  // The Pay Cash Refund dialog offers the office till first, then open tills.
   await page.evaluate(() => App.recordDepositReturn(1, 50, 'X', 'cash', ''));
-  await expect(page.locator('#dr-from option').first()).toHaveText(/Safe/);
+  await expect(page.locator('#dr-from option').first()).toHaveText(/Office Till/);
   await expect(page.locator('#dr-from option', { hasText: `Deposit till ${s}` })).toHaveCount(1);
+});
+
+test('part store credit, the rest by bank transfer through Payables; the deposits held list', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const branch = (await api(page, 'GET', '/branches')).find(b => b.active !== 0 && !b.is_warehouse);
+  const admins = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Administrator');
+  const guard = await api(page, 'POST', '/employees', { first_name: 'Dep', last_name: `Guard ${s}`, username: `dh${s}`, pin: s.slice(-6), password: 'pw-123456', must_change_password: 0, security_group_id: admins.id, active: 1, is_security: 1, default_branch_id: branch.id });
+  const approver = `crr${s}`;
+  await api(page, 'POST', '/employees', { first_name: 'Refund', last_name: 'Approver', username: approver, pin: String(Number(s.slice(-6)) + 1).padStart(6, '0').slice(-6), password: 'pw-123456', must_change_password: 0, security_group_id: admins.id, active: 1 });
+  const { id: batch_id } = await api(page, 'POST', '/customer-imports');
+  await api(page, 'POST', '/customers/import', { batch_id, rows: [{ first_name: 'Bank', last_name: `Renter ${s}`, phone: `877${s.slice(-7)}`, customer_type: 'cash', is_rental_customer: '1', rental_preapproved: '1' }] });
+  const customer = (await api(page, 'GET', `/customers?active=1&limit=5&search=${encodeURIComponent(`Renter ${s}`)}`))[0];
+  const item = await api(page, 'POST', '/products', { sku: `DEPB-${s}`, name: `Mixer ${s}`, is_rental: 1, rental_classification: 'tool', rental_rate: 100, branch_id: branch.id, stock_qty: 5 });
+  const due = await page.evaluate(() => App._storeDay(new Date(Date.now() + 3 * 86400000)));
+  const today = await page.evaluate(() => App._storeDay(new Date()));
+  const base = await page.evaluate(() => App._baseCurrency());
+  const key = (await api(page, 'POST', '/api-keys', { name: `Books ${s}`, scopes: ['payables:read', 'payables:write'] })).key;
+  const booksId = Number(s.slice(-7)) + 7;
+  expect((await page.request.put('/api/payables/bank-accounts', { headers: { 'X-API-Key': key }, data: [{ id: booksId, name: `Refunds ${s}`, bank_name: 'NCB', last4: '9876', currency: base, gl_code: '1015', active: true }] })).ok()).toBeTruthy();
+  const bank = (await api(page, 'GET', '/payables/payment-requests/bank-accounts')).find(b => b.books_id === booksId);
+
+  // A card deposit: out, so the whole deposit is held.
+  const a = await api(page, 'POST', '/rentals/agreements', { customer_id: customer.id, branch_id: branch.id, due_date: due, items: [{ product_id: item.id, quantity: 1 }] });
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/checkout`, { payment_method: 'credit_card' });
+  await addPhoto(page, a.id, 'issue');
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  let held = await api(page, 'GET', '/transactions/rental-deposits-held');
+  const out = held.deposits.find(d => d.agreement_id === a.id);
+  expect(out).toMatchObject({ state: 'out', customer_id: customer.id, checkout_transaction_id: (await api(page, 'GET', `/rentals/agreements/${a.id}`)).checkout_transaction_id });
+  expect(out.held).toBe(out.deposit_total);
+
+  const full = await api(page, 'GET', `/rentals/agreements/${a.id}`);
+  await addPhoto(page, a.id, 'return');
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/return`, { items: [{ item_id: full.items[0].id, quantity_returned: 1, condition_in: 'good' }], duration_adjustment_override: 0, return_security_employee_id: guard.id, security_signature: SIG });
+  const back = await api(page, 'GET', `/rentals/agreements/${a.id}`);
+  const refundDue = r2(-back.settlement_total);
+  expect(refundDue).toBeGreaterThan(0);
+  expect(back.required_deposit_return_method).toBe('bank_transfer');
+
+  // Part as store credit; the rest can't be cash (card deposit).
+  const credit = r2(Math.floor(refundDue / 3));
+  await api(page, 'POST', `/rentals/agreements/${a.id}/credit-note`, { amount: credit });
+  const rest = r2(refundDue - credit);
+  const after = await api(page, 'GET', `/rentals/agreements/${a.id}`);
+  expect(after.deposit_refund_remaining).toBe(rest);
+  expect(after.deposit_return_method).toBeNull();
+  expect(await attempt(page, 'PATCH', `/rentals/agreements/${a.id}/deposit-return`, { method: 'cash' })).toMatch(/bank transfer/);
+  held = await api(page, 'GET', '/transactions/rental-deposits-held');
+  expect(held.deposits.find(d => d.agreement_id === a.id)).toMatchObject({ state: 'refund_due', held: rest });
+
+  // Payables: listed as owed, raised, approved by someone else, paid.
+  const owed = (await api(page, 'GET', '/payables/customer-refunds/due')).find(d => d.agreement_id === a.id);
+  expect(owed).toMatchObject({ remaining: rest, store_credit: credit, checkout_transaction_id: back.checkout_transaction_id });
+  expect(await attempt(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: 'Bank Renter' })).toMatch(/bank/);
+  const req = await api(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: `Bank Renter ${s}`, bank_name: 'NCB', account_number: '123456789', account_type: 'savings' });
+  expect(req).toMatchObject({ status: 'submitted', amount: rest, customer_id: customer.id, agreement_number: a.agreement_number });
+  expect(await attempt(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: 'x', bank_name: 'x', account_number: '1' })).toMatch(/already open/);
+  expect(await attempt(page, 'POST', `/rentals/agreements/${a.id}/credit-note`, { amount: 1 })).toMatch(/already been issued|cancel it in Payables/);
+  expect(await attempt(page, 'POST', `/payables/customer-refunds/${req.id}/approve`, { signature: SIG })).toMatch(/someone else/);
+  expect((await api(page, 'GET', `/rentals/agreements/${a.id}`)).refund_request_number).toBe(req.request_number);
+  const other = await asOther(page, approver);
+  const ok = await other.post(`/api/payables/customer-refunds/${req.id}/approve`, { data: { signature: SIG } });
+  expect(ok.ok()).toBeTruthy();
+  await other.dispose();
+  expect(await attempt(page, 'POST', `/payables/customer-refunds/${req.id}/pay`, { bank_account_id: bank.id, payment_date: today })).toMatch(/reference/);
+  const paid = await api(page, 'POST', `/payables/customer-refunds/${req.id}/pay`, { bank_account_id: bank.id, payment_date: today, reference: `TRF-${s}` });
+  expect(paid).toMatchObject({ status: 'paid', payment_reference: `TRF-${s}`, bank_account_id: bank.id });
+
+  const done = await api(page, 'GET', `/rentals/agreements/${a.id}`);
+  expect(done).toMatchObject({ deposit_return_method: 'bank_transfer', deposit_return_amount: rest, deposit_return_reference: `TRF-${s}`, credit_note_amount: credit });
+  expect(done.deposit_refund_remaining).toBeUndefined();
+  held = await api(page, 'GET', '/transactions/rental-deposits-held');
+  expect(held.deposits.find(d => d.agreement_id === a.id)).toBeUndefined();
+  expect((await api(page, 'GET', '/payables/customer-refunds/due')).find(d => d.agreement_id === a.id)).toBeUndefined();
+
+  // Books' feed: the store credit part and the bank transfer part, with the bank's GL code.
+  const feed = (await api(page, 'GET', `/transactions/rental-deposit-refunds?start=${today}&end=${today}`)).filter(f => f.agreement_id === a.id);
+  expect(feed.find(f => f.kind === 'store_credit')).toMatchObject({ method: 'store_credit', amount: credit });
+  expect(feed.find(f => f.kind === 'refund')).toMatchObject({ method: 'bank_transfer', amount: rest, request_number: req.request_number, bank_gl_code: '1015', paid_date: today });
+
+  // The Payables tab lists it.
+  await page.evaluate(() => { App._apTab = 'cust-refunds'; App._crrFilter = { status: 'paid', q: '' }; App.showSection('payables'); });
+  await expect(page.locator('#ap-tab-body')).toContainText(req.request_number);
 });

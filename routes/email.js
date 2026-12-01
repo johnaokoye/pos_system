@@ -731,16 +731,18 @@ function rentalSummaryFigures(agreement) {
       ? `Collected ${fmt(agreement.balance_due)} via ${(agreement.settlement_payment_method||'').replace(/_/g, ' ').toUpperCase()} on ${fmtDateTime(agreement.settlement_created_at)}${agreement.settlement_amount_tendered > agreement.balance_due ? ` — Tendered ${fmt(agreement.settlement_amount_tendered)}, Change ${fmt(agreement.settlement_change_amount)}` : ''}.`
       : 'Balance due has not yet been collected — see POS Hold Recall.';
   } else if (isReturned && agreement.balance_due < -0.004) {
-    if (agreement.credit_note_amount > 0) {
-      dispositionLine = `Issued as store credit on the customer's account: ${fmt(agreement.credit_note_amount)} on ${fmtDateTime(agreement.credit_note_issued_at)}${agreement.credit_note_issued_by_name ? ` by ${agreement.credit_note_issued_by_name}` : ''}.`;
-    } else if (agreement.checkout_payment_method === 'credit') {
-      dispositionLine = `Applied automatically to the customer's account balance: ${fmt(-agreement.settlement_total)}.`;
+    // A refund can be split: store credit first, then cash or a bank transfer.
+    const lines = [];
+    if (agreement.credit_note_amount > 0) lines.push(`Issued as store credit on the customer's account: ${fmt(agreement.credit_note_amount)} on ${fmtDateTime(agreement.credit_note_issued_at)}${agreement.credit_note_issued_by_name ? ` by ${agreement.credit_note_issued_by_name}` : ''}.`);
+    if (agreement.checkout_payment_method === 'credit') {
+      lines.push(`Applied automatically to the customer's account balance: ${fmt(-agreement.settlement_total)}.`);
     } else if (['cash','bank_transfer','original_card'].includes(agreement.deposit_return_method)) {
       const methodLabels = { cash: 'Cash', bank_transfer: 'Bank Transfer', original_card: 'Refund to Original Card' };
-      dispositionLine = `Refunded via ${methodLabels[agreement.deposit_return_method]} on ${fmtDateTime(agreement.deposit_return_recorded_at)}${agreement.deposit_return_reference ? ` — Ref: ${agreement.deposit_return_reference}` : ''}${agreement.deposit_return_recorded_by_name ? ` (recorded by ${agreement.deposit_return_recorded_by_name})` : ''}.`;
-    } else {
-      dispositionLine = 'Refund due — not yet disbursed.';
+      lines.push(`Refunded ${fmt(agreement.deposit_return_amount)} via ${methodLabels[agreement.deposit_return_method]} on ${fmtDateTime(agreement.deposit_return_recorded_at)}${agreement.deposit_return_reference ? ` — Ref: ${agreement.deposit_return_reference}` : ''}${agreement.deposit_return_recorded_by_name ? ` (recorded by ${agreement.deposit_return_recorded_by_name})` : ''}.`);
+    } else if (agreement.deposit_return_method !== 'store_credit') {
+      lines.push('Refund due — not yet paid.');
     }
+    dispositionLine = lines.join(' ');
   }
 
   const signatures = [];

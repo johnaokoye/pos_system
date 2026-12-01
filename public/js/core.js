@@ -430,8 +430,23 @@ const App = {
     if (!this.currentUser || (!this.can('payables_approve') && !this.can('payables_payments'))) return;
     let inbox;
     try { inbox = await this.api('GET', '/payables/payment-requests/inbox'); } catch { return; }
+    // Customer refund requests (bank transfer deposit refunds) count too.
+    const refunds = await this.api('GET', '/payables/customer-refunds/inbox').catch(() => ({ count: 0, requests: [] }));
     if (!this.currentUser) return;
-    this._apInboxCount = inbox.count;
+    this._apInboxCount = inbox.count + (refunds.count || 0);
+    for (const r of refunds.requests || []) {
+      const seenKey = `crr:${r.id}:${r.stage}`;
+      let seenSet;
+      try { seenSet = new Set(JSON.parse(localStorage.getItem(this._apSeenKey()) || '[]')); } catch { seenSet = new Set(); }
+      if (seenSet.has(seenKey)) continue;
+      seenSet.add(seenKey);
+      localStorage.setItem(this._apSeenKey(), JSON.stringify([...seenSet].slice(-500)));
+      this._notify({
+        title: r.stage === 'approve' ? `💵 Customer refund ${r.request_number} to approve` : `💵 Customer refund ${r.request_number} approved — ready to pay`,
+        body: `<strong>${this.escapeAttr(r.customer_name || '')}</strong> · ${this.fmt(r.amount)} · rental deposit ${this.escapeAttr(r.agreement_number)}`,
+        actions: [{ label: 'Open', primary: true, run: () => { this._apTab = 'cust-refunds'; this.showSection('payables'); } }],
+      });
+    }
     this._paintPayablesBadges();
     let seen;
     try { seen = new Set(JSON.parse(localStorage.getItem(this._apSeenKey()) || '[]')); } catch { seen = new Set(); }

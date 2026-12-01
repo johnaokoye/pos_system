@@ -6,7 +6,11 @@ const { CUSTOMER_SALESPERSON_SQL } = require('../lib/salesCredit');
 const { getOutstandingQty, getOutOfServiceQty } = require('../lib/rentalAvailability');
 const { onlineRentalAvailability, parseRange } = require('../lib/rentalOnlineAvailability');
 const { blockedMessage, creditLimitError } = require('../lib/creditBlock');
-const { depositWaiver, isCreditCustomerType, getBranchStock, feeFor, blendedFeePerUnit, checkAvailability, parseDbTime, buildRentalLines, insertPendingAgreement, assertRentalCustomerEligible, assertNoUnpaidRentalReturns, dueDateTime, requiredDepositReturnMethod, rentalDiscount, rentalTaxAfterDiscount, attachRateBasis, rentalWindow, rateLineOf } = require('../lib/rentals');
+const { depositWaiver, isCreditCustomerType, getBranchStock, feeFor, blendedFeePerUnit, checkAvailability, parseDbTime, buildRentalLines, insertPendingAgreement, assertRentalCustomerEligible, assertNoUnpaidRentalReturns, dueDateTime, rentalDiscount, rentalTaxAfterDiscount, attachRateBasis, rentalWindow, rateLineOf } = require('../lib/rentals');
+const { checkoutCashOnlySql, refundMethodFor, depositRefundState } = require('../lib/rentalDeposits');
+// The live Payables bank-transfer request for an agreement's deposit refund.
+const REFUND_REQUEST_COLS = `(SELECT crr.request_number FROM customer_refund_requests crr WHERE crr.rental_agreement_id = ra.id AND crr.status IN ('submitted','approved') ORDER BY crr.id DESC LIMIT 1) as refund_request_number,
+      (SELECT crr.status FROM customer_refund_requests crr WHERE crr.rental_agreement_id = ra.id AND crr.status IN ('submitted','approved') ORDER BY crr.id DESC LIMIT 1) as refund_request_status`;
 const { allocateTicketDiscount } = require('../lib/ticketDiscount');
 const { ratePlanError } = require('../lib/rentalPricing');
 const { requirePermission, requireAnyPermission, requireAuth, can, canManageRentals, requireRentalsManage } = require('../lib/permissions');
@@ -41,25 +45,24 @@ const uploadPoAttachment = multer({
 const { uploadSignature: uploadSignatureTo } = require('../lib/signatures');
 const uploadSignature = (dataUrl, filenamePrefix) => uploadSignatureTo(dataUrl, filenamePrefix, 'rental-signatures');
 
-// Attaches `required_deposit_return_method`/`required_deposit_return_reason`
-// (see lib/rentals.js's requiredDepositReturnMethod) to a joined agreement
-// row, but only when it's actually actionable: returned, a refund is due
-// (settlement_total < 0), the checkout wasn't billed to a credit account
-// (that refund auto-applies to account_balance — no manual disbursement to
-// pick), and nobody has recorded a method yet.
+// Attaches the deposit refund rule (lib/rentalDeposits.js refundMethodFor)
+// to a joined agreement row while a refund is still owed: returned, the
+// settlement left a refund due, not billed to a credit account (that refund
+// went onto the account at return), and not fully given back yet.
+// `deposit_refund_remaining` = refund due − store credit − money paid;
+// `required_deposit_return_method` = cash (office till) or bank_transfer
+// (Payables request); `refund_request_*` = a live Payables request for it.
 function attachDepositReturnPolicy(agreement) {
-  const refundDue = agreement.settlement_total != null && agreement.settlement_total < 0;
-  if (agreement.status === 'returned' && refundDue && agreement.checkout_payment_method !== 'credit' && !agreement.deposit_return_method) {
-    const daysSinceCheckout = agreement.checkout_transaction_created_at
-      ? (Date.now() - new Date(agreement.checkout_transaction_created_at.replace(' ', 'T') + (agreement.checkout_transaction_created_at.includes('Z') ? '' : 'Z')).getTime()) / 86400000
-      : null;
-    const { method, reason } = requiredDepositReturnMethod({
-      originalPaymentMethod: agreement.checkout_payment_method,
-      depositAmount: agreement.deposit_total,
-      daysSinceCheckout,
-    });
-    agreement.required_deposit_return_method = method;
-    agreement.required_deposit_return_reason = reason;
+  const refundDue = agreement.settlement_total != null && agreement.settlement_total < 0 ? Math.round(-agreement.settlement_total * 100) / 100 : 0;
+  const open = !agreement.deposit_return_method || agreement.deposit_return_method === 'not_applicable';
+  if (agreement.status === 'returned' && refundDue > 0 && agreement.checkout_payment_method !== 'credit' && open) {
+    const remaining = Math.max(0, Math.round((refundDue - (Number(agreement.credit_note_amount) || 0)) * 100) / 100);
+    if (remaining > 0) {
+      const { method, reason } = refundMethodFor({ cashOnly: !!agreement.checkout_cash_only, amount: remaining });
+      agreement.deposit_refund_remaining = remaining;
+      agreement.required_deposit_return_method = method;
+      agreement.required_deposit_return_reason = reason;
+    }
   }
   return agreement;
 }
@@ -91,7 +94,7 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       e.first_name || ' ' || e.last_name as employee_name,
       q.quote_number as source_quote_number, spq.quote_number as special_project_number, b.closed_day_grace as branch_closed_day_grace,
       co.payment_method as checkout_payment_method, co.created_at as checkout_transaction_created_at,
-      se.total as settlement_total,
+      se.total as settlement_total, ${checkoutCashOnlySql('co')} as checkout_cash_only, ${REFUND_REQUEST_COLS},
       dd.first_name || ' ' || dd.last_name as delivery_driver_name,
       pd.first_name || ' ' || pd.last_name as pickup_driver_name,
       op.first_name || ' ' || op.last_name as operator_name,
@@ -253,7 +256,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       e.first_name || ' ' || e.last_name as employee_name,
       co.transaction_number as checkout_transaction_number, co.payment_method as checkout_payment_method, co.created_at as checkout_transaction_created_at,
       co.subtotal as checkout_subtotal, co.tax_amount as checkout_tax_amount, co.discount_amount as checkout_discount_amount, co.total as checkout_total, co.created_at as checkout_created_at, co.amount_tendered as checkout_amount_tendered, co.change_amount as checkout_change_amount,
-      se.transaction_number as settlement_transaction_number, se.total as settlement_total,
+      se.transaction_number as settlement_transaction_number, se.total as settlement_total, ${checkoutCashOnlySql('co')} as checkout_cash_only, ${REFUND_REQUEST_COLS},
       se.subtotal as settlement_subtotal, se.tax_amount as settlement_tax_amount, se.payment_method as settlement_payment_method, se.amount_tendered as settlement_amount_tendered, se.change_amount as settlement_change_amount, se.created_at as settlement_created_at,
       q.id as source_quote_id, q.quote_number as source_quote_number, qe.first_name || ' ' || qe.last_name as quote_created_by,
       spq.quote_number as special_project_number, b.closed_day_grace as branch_closed_day_grace,
@@ -2657,34 +2660,33 @@ router.patch('/agreements/:id/collect-balance', (req, res, next) => {
 router.post('/agreements/:id/credit-note', requirePermission('rentals_credit_note'), async (req, res) => {
   try {
     const { amount, employee_id } = req.body;
-    const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
-    if (!agreement) return res.status(404).json({ error: 'Not found' });
+    const st = await depositRefundState(db, req.params.id);
+    if (!st) return res.status(404).json({ error: 'Not found' });
+    const agreement = st.agreement;
     if (agreement.status !== 'returned') return res.status(400).json({ error: 'Credit notes can only be issued on a returned agreement' });
     if (!agreement.customer_id) return res.status(400).json({ error: 'This agreement has no customer to credit' });
+    if (st.credit_checkout) return res.status(400).json({ error: 'This rental was billed to a credit account — the refund already applied to account_balance automatically at return' });
+    if (!st.refund_due) return res.status(400).json({ error: 'No refund is due on this agreement' });
     if (agreement.credit_note_amount > 0) return res.status(400).json({ error: `A credit note for ${agreement.credit_note_amount} has already been issued on this agreement` });
-    if (agreement.deposit_return_method && agreement.deposit_return_method !== 'store_credit') return res.status(400).json({ error: `A refund method (${agreement.deposit_return_method}) has already been recorded on this agreement — a credit note can't also be issued` });
+    if (st.paid > 0) return res.status(400).json({ error: `The refund was already paid (${agreement.deposit_return_method.replace(/_/g, ' ')}) — store credit comes first, then the rest is paid out` });
+    if (st.request) return res.status(400).json({ error: `Bank transfer request ${st.request.request_number} is open for this refund — cancel it in Payables first`, code: 'refund_request_open' });
+    if (!(st.remaining > 0)) return res.status(400).json({ error: 'Nothing is left to refund on this agreement' });
 
-    const { rows: [settlementTx] } = agreement.settlement_transaction_id
-      ? await db.execute({ sql: 'SELECT * FROM transactions WHERE id = ?', args: [agreement.settlement_transaction_id] })
-      : { rows: [null] };
-    if (!settlementTx || settlementTx.total >= 0) return res.status(400).json({ error: 'No refund is due on this agreement' });
-
-    const { rows: [checkoutTx] } = agreement.checkout_transaction_id
-      ? await db.execute({ sql: 'SELECT payment_method FROM transactions WHERE id = ?', args: [agreement.checkout_transaction_id] })
-      : { rows: [null] };
-    if (checkoutTx && checkoutTx.payment_method === 'credit') return res.status(400).json({ error: 'This rental was billed to a credit account — the refund already applied to account_balance automatically at return' });
-
-    const refundDue = parseFloat((-settlementTx.total).toFixed(2));
-    const amt = parseFloat(amount);
+    const amt = Math.round(parseFloat(amount) * 100) / 100;
     if (!amt || amt <= 0) return res.status(400).json({ error: 'Amount must be greater than 0' });
-    if (amt > refundDue + 0.01) return res.status(400).json({ error: `Amount cannot exceed the refund due (${refundDue})` });
+    if (amt > st.remaining + 0.001) return res.status(400).json({ error: `Amount cannot exceed the refund due (${st.remaining})` });
+    const whole = amt >= st.remaining - 0.001;
 
     const tx = await db.transaction('write');
     let committed = false;
     try {
       await tx.execute({ sql: 'UPDATE customers SET account_balance = account_balance - ? WHERE id = ?', args: [amt, agreement.customer_id] });
-      await tx.execute({ sql: `UPDATE rental_agreements SET credit_note_amount = ?, credit_note_issued_at = CURRENT_TIMESTAMP, credit_note_issued_by = ?,
-        deposit_return_method = 'store_credit', deposit_return_amount = ?, deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP WHERE id = ?`, args: [amt, employee_id || null, amt, employee_id || null, agreement.id] });
+      // Store credit for the whole refund closes it; for part of it, the
+      // rest is still paid out (cash from the office till or a bank transfer).
+      await tx.execute({ sql: `UPDATE rental_agreements SET credit_note_amount = ?, credit_note_issued_at = CURRENT_TIMESTAMP, credit_note_issued_by = ?
+          ${whole ? ", deposit_return_method = 'store_credit', deposit_return_amount = ?, deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP" : ''}
+        WHERE id = ? AND COALESCE(credit_note_amount, 0) = 0`,
+        args: whole ? [amt, employee_id || null, amt, employee_id || null, agreement.id] : [amt, employee_id || null, agreement.id] });
       await tx.commit();
       committed = true;
       const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [agreement.id] });
@@ -2699,56 +2701,52 @@ router.post('/agreements/:id/credit-note', requirePermission('rentals_credit_not
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Records the deposit refund paid out to the customer — cash, bank transfer,
-// or back to the original card — and how much (what's left of the deposit,
-// the settlement's negative total). It's a payout, not a sale
-// (lib/rentalDeposits.js). Cash comes from the safe by default (owner's rule,
-// 2026-12-01); `drawer_session_id` names an open till it came out of instead,
-// which then comes off that till's expected cash (lib/drawerReport.js) — no
-// more than the till holds. Card and bank refunds never touch a till.
-// Checked against the policy in lib/rentals.js's requiredDepositReturnMethod. Store credit is handled by POST
-// .../credit-note instead (it actually moves money — account_balance — so it
-// keeps its own endpoint); a credit-checkout rental's refund is stamped
-// 'account_credit' automatically at return time and never reaches here.
+// Records a CASH deposit refund paid out to the customer: what's left of the
+// refund due after any store credit. Finance's rule (lib/rentalDeposits.js):
+// cash only when the deposit was paid by cash / debit card and what's left is
+// J$10,000 or less; anything else is a bank transfer, paid only through a
+// Payables customer refund request (routes/customer-refunds.js), which records
+// it here when paid. Cash comes from the office till by default
+// (drawer_session_id NULL); `drawer_session_id` names another open till it
+// came out of, which then comes off that till's expected cash
+// (lib/drawerReport.js) — no more than the till holds. It's a payout, not a
+// sale. A credit-checkout rental's refund is stamped 'account_credit' at
+// return and never reaches here.
 router.patch('/agreements/:id/deposit-return', requirePermission('rentals_deposit_refund'), async (req, res) => {
   try {
-    const { method, reference, notes, employee_id, drawer_session_id } = req.body;
-    const validMethods = ['cash', 'bank_transfer', 'original_card'];
-    if (drawer_session_id && method !== 'cash') return res.status(400).json({ error: 'Only a cash refund can come out of a till' });
-    if (!validMethods.includes(method)) return res.status(400).json({ error: `method must be one of: ${validMethods.join(', ')}` });
+    const { method = 'cash', reference, notes, employee_id, drawer_session_id } = req.body;
+    if (method === 'bank_transfer') return res.status(400).json({ error: 'A bank transfer refund is paid through Payables — raise a customer refund request there', code: 'bank_transfer_via_payables' });
+    if (method !== 'cash') return res.status(400).json({ error: 'Deposit refunds are paid in cash from the office till, or by bank transfer through Payables' });
 
-    const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
-    if (!agreement) return res.status(404).json({ error: 'Not found' });
+    const st = await depositRefundState(db, req.params.id);
+    if (!st) return res.status(404).json({ error: 'Not found' });
+    const agreement = st.agreement;
     if (agreement.status !== 'returned') return res.status(400).json({ error: 'Only a returned agreement can have its deposit return recorded' });
     if (!agreement.settlement_transaction_id) return res.status(400).json({ error: 'This rental has not been settled yet' });
-    if (agreement.credit_note_amount > 0) return res.status(400).json({ error: 'A credit note has already been issued on this agreement — cannot also record a cash/bank/card return' });
+    if (st.credit_checkout) return res.status(400).json({ error: 'This rental was billed to a credit account — the refund already applied to account_balance automatically at return' });
+    if (!st.refund_due) return res.status(400).json({ error: 'No refund is due on this agreement' });
+    if (agreement.deposit_return_method && agreement.deposit_return_method !== 'not_applicable') return res.status(409).json({ error: `The deposit refund was already recorded (${agreement.deposit_return_method.replace(/_/g, ' ')})` });
+    if (!(st.remaining > 0)) return res.status(400).json({ error: 'Nothing is left to refund on this agreement' });
+    if (st.request) return res.status(400).json({ error: `Bank transfer request ${st.request.request_number} is open for this refund in Payables`, code: 'refund_request_open' });
+    if (st.method !== 'cash') return res.status(400).json({ error: `${st.reason}.`, code: 'bank_transfer_via_payables' });
+    const amount = st.remaining;
 
-    const { rows: [settlementTx] } = await db.execute({ sql: 'SELECT total FROM transactions WHERE id = ?', args: [agreement.settlement_transaction_id] });
-    if (!settlementTx || settlementTx.total >= 0) return res.status(400).json({ error: 'No refund is due on this agreement' });
-
-    const { rows: [checkoutTx] } = agreement.checkout_transaction_id
-      ? await db.execute({ sql: 'SELECT payment_method FROM transactions WHERE id = ?', args: [agreement.checkout_transaction_id] })
-      : { rows: [null] };
-    if (checkoutTx && checkoutTx.payment_method === 'credit') return res.status(400).json({ error: 'This rental was billed to a credit account — the refund already applied to account_balance automatically at return' });
-
-    if (agreement.deposit_return_method && !['not_applicable'].includes(agreement.deposit_return_method)) return res.status(400).json({ error: `The deposit refund was already recorded (${agreement.deposit_return_method.replace(/_/g, ' ')})` });
-    const amount = parseFloat((-settlementTx.total).toFixed(2));
     let sessionId = null;
     if (drawer_session_id) {
       const { rows: [session] } = await db.execute({ sql: "SELECT id, status FROM drawer_sessions WHERE id = ?", args: [drawer_session_id] });
-      if (!session || session.status !== 'open') return res.status(400).json({ error: "That till isn't open. Pay the refund from the safe, or open the till first." });
+      if (!session || session.status !== 'open') return res.status(400).json({ error: "That till isn't open. Pay the refund from the office till, or open the till first." });
       const { loadDrawerSession } = require('../lib/drawerReport');
       const r = (await loadDrawerSession(db, session.id)).report;
       const inDrawer = Math.round((r.float.opening + r.cash_sales - r.payouts_total - r.cash_refunds) * 100) / 100;
-      if (amount > inDrawer + 0.001) return res.status(400).json({ error: `Only ${inDrawer.toFixed(2)} cash is in that till — pay the refund from the safe`, code: 'drawer_short' });
+      if (amount > inDrawer + 0.001) return res.status(400).json({ error: `Only ${inDrawer.toFixed(2)} cash is in that till — pay the refund from the office till`, code: 'drawer_short' });
       sessionId = session.id;
     }
 
     const result = await db.execute({
-      sql: `UPDATE rental_agreements SET deposit_return_method = ?, deposit_return_reference = ?, deposit_return_notes = ?, deposit_return_amount = ?, deposit_return_drawer_session_id = ?,
+      sql: `UPDATE rental_agreements SET deposit_return_method = 'cash', deposit_return_reference = ?, deposit_return_notes = ?, deposit_return_amount = ?, deposit_return_drawer_session_id = ?,
               deposit_return_recorded_by = ?, deposit_return_recorded_at = CURRENT_TIMESTAMP
-            WHERE id = ? AND (deposit_return_method IS NULL OR deposit_return_method = 'not_applicable')`,
-      args: [method, reference || null, notes || null, amount, sessionId, employee_id || req.employee?.id || null, req.params.id],
+            WHERE id = ? AND (deposit_return_method IS NULL OR deposit_return_method = 'not_applicable') AND COALESCE(credit_note_amount, 0) = ?`,
+      args: [reference || null, notes || null, amount, sessionId, employee_id || req.employee?.id || null, req.params.id, Number(agreement.credit_note_amount) || 0],
     });
     if (!result.rowsAffected) return res.status(409).json({ error: 'The deposit refund was already recorded' });
     const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
@@ -2791,11 +2789,14 @@ router.get('/deposits/summary', requireRentalsManage, async (req, res) => {
       }
       if (!a.settlement_transaction_id) continue; // awaiting_payment — deposit's disposition isn't decided yet
       const refundDue = a.settlement_total < 0 ? parseFloat((-a.settlement_total).toFixed(2)) : 0;
-      if (a.credit_note_amount > 0) { add(summary.store_credit, a.credit_note_amount); continue; }
       if (a.checkout_payment_method === 'credit') { if (refundDue > 0) add(summary.applied_to_account, refundDue); continue; }
       if (refundDue <= 0) { if (a.deposit_total > 0) add(summary.no_refund_due, a.deposit_total); continue; } // deposit fully consumed by fees/damage, or exactly netted
-      if (a.deposit_return_method && summary.refunded[a.deposit_return_method]) add(summary.refunded[a.deposit_return_method], refundDue);
-      else add(summary.pending_method, refundDue);
+      // A refund can be split: part store credit, the rest paid in money.
+      if (a.credit_note_amount > 0) add(summary.store_credit, a.credit_note_amount);
+      const rest = parseFloat((refundDue - (a.credit_note_amount || 0)).toFixed(2));
+      if (rest <= 0.005) continue;
+      if (a.deposit_return_method && summary.refunded[a.deposit_return_method]) add(summary.refunded[a.deposit_return_method], rest);
+      else add(summary.pending_method, rest);
     }
     res.json(summary);
   } catch(e) { res.status(500).json({ error: e.message }); }

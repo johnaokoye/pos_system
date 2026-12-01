@@ -2470,6 +2470,43 @@ async function _init() {
       bill_id INTEGER NOT NULL REFERENCES ap_bills(id),
       amount REAL NOT NULL
     )` },
+    // Customer refund requests (routes/customer-refunds.js): a rental deposit
+    // refund paid by bank transfer goes through Payables (Finance's rule,
+    // 2026-12-01) — raised against the customer and the rental agreement
+    // (+ the checkout that took the deposit), submitted → approved | rejected
+    // → paid, or cancelled. Paying it records the refund on the agreement.
+    { sql: `CREATE TABLE IF NOT EXISTS customer_refund_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      request_number TEXT UNIQUE NOT NULL,
+      customer_id INTEGER REFERENCES customers(id),
+      rental_agreement_id INTEGER NOT NULL REFERENCES rental_agreements(id),
+      checkout_transaction_id INTEGER REFERENCES transactions(id),
+      amount REAL NOT NULL,
+      payee_name TEXT NOT NULL,
+      bank_name TEXT NOT NULL,
+      bank_branch TEXT,
+      account_number TEXT NOT NULL,
+      account_type TEXT,
+      notes TEXT,
+      status TEXT NOT NULL DEFAULT 'submitted',
+      requested_by INTEGER REFERENCES employees(id),
+      requested_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      approved_by INTEGER REFERENCES employees(id),
+      approved_at DATETIME,
+      approval_signature TEXT,
+      rejected_by INTEGER REFERENCES employees(id),
+      rejected_at DATETIME,
+      rejection_reason TEXT,
+      cancelled_by INTEGER REFERENCES employees(id),
+      cancelled_at DATETIME,
+      cancel_reason TEXT,
+      paid_by INTEGER REFERENCES employees(id),
+      paid_at DATETIME,
+      payment_date TEXT,
+      bank_account_id INTEGER REFERENCES ap_bank_accounts(id),
+      payment_reference TEXT
+    )` },
+    { sql: 'CREATE INDEX IF NOT EXISTS idx_customer_refund_requests_agreement ON customer_refund_requests(rental_agreement_id, status)' },
     // Payment requests (routes/paymentRequests.js): the only way a vendor
     // gets paid. A request is for one vendor and one kind of payment —
     // 'invoice' (lines against open bills), 'quick' (described lines with no

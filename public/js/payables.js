@@ -20,7 +20,7 @@ Object.assign(App, {
     // Approvers without the A/P module only get the request queue.
     const fullAp = this.can('payables');
     const contraTab = fullAp || this.can('payables_approve') || this.can('payables_contra');
-    tab = fullAp ? (this._apTab || 'bills') : (this._apTab === 'contras' && contraTab ? 'contras' : 'requests');
+    tab = fullAp ? (this._apTab || 'bills') : (this._apTab === 'contras' && contraTab ? 'contras' : this._apTab === 'cust-refunds' ? 'cust-refunds' : 'requests');
     const c = document.getElementById('content');
     c.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
     let aging, awaiting, toPay;
@@ -38,6 +38,7 @@ Object.assign(App, {
     const overdue = t ? t.d1_30 + t.d31_60 + t.d61_90 + t.d90_plus : 0;
     const tabs = fullAp ? [['bills', 'Bills'], ['requests', 'Payment Request'], ['payments', 'Payments'], ['aging', 'Aging by Vendor']] : [['requests', 'Payment Request']];
     if (contraTab) tabs.push(['contras', 'Contra / Barter']);
+    tabs.push(['cust-refunds', 'Customer Refunds']); // rental deposit refunds by bank transfer (customer-refunds.js)
     c.innerHTML = `
       <div class="section-header">
         <h2>Accounts Payable</h2>
@@ -62,6 +63,7 @@ Object.assign(App, {
     else if (tab === 'requests') this._renderApRequests();
     else if (tab === 'payments') this._renderApPayments();
     else if (tab === 'contras') this._renderApContras();
+    else if (tab === 'cust-refunds') this._renderApCustRefunds();
     else this._renderApAging(aging);
   },
 

@@ -543,15 +543,66 @@ router.get('/rental-deposit-refunds', requirePermission('transactions'), async (
   try {
     const s = req.query.start || storeToday();
     const e = req.query.end || s;
-    const { rows } = await db.execute({ sql: `SELECT ra.id AS agreement_id, ra.agreement_number, ra.customer_id, ra.branch_id,
-        ra.deposit_return_method AS method, ra.deposit_return_amount AS amount, ra.deposit_return_reference AS reference,
-        ra.deposit_return_drawer_session_id AS drawer_session_id, ra.deposit_return_recorded_at AS recorded_at,
-        ra.checkout_transaction_id, ra.settlement_transaction_id
-      FROM rental_agreements ra
-      WHERE ra.deposit_return_amount > 0 AND ra.deposit_return_method IN ('cash','bank_transfer','original_card','store_credit')
-        AND date(ra.deposit_return_recorded_at, ?) BETWEEN date(?) AND date(?)
-      ORDER BY ra.deposit_return_recorded_at, ra.id`, args: [storeOffsetModifier(), s, e] });
+    // One row per part of a refund: store credit (kind 'store_credit', by
+    // when the credit note was issued) and money (kind 'refund': cash from a
+    // till, or a bank transfer paid through a Payables customer refund
+    // request — with the Books bank account it came from).
+    const { rows } = await db.execute({ sql: `SELECT * FROM (
+        SELECT 'store_credit' AS kind, ra.id AS agreement_id, ra.agreement_number, ra.customer_id, ra.branch_id,
+          'store_credit' AS method, ra.credit_note_amount AS amount, NULL AS reference, NULL AS drawer_session_id,
+          ra.credit_note_issued_at AS recorded_at, NULL AS paid_date, ra.checkout_transaction_id, ra.settlement_transaction_id,
+          NULL AS request_number, NULL AS bank_gl_code
+        FROM rental_agreements ra
+        WHERE ra.credit_note_amount > 0 AND date(ra.credit_note_issued_at, ?) BETWEEN date(?) AND date(?)
+        UNION ALL
+        SELECT 'refund', ra.id, ra.agreement_number, ra.customer_id, ra.branch_id,
+          ra.deposit_return_method, ra.deposit_return_amount, ra.deposit_return_reference, ra.deposit_return_drawer_session_id,
+          ra.deposit_return_recorded_at, crr.payment_date, ra.checkout_transaction_id, ra.settlement_transaction_id,
+          crr.request_number, ba.gl_code
+        FROM rental_agreements ra
+        LEFT JOIN customer_refund_requests crr ON crr.rental_agreement_id = ra.id AND crr.status = 'paid'
+        LEFT JOIN ap_bank_accounts ba ON ba.id = crr.bank_account_id
+        WHERE ra.deposit_return_amount > 0 AND ra.deposit_return_method IN ('cash','bank_transfer','original_card')
+          AND date(ra.deposit_return_recorded_at, ?) BETWEEN date(?) AND date(?)
+      ) ORDER BY recorded_at, agreement_id`, args: [storeOffsetModifier(), s, e, storeOffsetModifier(), s, e] });
     res.json(rows);
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// Every rental deposit the store is holding right now, per agreement — for
+// Finance to bring into RetailPOS Books' Customer Rental Deposits liability
+// at go-live and to reconcile it after: `held` = the whole deposit while the
+// rental is out (or returned awaiting payment), else what's still owed back
+// after the charges, store credit and money already paid. Credit-account
+// rentals hold no deposit money.
+router.get('/rental-deposits-held', requirePermission('transactions'), async (req, res) => {
+  try {
+    const { rows } = await db.execute({ sql: `SELECT ra.id AS agreement_id, ra.agreement_number, ra.status, ra.customer_id, ra.branch_id, b.name AS branch_name,
+        TRIM(COALESCE(NULLIF(c.business_name, ''), COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))) AS customer_name, c.customer_number,
+        ra.checkout_transaction_id, co.transaction_number AS checkout_transaction_number, co.created_at AS checkout_at,
+        ra.deposit_total, ra.settlement_transaction_id, se.total AS settlement_total,
+        COALESCE(ra.credit_note_amount, 0) AS store_credit, ra.deposit_return_method, ra.deposit_return_amount
+      FROM rental_agreements ra
+      JOIN transactions co ON co.id = ra.checkout_transaction_id
+      LEFT JOIN transactions se ON se.id = ra.settlement_transaction_id
+      LEFT JOIN customers c ON c.id = ra.customer_id
+      LEFT JOIN branches b ON b.id = ra.branch_id
+      WHERE ra.deposit_total > 0 AND co.payment_method != 'credit' AND ra.status IN ('awaiting_issue', 'active', 'returned')
+      ORDER BY ra.id`, args: [] });
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const out = [];
+    for (const a of rows) {
+      let held, state;
+      if (a.status !== 'returned' || !a.settlement_transaction_id) { held = r2(a.deposit_total); state = a.status === 'returned' ? 'awaiting_payment' : 'out'; }
+      else {
+        const due = a.settlement_total < 0 ? r2(-a.settlement_total) : 0;
+        const money = ['cash', 'bank_transfer', 'original_card'].includes(a.deposit_return_method) ? r2(a.deposit_return_amount) : 0;
+        held = a.deposit_return_method === 'store_credit' || a.deposit_return_method === 'account_credit' ? 0 : Math.max(0, r2(due - a.store_credit - money));
+        state = 'refund_due';
+      }
+      if (held > 0) out.push({ ...a, held, state });
+    }
+    res.json({ as_of: new Date().toISOString(), total: r2(out.reduce((t, a) => t + a.held, 0)), deposits: out });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 

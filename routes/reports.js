@@ -35,9 +35,14 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
         COALESCE(SUM(CASE WHEN rental_deposit < 0 THEN -rental_deposit END), 0) as released,
         COALESCE(SUM(CASE WHEN rental_deposit < 0 AND total < 0 THEN -total END), 0) as refund_due
       FROM transactions WHERE status='completed' AND rental_deposit != 0 AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf}`, args: [s, e, ...bp] });
-    const { rows: [paid] } = await db.execute({ sql: `SELECT COALESCE(SUM(ra.deposit_return_amount), 0) as refunded, COUNT(*) as refunds
-      FROM rental_agreements ra WHERE ra.deposit_return_amount > 0 AND ra.deposit_return_method IN ('cash','bank_transfer','original_card','store_credit')
-        AND ${sd('ra.deposit_return_recorded_at')} BETWEEN date(?) AND date(?)${rbf}`, args: [s, e, ...bp] });
+    // Refunds paid out: money (cash / bank transfer) by when it was paid, plus
+    // store credit by when the credit note was issued — a refund can be split.
+    const { rows: [paid] } = await db.execute({ sql: `SELECT COALESCE(SUM(amount), 0) as refunded, COUNT(*) as refunds FROM (
+        SELECT ra.deposit_return_amount AS amount FROM rental_agreements ra WHERE ra.deposit_return_amount > 0 AND ra.deposit_return_method IN ('cash','bank_transfer','original_card')
+          AND ${sd('ra.deposit_return_recorded_at')} BETWEEN date(?) AND date(?)${rbf}
+        UNION ALL
+        SELECT ra.credit_note_amount FROM rental_agreements ra WHERE ra.credit_note_amount > 0
+          AND ${sd('ra.credit_note_issued_at')} BETWEEN date(?) AND date(?)${rbf})`, args: [s, e, ...bp, s, e, ...bp] });
     const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
     const deposits = { taken: r2(dep.taken), released: r2(dep.released), applied_to_charges: r2(dep.released - dep.refund_due), refund_due: r2(dep.refund_due), refunded: r2(paid.refunded), refunds: Number(paid.refunds) || 0 };
     // Sums per-leg amounts from transaction_payments (so a split-tender
@@ -1588,8 +1593,10 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
         else if (a.credit_note_amount > 0) {
           d.credit_note = r2(Math.min(a.credit_note_amount, depositBack));
           // A credit note can be issued for less than the full refund due;
-          // the rest hasn't been disbursed any other way yet.
-          d.refund_pending = r2(depositBack - d.credit_note);
+          // the rest is paid out in money (cash or bank transfer) or still due.
+          const rest = r2(depositBack - d.credit_note);
+          if (rest > 0 && ['cash', 'bank_transfer', 'original_card'].includes(a.deposit_return_method)) d[`refunded_${a.deposit_return_method}`] = rest;
+          else d.refund_pending = rest;
           disposition = 'credit_note';
         } else if (['cash', 'bank_transfer', 'original_card'].includes(a.deposit_return_method)) {
           d[`refunded_${a.deposit_return_method}`] = depositBack; disposition = `refunded_${a.deposit_return_method}`;
