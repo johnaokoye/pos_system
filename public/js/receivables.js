@@ -18,7 +18,8 @@ Object.assign(App, {
     const noneLabel = br.by === 'invoice' ? 'Old system (no branch)' : 'No home branch';
     const maxBal = Math.max(...accounts.map(a => a.account_balance), 1);
     c.innerHTML = `
-      <div class="section-header"><h2>Accounts Receivable</h2></div>
+      <div class="section-header"><h2>Accounts Receivable</h2>
+        <div style="display:flex;gap:8px"><button class="btn btn-secondary" onclick="App.showStaffPurchasesReport()" title="Each staff account's purchases, limit used and staff discount this month">Staff Purchases</button></div></div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
         <label style="font-size:13px;font-weight:600">Branch</label>
         <select id="ar-branch" style="width:190px" onchange="App._arSetBranch()">

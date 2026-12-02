@@ -59,3 +59,12 @@ test('employees can be searched by name and filtered by group, default branch an
   await expect(page.locator('#emp-search')).toHaveValue(`nobody${s}`);
   await expect(page.locator('#emp-branch-filter')).toHaveValue(String(b2.id));
 });
+
+test('Staff Purchases opens from Accounts Receivable, not Employees', async ({ page }) => {
+  await page.evaluate(() => App.showSection('employees'));
+  await page.locator('#emp-rows').waitFor();
+  await expect(page.locator('#content').getByRole('button', { name: 'Staff Purchases' })).toHaveCount(0);
+  await page.evaluate(() => App.showSection('accounts'));
+  await page.locator('#content').getByRole('button', { name: 'Staff Purchases' }).click();
+  await expect(page.locator('.modal-title')).toContainText('Staff Purchases');
+});

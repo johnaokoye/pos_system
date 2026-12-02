@@ -14,7 +14,6 @@ Object.assign(App, {
       <div class="section-header">
         <h2>Employees</h2>
         <div style="display:flex;gap:8px">
-          <button class="btn btn-secondary" onclick="App.showStaffPurchasesReport()">Staff Purchases</button>
           <button class="btn btn-primary" onclick="App.showEmployeeForm()">+ Add Employee</button>
         </div>
       </div>

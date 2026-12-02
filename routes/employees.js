@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 const { db } = require('../database');
 const { createSession, destroySession, setSessionCookie, clearSessionCookie, readCookie } = require('../lib/sessionAuth');
 const { logActivity, clientIp } = require('../lib/sessionActivity');
-const { requireAuth, requirePermission, canSignApprovals } = require('../lib/permissions');
+const { requireAuth, requirePermission, requireAnyPermission, canSignApprovals } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 const { uploadSignature } = require('../lib/signatures');
 const { staffSettings, staffStatus, staffReport } = require('../lib/staffPurchases');
@@ -108,7 +108,8 @@ async function copyEmployeeAssociations(sourceId, newId, opts) {
 // ── Staff purchases (lib/staffPurchases.js) ──────────────────────────────
 // Report: every staff account's purchases in a period (?period=YYYY-MM, or
 // YYYY when the limit is yearly; default the current one).
-router.get('/staff-purchases', requirePermission('employees'), async (req, res) => {
+// Opened from Accounts → Accounts Receivable, so `accounts` reads it too.
+router.get('/staff-purchases', requireAnyPermission('employees', 'accounts'), async (req, res) => {
   try { res.json(await staffReport(db, req.query.period || null)); }
   catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 });
