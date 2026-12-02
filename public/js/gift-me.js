@@ -7,7 +7,7 @@ Object.assign(App, {
     const el = document.getElementById('content');
     el.innerHTML = `
       <div class="section-header"><h2>Gift Me</h2>
-        <div><button class="btn btn-primary" onclick="App.showGiftMeNewClaim()">+ New Claim</button></div>
+        <div style="display:flex;gap:8px"><button class="btn btn-outline" onclick="App.showGiftMeReport()">📊 Gift Me Report</button><button class="btn btn-primary" onclick="App.showGiftMeNewClaim()">+ New Claim</button></div>
       </div>
       <div id="gm-summary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:14px"></div>
       <div class="tabs" style="margin-bottom:12px">
@@ -33,6 +33,86 @@ Object.assign(App, {
         document.getElementById('gm-body').innerHTML = this._gmTendersTable(tenders, { showClaim: t === 'all' });
       }
     } catch (e) { document.getElementById('gm-body').innerHTML = `<p class="color-danger">${this.escapeAttr(e.message)}</p>`; }
+  },
+
+  // ─── Gift Me Transactions report (Reports → Accounts, and the Gift Me screen) ─
+  // GET /reports/gift-me: every Gift Me leg in the range with its sale, other
+  // tenders, card, ref, branch, cashier, claim and returns; voided listed, not counted.
+  async showGiftMeReport() {
+    const branches = await this.api('GET', '/branches').catch(() => []);
+    const filters = `${this._reportDateRangeFilters('gmr-start', 'gmr-end', 1)}
+      <select id="gmr-branch" style="width:160px"><option value="">All locations</option>${this._reportBranchOptions(branches)}</select>
+      <select id="gmr-claim" style="width:170px"><option value="">Any claim status</option><option value="unclaimed">Not yet claimed</option><option value="draft">On a draft claim</option><option value="submitted">Claimed, awaiting payment</option><option value="settled">Paid by Gift Me</option></select>
+      <select id="gmr-status" style="width:150px"><option value="">Completed + voided</option><option value="completed">Completed only</option><option value="voided">Voided only</option></select>
+      <input id="gmr-q" placeholder="Card #, sale #, ref, claim #" style="width:200px" onkeydown="if(event.key==='Enter')App.loadGiftMeReport()">`;
+    this._showReportModal('Gift Me Transactions', filters, 'loadGiftMeReport');
+    const modal = document.getElementById('rpt-modal-content')?.closest('.modal');
+    if (modal) modal.style.maxWidth = '1240px';
+  },
+
+  async loadGiftMeReport() {
+    const val = id => document.getElementById(id)?.value.trim() || '';
+    const content = document.getElementById('rpt-modal-content');
+    if (!content) return;
+    const q = new URLSearchParams({ start: val('gmr-start'), end: val('gmr-end') });
+    for (const [k, id] of [['branch_id', 'gmr-branch'], ['claim', 'gmr-claim'], ['status', 'gmr-status'], ['q', 'gmr-q']]) if (val(id)) q.set(k, val(id));
+    content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
+    let d;
+    try { d = await this.api('GET', `/reports/gift-me?${q}`); }
+    catch (e) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(e.message)}</p></div>`; return; }
+    this._renderGiftMeReport(d);
+  },
+
+  _renderGiftMeReport(d) {
+    const content = document.getElementById('rpt-modal-content');
+    if (!content) return;
+    const esc = v => this.escapeAttr(v ?? '');
+    const m = n => this.fmt(n);
+    const t = d.totals;
+    const r = 'style="text-align:right"';
+    const fmtDay = v => new Date(v + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+    const payLabel = k => ({ cash: 'Cash', credit_card: 'Credit Card', debit_card: 'Debit Card', check: 'Cheque', credit: 'On Account', store_credit: 'Store Credit', tax_exempt_tender: 'Tax Exempt' }[k] || String(k || '—').replace(/_/g, ' '));
+    const claimLabel = { unclaimed: 'Not yet claimed', draft: 'Draft claim', submitted: 'Awaiting Gift Me', settled: 'Paid by Gift Me' };
+    const claimBadge = { unclaimed: 'badge-warning', draft: 'badge-info', submitted: 'badge-purple', settled: 'badge-success' };
+    const txLink = (id, num) => `<a href="#" onclick="event.preventDefault();App.closeModal();App.viewTransaction(${Number(id)})">${esc(num)}</a>`;
+    const card = (title, inner, note) => `<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">${title}</span>${note ? `<span style="font-size:11px;color:var(--text-muted)">${note}</span>` : ''}</div>${inner}</div>`;
+    const table = (head, rows, empty) => rows.length
+      ? `<div class="table-wrap"><table class="gmr-table"><thead><tr>${head.map(h => `<th${h.endsWith('$') ? ' ' + r : ''}>${h.replace(/\$$/, '')}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`
+      : `<p style="color:var(--text-muted);font-size:13px;margin:4px 0">${empty}</p>`;
+    const groupRows = (list, label) => list.map(g => `<tr><td>${label(g)}</td><td ${r}>${g.tenders}</td><td ${r}>${g.sales}</td><td ${r} class="fw-600">${m(g.amount)}</td><td ${r}>${m(g.sale_total)}</td></tr>`);
+    const groupHead = first => [first, 'Gift Me Tenders$', 'Sales$', 'Gift Me Amount$', 'Sale Totals$'];
+    const stat = (cls, label, value, sub) => `<div class="stat-card ${cls}" style="min-width:0;padding:14px"><div class="stat-label">${label}</div><div class="stat-value" style="font-size:18px;overflow-wrap:anywhere">${value}</div><div class="stat-sub">${sub}</div></div>`;
+    const owed = d.by_claim.filter(c => c.status !== 'settled').reduce((a, c) => a + c.amount, 0);
+
+    content.innerHTML = `
+      <style>.gmr-table th,.gmr-table td{white-space:nowrap;font-size:12px;padding:7px 8px;font-variant-numeric:tabular-nums}</style>
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${fmtDay(d.start)} – ${fmtDay(d.end)} · ${d.branch_name ? esc(d.branch_name) : 'All locations'} · by the day the sale was made${d.full_cards ? '' : ' · card numbers show the last 4 only'}</div>
+      <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:18px">
+        ${stat('orange', 'Gift Me Taken', m(t.amount), `${t.tenders} tender${t.tenders === 1 ? '' : 's'} · avg ${m(t.avg)}`)}
+        ${stat('blue', 'Sales Paid with Gift Me', t.sales.toLocaleString('en-US'), `${t.whole} wholly · ${t.split} split · ${t.cards} card${t.cards === 1 ? '' : 's'}`)}
+        ${stat('', 'Sale Totals', m(t.sale_total), `other tenders ${m(t.other_tenders)}`)}
+        ${stat('purple', 'Still Owed by Gift Me', m(owed), 'not claimed, draft or awaiting payment')}
+        ${stat('green', 'Paid by Gift Me', m(d.by_claim.find(c => c.status === 'settled')?.amount || 0), 'on settled claims (before their fee)')}
+        ${stat('', 'Returns on These Sales', m(t.returned_total), `${t.returned_sales} sale${t.returned_sales === 1 ? '' : 's'} · refunded by other methods`)}
+        ${stat('red', 'Voided', t.voided.toLocaleString('en-US'), `${m(t.voided_amount)} — not owed, not counted`)}
+      </div>
+      ${card('By Claim Status', table(['Status', 'Gift Me Tenders$', 'Gift Me Amount$'], d.by_claim.map(c => `<tr><td><span class="badge-pill ${claimBadge[c.status]}">${claimLabel[c.status]}</span></td><td ${r}>${c.tenders}</td><td ${r} class="fw-600">${m(c.amount)}</td></tr>`), 'Nothing.'), 'voided sales left out')}
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(380px,1fr));gap:0 16px">
+        ${card('By Branch', table(groupHead('Branch'), groupRows(d.by_branch, g => esc(g.label)), 'No Gift Me tenders.'))}
+        ${card('By Cashier', table(groupHead('Cashier'), groupRows(d.by_cashier, g => esc(g.label)), 'No Gift Me tenders.'))}
+      </div>
+      ${card('By Day', table(groupHead('Day'), groupRows(d.by_day, g => fmtDay(g.label)), 'No Gift Me tenders in this range.'))}
+      ${card('By Card', table(groupHead('Gift Me Card #'), groupRows(d.by_card, g => `<span style="font-family:monospace">${esc(g.label)}</span>`), 'No cards.'), 'top 25 by amount')}
+      ${card('Gift Me Transactions', table(['Date', 'Sale #', 'Customer', 'Branch', 'Cashier', 'Gift Me Card #', 'Gift Me Ref', 'Gift Me Amount$', 'Sale Total$', 'Other Tenders', 'Returned$', 'Claim', 'Claim Status', 'Sale'],
+        d.tenders.map(x => `<tr${x.voided ? ' style="opacity:.55;text-decoration:line-through"' : ''}>
+          <td>${this.fmtDateTime(x.created_at)}</td><td>${txLink(x.transaction_id, x.transaction_number)}</td><td>${esc(x.customer_name || '—')}</td><td>${esc(x.branch_name || '—')}</td><td>${esc(x.cashier_name || '—')}</td>
+          <td style="font-family:monospace">${esc(x.card_number)}</td><td>${esc(x.reference || '—')}</td>
+          <td ${r} class="fw-600">${m(x.amount)}</td><td ${r}>${m(x.sale_total)}</td>
+          <td>${x.other_tenders.length ? x.other_tenders.map(o => `${payLabel(o.method)} ${m(o.amount)}`).join(' + ') : '<span style="color:var(--text-muted)">— (all Gift Me)</span>'}</td>
+          <td ${r}>${x.returned_total ? m(x.returned_total) : '—'}</td>
+          <td>${esc(x.claim_number || '—')}</td><td>${x.voided ? '—' : `<span class="badge-pill ${claimBadge[x.claim_state]}">${claimLabel[x.claim_state]}</span>`}</td>
+          <td>${x.voided ? '<span class="badge-pill badge-danger">Voided</span>' : 'Completed'}</td></tr>`),
+        'No Gift Me transactions match.'), `${d.tenders.length} row${d.tenders.length === 1 ? '' : 's'}${t.voided ? ' — voided ones are struck through and not counted' : ''}`)}`;
   },
 
   _gmFilter() {

@@ -106,3 +106,30 @@ test('POS: Gift Me for part of the total opens Split Tender with the Gift Me leg
   expect(tenders).toHaveLength(1);
   expect(tenders[0].amount).toBe(200);
 });
+
+test('Gift Me Transactions report lists every Gift Me sale with its other tenders and claim status', async ({ page }) => {
+  const stamp = Date.now();
+  const p = await api(page, 'POST', '/products', { sku: `GMR-${stamp}`, name: `Gift Me Rake ${stamp}`, price: 800, cost: 300, tax_rate: 0 });
+  await api(page, 'PATCH', `/products/${p.id}/stock`, { adjustment: 10, branch_id: 1, reason: 'test' });
+  const card = `7${String(stamp).slice(-11)}`;
+  const sale = body => api(page, 'POST', '/transactions', { items: [{ product_id: p.id, quantity: 1 }], branch_id: 1, employee_id: 1, ...body });
+  const whole = await sale({ payment_method: 'gift_me', gift_me: { card_number: card, reference: 'RPT-1' } });
+  const split = await sale({ payment_method: 'split', tenders: [{ method: 'gift_me', amount: 300, card_number: card }, { method: 'cash', amount: 500 }] });
+
+  const d = await api(page, 'GET', `/reports/gift-me?q=${card}`);
+  expect(d.totals).toMatchObject({ tenders: 2, sales: 2, amount: 1100, sale_total: 1600, whole: 1, split: 1, other_tenders: 500, voided: 0 });
+  const s = d.tenders.find(t => t.transaction_id === split.id);
+  expect(s).toMatchObject({ card_number: card, amount: 300, sale_total: 800, split: true, claim_state: 'unclaimed' });
+  expect(s.other_tenders).toEqual([{ method: 'cash', amount: 500 }]);
+  expect(d.tenders.find(t => t.transaction_id === whole.id).reference).toBe('RPT-1');
+  expect(d.by_claim.find(c => c.status === 'unclaimed').amount).toBe(1100);
+
+  // Reports → Accounts → Gift Me Transactions.
+  await page.evaluate(() => App.showSection('reports-accounts'));
+  await page.locator('.card', { hasText: 'Gift Me Transactions' }).getByRole('button', { name: 'View Report' }).click();
+  await page.fill('#gmr-q', card);
+  await page.getByRole('button', { name: 'Generate' }).click();
+  await expect(page.locator('#rpt-modal-content')).toContainText(split.transaction_number);
+  await expect(page.locator('#rpt-modal-content')).toContainText('Cash');
+  await expect(page.locator('#rpt-modal-content')).toContainText('Not yet claimed');
+});

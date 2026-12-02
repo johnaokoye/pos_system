@@ -2030,6 +2030,128 @@ router.get('/staff-purchases', requirePermission('reports'), async (req, res) =>
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Gift Me Transactions — every Gift Me amount taken at the POS (one row per
+// Gift Me leg, gift_me_tenders) over store days start..end: the sale, its
+// total and other tenders, card, Gift Me ref, branch, cashier, claim and
+// where the claim stands, returns on the sale. Voided sales are listed but not
+// counted. The full card number only for accounts_gift_me; else the last 4.
+router.get('/gift-me', requireAnyPermission('reports', 'accounts_gift_me'), async (req, res) => {
+  try {
+    const today = storeToday();
+    const DAY = /^\d{4}-\d{2}-\d{2}$/;
+    const s = DAY.test(req.query.start || '') ? req.query.start : `${today.slice(0, 7)}-01`;
+    const e = DAY.test(req.query.end || '') ? req.query.end : today;
+    const off = storeOffsetModifier();
+    const where = [`date(g.created_at, '${off}') BETWEEN ? AND ?`];
+    const args = [s, e];
+    if (req.query.branch_id) { where.push('g.branch_id = ?'); args.push(req.query.branch_id); }
+    if (req.query.employee_id) { where.push('g.employee_id = ?'); args.push(req.query.employee_id); }
+    if (req.query.status === 'completed') where.push(`t.status != 'voided'`);
+    else if (req.query.status === 'voided') where.push(`t.status = 'voided'`);
+    const claim = req.query.claim;
+    if (claim === 'unclaimed') where.push('g.claim_id IS NULL');
+    else if (['draft', 'submitted', 'settled'].includes(claim)) { where.push('c.status = ?'); args.push(claim); }
+    if (req.query.q) {
+      const raw = String(req.query.q).trim();
+      where.push(`(g.card_number LIKE ? OR t.transaction_number LIKE ? OR COALESCE(g.reference, '') LIKE ? OR COALESCE(c.claim_number, '') LIKE ?)`);
+      args.push(`%${raw.replace(/[\s-]/g, '').toUpperCase()}%`, `%${raw}%`, `%${raw}%`, `%${raw}%`);
+    }
+    const { rows } = await db.execute({
+      sql: `SELECT g.id, g.transaction_id, g.transaction_payment_id, g.card_number, g.reference, g.amount, g.created_at,
+              date(g.created_at, '${off}') AS day, g.branch_id, g.employee_id, g.claim_id,
+              t.transaction_number, t.status AS sale_status, t.total AS sale_total, t.payment_method AS sale_payment_method,
+              b.name AS branch_name, e.first_name || ' ' || e.last_name AS cashier_name,
+              TRIM(COALESCE(cu.business_name, '') || CASE WHEN cu.business_name IS NOT NULL AND cu.business_name != '' THEN '' ELSE COALESCE(cu.first_name, '') || ' ' || COALESCE(cu.last_name, '') END) AS customer_name,
+              c.claim_number, c.status AS claim_status,
+              (SELECT COALESCE(SUM(r.total), 0) FROM returns r WHERE r.original_transaction_id = t.id AND COALESCE(r.status, '') != 'cancelled') AS returned_total
+            FROM gift_me_tenders g
+            JOIN transactions t ON t.id = g.transaction_id
+            LEFT JOIN branches b ON b.id = g.branch_id
+            LEFT JOIN employees e ON e.id = g.employee_id
+            LEFT JOIN customers cu ON cu.id = t.customer_id
+            LEFT JOIN gift_me_claims c ON c.id = g.claim_id
+            WHERE ${where.join(' AND ')}
+            ORDER BY g.created_at DESC, g.id DESC`,
+      args,
+    });
+
+    // The sale's other tenders (not Gift Me), for split sales.
+    const txIds = [...new Set(rows.map(r => r.transaction_id))];
+    const others = new Map();
+    for (let i = 0; i < txIds.length; i += 500) {
+      const chunk = txIds.slice(i, i + 500);
+      const { rows: pays } = await db.execute({ sql: `SELECT transaction_id, payment_method, amount FROM transaction_payments WHERE payment_method != 'gift_me' AND transaction_id IN (${chunk.map(() => '?').join(',')}) ORDER BY id`, args: chunk });
+      for (const p of pays) {
+        if (!others.has(p.transaction_id)) others.set(p.transaction_id, []);
+        others.get(p.transaction_id).push({ method: p.payment_method, amount: Math.round(Number(p.amount) * 100) / 100 });
+      }
+    }
+
+    const { maskCard } = require('../lib/giftMe');
+    const { can } = require('../lib/permissions');
+    const fullCards = can(req.employee?.permissions, 'accounts_gift_me');
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const tenders = rows.map(r => {
+      const other = others.get(r.transaction_id) || [];
+      return {
+        ...r,
+        card_number: fullCards ? r.card_number : maskCard(r.card_number),
+        card_last4: String(r.card_number || '').slice(-4),
+        amount: r2(r.amount), sale_total: r2(r.sale_total), returned_total: r2(r.returned_total),
+        voided: r.sale_status === 'voided',
+        split: other.length > 0,
+        other_tenders: other,
+        claim_state: r.claim_status || 'unclaimed',
+      };
+    });
+
+    const live = tenders.filter(t => !t.voided);
+    const sum = (list, f) => r2(list.reduce((a, x) => a + (Number(f(x)) || 0), 0));
+    const liveSales = [...new Map(live.map(t => [t.transaction_id, t])).values()];
+    const group = (keyFn, labelFn) => {
+      const m = new Map();
+      for (const t of live) {
+        const k = keyFn(t);
+        if (!m.has(k)) m.set(k, { key: k, label: labelFn(t), tenders: 0, sales: new Set(), amount: 0, sale_total: 0 });
+        const g = m.get(k);
+        g.tenders++; g.amount += t.amount;
+        if (!g.sales.has(t.transaction_id)) { g.sales.add(t.transaction_id); g.sale_total += t.sale_total; }
+      }
+      return [...m.values()].map(g => ({ key: g.key, label: g.label, tenders: g.tenders, sales: g.sales.size, amount: r2(g.amount), sale_total: r2(g.sale_total) }));
+    };
+    const byClaim = ['unclaimed', 'draft', 'submitted', 'settled'].map(k => {
+      const list = live.filter(t => t.claim_state === k);
+      return { status: k, tenders: list.length, amount: sum(list, t => t.amount) };
+    });
+    const totals = {
+      tenders: live.length,
+      sales: liveSales.length,
+      amount: sum(live, t => t.amount),
+      sale_total: sum(liveSales, t => t.sale_total),
+      whole: live.filter(t => !t.split).length,
+      split: live.filter(t => t.split).length,
+      other_tenders: sum(liveSales, t => (t.other_tenders || []).reduce((a, o) => a + o.amount, 0)),
+      cards: new Set(live.map(t => t.card_last4 + '|' + (fullCards ? t.card_number : ''))).size,
+      avg: live.length ? r2(sum(live, t => t.amount) / live.length) : 0,
+      voided: tenders.length - live.length,
+      voided_amount: sum(tenders.filter(t => t.voided), t => t.amount),
+      returned_total: sum(liveSales, t => t.returned_total),
+      returned_sales: liveSales.filter(t => t.returned_total > 0).length,
+    };
+    let branchName = null;
+    if (req.query.branch_id) branchName = (await db.execute({ sql: 'SELECT name FROM branches WHERE id = ?', args: [req.query.branch_id] })).rows[0]?.name || null;
+    res.json({
+      start: s, end: e, branch_name: branchName, full_cards: fullCards, totals,
+      by_claim: byClaim,
+      by_day: group(t => t.day, t => t.day).sort((a, b) => a.key.localeCompare(b.key)),
+      by_branch: group(t => t.branch_id || 0, t => t.branch_name || '—').sort((a, b) => b.amount - a.amount),
+      by_cashier: group(t => t.employee_id || 0, t => t.cashier_name || '—').sort((a, b) => b.amount - a.amount),
+      by_card: group(t => t.card_number, t => t.card_number).sort((a, b) => b.amount - a.amount).slice(0, 25),
+      tenders,
+    });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 // ─── Item Transaction History ───────────────────────────────────────────────
 // Every stock movement of one item at one location (or all) over a range of
 // store days: sales, returns, transfers out / in, purchase-order and direct
