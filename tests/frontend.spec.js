@@ -7,7 +7,7 @@ const { checkFrontend } = frontendCheck;
 const SECTIONS = ['accounts', 'accounts-hub', 'admin-hub', 'assessment', 'branches', 'cash-back-cards', 'commissions',
   'crm', 'customers', 'cycle-counts', 'dashboard', 'discount-cards', 'dispatch', 'drawers', 'employees', 'home',
   'inventory', 'layaway', 'online-orders', 'payables', 'pos', 'promotions', 'purchase-requests', 'purchasing',
-  'purchasing-hub', 'quotations', 'rental-deposits', 'rental-dispatch', 'rental-items', 'rentals', 'reports',
+  'purchasing-hub', 'quotations', 'rental-deposits', 'staff-purchases', 'rental-dispatch', 'rental-items', 'rentals', 'reports',
   'reports-accounts', 'reports-hub', 'reports-inventory', 'reports-marketing', 'reports-purchasing', 'reports-sales',
   'sales-hub', 'security', 'services', 'settings', 'shipping', 'shop-use', 'special-orders', 'special-projects',
   'suppliers', 'transactions', 'transfer-dispatch', 'transfers', 'user-sessions', 'warehouse', 'warehouse-hub',

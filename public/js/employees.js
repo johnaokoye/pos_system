@@ -357,16 +357,99 @@ Object.assign(App, {
   },
 
   // Employees → Staff Purchases: every staff account for a month (or year).
-  async showStaffPurchasesReport(period) {
+  // Accounts → Staff Purchases: every staff account's purchases, limit used
+  // and staff discount for a period (GET /employees/staff-purchases), searched
+  // and filtered on the page. Filters live in App._sprFilters.
+  async renderStaffPurchases(period) {
+    const c = document.getElementById('content');
+    c.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
     let r;
     try { r = await this.api('GET', `/employees/staff-purchases${period ? `?period=${encodeURIComponent(period)}` : ''}`); }
-    catch (e) { this.alert(e.message, 'error'); return; }
+    catch (e) { c.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(e.message)}</p></div>`; return; }
+    if (this.section !== 'staff-purchases') return;
     this._staffReport = r;
+    const f = this._sprFilters || (this._sprFilters = { q: '', tier: '', branch: '', usage: '', status: 'active' });
+    const esc = v => this.escapeAttr(v ?? '');
     const yearly = r.period === 'year';
-    const tot = k => r.accounts.reduce((s, a) => s + (Number(a[k]) || 0), 0);
-    const rows = r.accounts.map(a => `<tr${a.employee_active ? '' : ' style="opacity:.6"'}>
-        <td class="fw-600">${this.escapeAttr(a.employee_name)}${a.employee_active ? '' : ' <span class="badge-pill badge-danger">Inactive</span>'}</td>
-        <td style="font-family:monospace;font-size:12px">${this.escapeAttr(a.customer_number)}</td>
+    const branches = [...new Map(r.accounts.filter(a => a.default_branch_id).map(a => [String(a.default_branch_id), a.default_branch_name])).entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+    const sel = (val, cur) => val === cur ? 'selected' : '';
+    c.innerHTML = `
+      <div class="section-header"><h2>Staff Purchases — ${esc(r.period_label)}</h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          ${yearly ? `<input id="spr-period" type="number" min="2000" max="2100" value="${r.period_key}" style="width:110px">` : `<input id="spr-period" type="month" value="${r.period_key}" style="width:170px">`}
+          <button class="btn btn-secondary" onclick="App.renderStaffPurchases(document.getElementById('spr-period').value)">Show</button>
+          <button class="btn btn-secondary" onclick="App._staffPurchasesCsv()">CSV</button>
+        </div>
+      </div>
+      <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${r.discount_pct}% staff discount${r.discount_min > 0 ? ` on purchases of ${this.fmt(r.discount_min)} or more (before tax)` : ''}, paid by cash or card. Limits are before tax and per ${yearly ? 'year' : 'month'}; returns in the period give limit back.</p>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <div class="search-bar" style="flex:1 1 260px;max-width:400px">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+          <input type="text" id="spr-search" placeholder="Search name, employee # or account #…" value="${esc(f.q)}" oninput="App._sprFilterChanged()" style="width:100%">
+        </div>
+        <select id="spr-tier" onchange="App._sprFilterChanged()" style="width:auto;flex:0 0 auto" title="Tier">
+          <option value="">All Tiers</option><option value="staff" ${sel('staff', f.tier)}>Staff</option><option value="manager" ${sel('manager', f.tier)}>Manager</option>
+        </select>
+        <select id="spr-branch" onchange="App._sprFilterChanged()" style="width:auto;flex:0 0 auto" title="Employee's default branch">
+          <option value="">All Default Branches</option>${branches.map(([id, name]) => `<option value="${id}" ${sel(id, f.branch)}>${esc(name)}</option>`).join('')}
+          <option value="none" ${sel('none', f.branch)}>No Default Branch</option>
+        </select>
+        <select id="spr-usage" onchange="App._sprFilterChanged()" style="width:auto;flex:0 0 auto" title="Purchases this period">
+          <option value="">Any Activity</option>
+          <option value="bought" ${sel('bought', f.usage)}>Bought this period</option>
+          <option value="none" ${sel('none', f.usage)}>No purchases</option>
+          <option value="near" ${sel('near', f.usage)}>80%+ of limit used</option>
+          <option value="reached" ${sel('reached', f.usage)}>Limit reached</option>
+        </select>
+        <select id="spr-status" onchange="App._sprFilterChanged()" style="width:auto;flex:0 0 auto" title="Employee status">
+          <option value="" ${sel('', f.status)}>All Statuses</option><option value="active" ${sel('active', f.status)}>Active</option><option value="inactive" ${sel('inactive', f.status)}>Inactive</option>
+        </select>
+        <span id="spr-count" style="font-size:13px;color:var(--text-muted)"></span>
+      </div>
+      <div class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Employee</th><th>Account</th><th>Default Branch</th><th>Tier</th><th class="text-right">Limit (pre-tax)</th><th class="text-right">Sales</th><th class="text-right">Purchases</th><th class="text-right">Returns</th><th class="text-right">Used</th><th class="text-right">Remaining</th><th class="text-right">Discount Given</th></tr></thead>
+        <tbody id="spr-rows"></tbody>
+        <tfoot id="spr-foot"></tfoot>
+      </table></div></div>`;
+    this._sprPaint();
+  },
+
+  _sprFilterChanged() {
+    const v = id => document.getElementById(id)?.value || '';
+    this._sprFilters = { q: v('spr-search'), tier: v('spr-tier'), branch: v('spr-branch'), usage: v('spr-usage'), status: v('spr-status') };
+    this._sprPaint();
+  },
+
+  _sprRows() {
+    const r = this._staffReport;
+    if (!r) return [];
+    const f = this._sprFilters || {};
+    const words = String(f.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return r.accounts.filter(a => {
+      const hay = `${a.employee_name || ''} ${a.employee_number || ''} ${a.customer_number || ''}`.toLowerCase();
+      if (!words.every(w => hay.includes(w))) return false;
+      if (f.tier && a.tier !== f.tier) return false;
+      if (f.branch && (f.branch === 'none' ? a.default_branch_id : String(a.default_branch_id) !== f.branch)) return false;
+      if (f.status && (f.status === 'active') !== !!a.employee_active) return false;
+      const used = Number(a.used) || 0, limit = Number(a.limit) || 0;
+      if (f.usage === 'bought' && !(Number(a.sales) > 0)) return false;
+      if (f.usage === 'none' && Number(a.sales) > 0) return false;
+      if (f.usage === 'near' && !(limit > 0 && used >= limit * 0.8)) return false;
+      if (f.usage === 'reached' && !(Number(a.remaining) <= 0)) return false;
+      return true;
+    });
+  },
+
+  _sprPaint() {
+    const body = document.getElementById('spr-rows');
+    const r = this._staffReport;
+    if (!body || !r) return;
+    const esc = v => this.escapeAttr(v ?? '');
+    const rows = this._sprRows();
+    body.innerHTML = rows.map(a => `<tr${a.employee_active ? '' : ' style="opacity:.6"'}>
+        <td class="fw-600">${esc(a.employee_name)}${a.employee_active ? '' : ' <span class="badge-pill badge-danger">Inactive</span>'}<div style="font-size:11px;color:var(--text-muted);font-weight:normal">${esc(a.employee_number)}</div></td>
+        <td style="font-family:monospace;font-size:12px">${esc(a.customer_number)}</td>
+        <td>${a.default_branch_name ? esc(a.default_branch_name) : '<span style="color:var(--text-muted)">None</span>'}</td>
         <td>${a.tier === 'manager' ? 'Manager' : 'Staff'}${a.own_limit ? ' (personal)' : ''}</td>
         <td class="text-right">${this.fmt(a.limit)}</td>
         <td class="text-right">${a.sales}</td>
@@ -375,34 +458,20 @@ Object.assign(App, {
         <td class="text-right fw-600">${this.fmt(a.used)}</td>
         <td class="text-right" style="color:${a.remaining <= 0 ? 'var(--danger)' : 'inherit'}">${this.fmt(a.remaining)}</td>
         <td class="text-right">${this.fmt(a.discount_given)}</td>
-      </tr>`).join('');
-    this.showModal(`
-      <div class="modal" style="max-width:1000px">
-        <div class="modal-header"><span class="modal-title">Staff Purchases — ${this.escapeAttr(r.period_label)}</span><button class="modal-close">✕</button></div>
-        <div class="modal-body">
-          <div class="input-row" style="align-items:flex-end;margin-bottom:12px">
-            <div class="form-group" style="margin-bottom:0;max-width:200px"><label>${yearly ? 'Year' : 'Month'}</label>
-              ${yearly ? `<input id="spr-period" type="number" min="2000" max="2100" value="${r.period_key}">` : `<input id="spr-period" type="month" value="${r.period_key}">`}</div>
-            <button class="btn btn-secondary" onclick="App.showStaffPurchasesReport(document.getElementById('spr-period').value)">Show</button>
-            <button class="btn btn-secondary" onclick="App._staffPurchasesCsv()">CSV</button>
-          </div>
-          <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${r.discount_pct}% staff discount${r.discount_min > 0 ? ` on purchases of ${this.fmt(r.discount_min)} or more (before tax)` : ''}, paid by cash or card. Limits and figures are before tax: Used = purchases (after the staff discount) less returns made in the ${yearly ? 'year' : 'month'}. Limit tiers and staff accounts are set on each employee's form; the discount and limits in Settings.</p>
-          ${r.accounts.length ? `<div class="table-wrap"><table>
-            <thead><tr><th>Employee</th><th>Account</th><th>Tier</th><th class="text-right">Limit (pre-tax)</th><th class="text-right">Sales</th><th class="text-right">Purchases</th><th class="text-right">Returns</th><th class="text-right">Used</th><th class="text-right">Left</th><th class="text-right">Discount Given</th></tr></thead>
-            <tbody>${rows}</tbody>
-            <tfoot><tr class="fw-600"><td colspan="4">Total</td><td class="text-right">${tot('sales')}</td><td class="text-right">${this.fmt(tot('purchases'))}</td><td class="text-right">${tot('returns') ? '-' + this.fmt(tot('returns')) : '—'}</td><td class="text-right">${this.fmt(tot('used'))}</td><td></td><td class="text-right">${this.fmt(tot('discount_given'))}</td></tr></tfoot>
-          </table></div>` : '<p style="color:var(--text-muted)">No staff accounts yet — create one from an employee\'s form (Edit → Staff Purchases).</p>'}
-        </div>
-        <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div>
-      </div>`);
+      </tr>`).join('') || `<tr><td colspan="11" style="text-align:center;color:var(--text-muted);padding:20px">${r.accounts.length ? 'No staff accounts match these filters' : "No staff accounts yet — create one from an employee's form (Edit → Staff Purchases)."}</td></tr>`;
+    const tot = k => rows.reduce((s, a) => s + (Number(a[k]) || 0), 0);
+    document.getElementById('spr-foot').innerHTML = rows.length ? `<tr class="fw-600"><td colspan="5">Total</td><td class="text-right">${tot('sales')}</td><td class="text-right">${this.fmt(tot('purchases'))}</td><td class="text-right">${tot('returns') ? '-' + this.fmt(tot('returns')) : '—'}</td><td class="text-right">${this.fmt(tot('used'))}</td><td></td><td class="text-right">${this.fmt(tot('discount_given'))}</td></tr>` : '';
+    const count = document.getElementById('spr-count');
+    if (count) count.textContent = rows.length === r.accounts.length ? `${rows.length} staff accounts` : `${rows.length} of ${r.accounts.length} staff accounts`;
   },
 
+  // The CSV holds the rows on screen (search and filters applied).
   _staffPurchasesCsv() {
     const r = this._staffReport;
     if (!r) return;
-    const head = ['employee', 'employee_number', 'account', 'tier', 'limit', 'sales', 'purchases', 'returns', 'used', 'remaining', 'discount_given'];
+    const head = ['employee', 'employee_number', 'account', 'default_branch', 'tier', 'limit', 'sales', 'purchases', 'returns', 'used', 'remaining', 'discount_given'];
     const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = [head.join(',')].concat(r.accounts.map(a => [a.employee_name, a.employee_number, a.customer_number, a.tier, a.limit, a.sales, a.purchases, a.returns, a.used, a.remaining, a.discount_given].map(q).join(',')));
+    const lines = [head.join(',')].concat(this._sprRows().map(a => [a.employee_name, a.employee_number, a.customer_number, a.default_branch_name, a.tier, a.limit, a.sales, a.purchases, a.returns, a.used, a.remaining, a.discount_given].map(q).join(',')));
     const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);

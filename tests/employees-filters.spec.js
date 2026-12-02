@@ -60,11 +60,40 @@ test('employees can be searched by name and filtered by group, default branch an
   await expect(page.locator('#emp-branch-filter')).toHaveValue(String(b2.id));
 });
 
-test('Staff Purchases opens from Accounts Receivable, not Employees', async ({ page }) => {
+test('Staff Purchases is a tile under Accounts with a searchable, filterable list', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const branches = (await api(page, 'GET', '/branches')).filter(b => b.active !== 0);
+  const cashier = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Cashier');
+  const mk = async (first, tier) => {
+    const e = await api(page, 'POST', '/employees', { first_name: first, last_name: `Stf${s}`, username: `${first.toLowerCase()}stf${s}`, pin: s.slice(-6), password: 'pw-123456', must_change_password: 0, security_group_id: cashier.id, default_branch_id: branches[0].id, active: 1 });
+    await api(page, 'POST', `/employees/${e.id}/staff-account`, {});
+    await api(page, 'PUT', `/employees/${e.id}/staff-purchase`, { tier });
+    return e;
+  };
+  await mk('Dee', 'staff');
+  await mk('Eli', 'manager');
+
+  // Not on Employees or Accounts Receivable any more.
   await page.evaluate(() => App.showSection('employees'));
   await page.locator('#emp-rows').waitFor();
   await expect(page.locator('#content').getByRole('button', { name: 'Staff Purchases' })).toHaveCount(0);
-  await page.evaluate(() => App.showSection('accounts'));
-  await page.locator('#content').getByRole('button', { name: 'Staff Purchases' }).click();
-  await expect(page.locator('.modal-title')).toContainText('Staff Purchases');
+
+  await page.evaluate(() => App.showSection('accounts-hub'));
+  await page.locator('.hub-tile[data-section="staff-purchases"]').click();
+  await expect(page.locator('#content h2')).toContainText('Staff Purchases');
+  const rows = page.locator('#spr-rows tr');
+  await page.fill('#spr-search', `stf${s}`);
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('#spr-count')).toContainText(/^2 (of|staff)/);
+  await page.selectOption('#spr-tier', 'manager');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Eli');
+  await page.selectOption('#spr-tier', '');
+  await page.selectOption('#spr-usage', 'bought');
+  await expect(page.locator('#spr-rows')).toContainText('No staff accounts match');
+  await page.selectOption('#spr-usage', 'none');
+  await expect(rows).toHaveCount(2);
+  await page.selectOption('#spr-branch', String(branches[0].id));
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText(branches[0].name);
 });
