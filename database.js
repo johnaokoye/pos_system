@@ -3876,6 +3876,9 @@ async function _init() {
     'ALTER TABLE consignment_agreement_items ADD COLUMN rejected_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE consignment_agreement_items ADD COLUMN rejected_at DATETIME',
     'ALTER TABLE consignment_agreement_items ADD COLUMN rejection_reason TEXT',
+    // A cost version corrected before it took effect (PATCH /consignment/agreements/:id/costs/:costId).
+    'ALTER TABLE consignment_agreement_costs ADD COLUMN updated_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE consignment_agreement_costs ADD COLUMN updated_at DATETIME',
     'ALTER TABLE direct_receipts ADD COLUMN po_id INTEGER REFERENCES purchase_orders(id)',
     'ALTER TABLE direct_receipts ADD COLUMN po_linked_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE direct_receipts ADD COLUMN po_linked_at DATETIME',

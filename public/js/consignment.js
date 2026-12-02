@@ -261,11 +261,12 @@ Object.assign(App, {
             <tbody>${a.items.map(it => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 0">${esc(it.product_name)}${it.sku ? ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>` : ''}${it.added_at ? `<div style="font-size:11px;color:var(--text-muted)">Added ${this.fmtDate(it.added_at)}${it.added_by_name ? ` by ${esc(it.added_by_name)}` : ''}${it.added_from_grn_number ? ` (sent instead on ${esc(it.added_from_grn_number)})` : ''}${it.approval_status === 'approved' && it.item_approved_by_name ? ` · approved by ${esc(it.item_approved_by_name)} ${this.fmtDate(it.approved_at)}` : ''}</div>` : ''}${this._consItemApprovalHtml(it, fin)}</td>
               <td>${esc(it.unit_label || 'Each')}</td>
               <td style="text-align:right"><span class="fw-600">${it.current_unit_cost != null ? this.fmt(it.current_unit_cost) : '—'}</span>${Number(it.units_per) > 1 && it.current_cost != null ? `<div style="font-size:11px;color:var(--text-muted)">${this.fmt(it.current_cost)} / ${esc(it.stock_unit)}</div>` : ''}</td>
-              <td style="padding-left:12px;font-size:12px">${it.costs.map(c => `${this.fmt(c.unit_cost ?? c.cost)} from ${this.fmtDate(c.effective_from)}`).join(' · ')}</td></tr>`).join('')}</tbody></table>
+              <td style="padding-left:12px;font-size:12px">${it.costs.map(c => this._consCostHistoryHtml(a, it, c)).join(' · ')}</td></tr>`).join('')}</tbody></table>
+          ${a.costs_locked_through ? `<div style="font-size:12px;color:var(--text-muted);margin-top:6px">Reconciled and locked through ${this.fmtDate(a.costs_locked_through)} — a new agreed cost can start from ${this.fmtDate(a.costs_earliest_from)}.</div>` : ''}
           ${a.status === 'approved' && this.can('consignment_agreements') ? `<div class="input-row" style="margin-top:10px;align-items:flex-end">
             <div class="form-group"><label>New agreed cost for</label><select id="cac-prod">${a.items.filter(it => it.active).map(it => `<option value="${it.product_id}">${esc(it.product_name)} — per ${esc(it.unit_label || 'Each')}</option>`).join('')}</select></div>
             <div class="form-group"><label>Cost (per the item's unit)</label><input id="cac-cost" type="number" step="0.01" min="0" style="width:120px"></div>
-            <div class="form-group"><label>Effective from</label><input id="cac-date" type="date"></div>
+            <div class="form-group"><label>Effective from</label><input id="cac-date" type="date"${a.costs_earliest_from ? ` min="${a.costs_earliest_from}"` : ''}></div>
             <div class="form-group"><button class="btn btn-sm btn-outline" onclick="App._consAddCost(${a.id})">Add Cost</button></div></div>` : ''}
         </div>
         <div class="modal-footer" style="flex-wrap:wrap;gap:8px">${btns.join('')}<button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div>
@@ -380,6 +381,39 @@ Object.assign(App, {
     try {
       await this.api('POST', `/consignment/agreements/${id}/items/reject`, { item_ids, reason });
       if (this._consTab === 'agreements' && document.getElementById('cons-body')) this._consAgreementsTab();
+      this.viewConsAgreement(id);
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
+  // One entry in an agreement item's cost history. A cost that hasn't taken
+  // effect yet (not_started) can be corrected or removed on an approved agreement.
+  _consCostHistoryHtml(a, it, c) {
+    const esc = s => this.escapeAttr(s ?? '');
+    let html = `${this.fmt(c.unit_cost ?? c.cost)} from ${this.fmtDate(c.effective_from)}`;
+    if (c.not_started) html += ' <span style="color:#b45309">(not started)</span>';
+    if (c.updated_at) html += ` <span style="color:var(--text-muted)" title="Corrected ${esc(this.fmtDateTime(c.updated_at))}${c.updated_by_name ? ` by ${esc(c.updated_by_name)}` : ''}">✎ corrected</span>`;
+    if (c.not_started && a.status === 'approved' && this.can('consignment_agreements')) {
+      html += ` <a href="#" onclick="App._consEditCost(${a.id}, ${c.id}, ${Number(c.unit_cost ?? c.cost)}, '${c.effective_from}');return false">Edit</a>`;
+      if (it.costs.length > 1 && c.id !== it.costs[it.costs.length - 1].id) html += ` <a href="#" style="color:var(--danger,#dc2626)" onclick="App._consDeleteCost(${a.id}, ${c.id});return false">Remove</a>`;
+    }
+    return html;
+  },
+
+  async _consEditCost(id, costId, cost, from) {
+    const v = prompt("Correct the agreed cost (per the item's unit):", String(cost));
+    if (v == null) return;
+    const d = prompt('Effective from (YYYY-MM-DD, after today):', from);
+    if (d == null) return;
+    try {
+      await this.api('PATCH', `/consignment/agreements/${id}/costs/${costId}`, { cost: v, effective_from: d.trim() });
+      this.viewConsAgreement(id);
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
+  async _consDeleteCost(id, costId) {
+    if (!confirm("Remove this cost? It hasn't taken effect, so nothing has been priced at it.")) return;
+    try {
+      await this.api('DELETE', `/consignment/agreements/${id}/costs/${costId}`);
       this.viewConsAgreement(id);
     } catch (e) { this.alert(e.message, 'error'); }
   },

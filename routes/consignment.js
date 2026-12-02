@@ -5,7 +5,7 @@ const { requirePermission, requireAnyPermission, can } = require('../lib/permiss
 const { nextNumber } = require('../lib/nextNumber');
 const { syncBinQty } = require('../lib/binSync');
 const { resolveApprovalSignature } = require('../lib/signatures');
-const { storeToday } = require('../lib/storeTime');
+const { storeToday, fmtDate: fmtDay } = require('../lib/storeTime');
 const { resolvePurchaseUnit, parseQty, stockUnits } = require('../lib/units');
 const { goLive, addLot, startTracking, reclassifyToConsignment, lotsOnHand, round3, consignmentEnabled, costOn } = require('../lib/stockLots');
 const settlement = require('../lib/consignmentSettlement');
@@ -136,11 +136,14 @@ async function loadAgreement(id) {
   });
   for (const it of items) {
     const { rows: costs } = await db.execute({
-      sql: `SELECT c.id, c.cost, c.effective_from, c.created_at, e.first_name || ' ' || e.last_name AS created_by_name FROM consignment_agreement_costs c
+      sql: `SELECT c.id, c.cost, c.effective_from, c.created_at, e.first_name || ' ' || e.last_name AS created_by_name,
+              c.updated_at, (SELECT ue.first_name || ' ' || ue.last_name FROM employees ue WHERE ue.id = c.updated_by) AS updated_by_name
+            FROM consignment_agreement_costs c
             LEFT JOIN employees e ON e.id = c.created_by WHERE c.agreement_item_id = ? ORDER BY c.effective_from DESC, c.id DESC`,
       args: [it.id],
     });
-    it.costs = costs.map(c => ({ ...c, unit_cost: perUnit(c.cost, it.units_per) }));
+    // not_started: the cost hasn't taken effect, so nothing has been priced at it yet — it can be corrected or removed.
+    it.costs = costs.map(c => ({ ...c, unit_cost: perUnit(c.cost, it.units_per), not_started: c.effective_from > today }));
     const now = costs.find(c => c.effective_from <= today);
     it.current_cost = now ? Number(now.cost) : null; // per stock unit
     it.unit_label = unitLabelOf(it.purchase_unit, it.units_per, it.base_unit_name);
@@ -149,7 +152,29 @@ async function loadAgreement(id) {
   }
   a.items = items;
   a.pending_item_count = items.filter(i => i.approval_status === 'pending').length;
+  const locked = await lockedThrough(db, a.id);
+  a.costs_locked_through = locked ? locked.last : null;
+  a.costs_earliest_from = locked ? locked.next : null;
   return a;
+}
+
+// The latest period reconciled and approved (locked) for the agreement, or null.
+// A cost version runs until the next one, so one starting on or before the end
+// of a locked period would reprice it: new or corrected costs start after it.
+async function lockedThrough(executor, agreementId) {
+  const { rows } = await executor.execute({ sql: "SELECT recon_number, period FROM consignment_reconciliations WHERE agreement_id = ? AND status = 'approved'", args: [agreementId] });
+  let best = null;
+  for (const r of rows) {
+    const b = periodBounds(r.period);
+    if (!best || b.last > best.last) best = { ...b, recon_number: r.recon_number, period: r.period };
+  }
+  return best;
+}
+
+async function lockedPeriodError(executor, agreementId, day) {
+  const locked = await lockedThrough(executor, agreementId);
+  if (locked && day <= locked.last) return err(400, `${locked.recon_number} has locked ${periodLabel(locked.period)} — an agreed cost can start from ${fmtDay(locked.next)} at the earliest`);
+  return null;
 }
 
 router.get('/agreements', canView, async (req, res) => {
@@ -350,8 +375,60 @@ router.post('/agreements/:id/costs', requirePermission('consignment_agreements')
     const { rows: [it] } = await db.execute({ sql: 'SELECT i.id, i.units_per, i.approval_status FROM consignment_agreement_items i JOIN consignment_agreements a ON a.id = i.agreement_id WHERE i.agreement_id = ? AND i.product_id = ? AND a.status != \'ended\'', args: [req.params.id, product_id] });
     if (!it || it.approval_status === 'rejected') return res.status(400).json({ error: "That item isn't on this agreement" });
     if (it.approval_status === 'pending') return res.status(400).json({ error: 'That item is waiting for Finance to approve it on the agreement — its cost can be changed once it is approved' });
+    const locked = await lockedPeriodError(db, req.params.id, effective_from);
+    if (locked) throw locked;
     // Entered per the agreement line's unit.
     await db.execute({ sql: 'INSERT INTO consignment_agreement_costs (agreement_item_id, cost, effective_from, created_by) VALUES (?,?,?,?)', args: [it.id, perStockUnit(cost, it.units_per), effective_from, req.employee?.id || null] });
+    res.json(await loadAgreement(req.params.id));
+  } catch (e) { send(res, e); }
+});
+
+// A cost version that hasn't taken effect yet (effective_from after store
+// today) can be corrected or removed: no sale, layaway, work order or
+// reconciliation has been priced at it. Once it's in effect it stays; a change
+// is a new version (POST /costs).
+async function pendingCost(agreementId, costId) {
+  const { rows: [c] } = await db.execute({
+    sql: `SELECT c.*, i.units_per, i.product_id, a.status AS agreement_status, a.start_date FROM consignment_agreement_costs c
+          JOIN consignment_agreement_items i ON i.id = c.agreement_item_id JOIN consignment_agreements a ON a.id = i.agreement_id
+          WHERE c.id = ? AND i.agreement_id = ?`,
+    args: [costId, agreementId],
+  });
+  if (!c) throw err(404, 'Cost not found on this agreement');
+  if (c.agreement_status === 'ended') throw err(400, 'This agreement has ended');
+  if (!(c.effective_from > storeToday())) throw err(400, `That cost took effect on ${fmtDay(c.effective_from)} — add a new cost from a date instead`);
+  return c;
+}
+
+router.patch('/agreements/:id/costs/:costId', requirePermission('consignment_agreements'), async (req, res) => {
+  try {
+    const c = await pendingCost(req.params.id, req.params.costId);
+    const cost = req.body.cost === undefined ? null : Number(req.body.cost);
+    if (req.body.cost !== undefined && (req.body.cost === '' || req.body.cost === null || !(cost >= 0))) throw err(400, 'Enter the agreed cost');
+    const day = req.body.effective_from === undefined ? c.effective_from : String(req.body.effective_from);
+    if (!isDay(day)) throw err(400, 'Enter the date the cost takes effect');
+    if (!(day > storeToday())) throw err(400, "A corrected cost has to start after today — to change today's cost, add a new cost instead");
+    // The item's first cost covers it from the start: moving it later would leave days with no cost.
+    const { rows: [first] } = await db.execute({ sql: 'SELECT id, effective_from FROM consignment_agreement_costs WHERE agreement_item_id = ? ORDER BY effective_from, id LIMIT 1', args: [c.agreement_item_id] });
+    if (first && first.id === c.id && day > c.effective_from) throw err(400, `This is the item's first agreed cost, from ${fmtDay(c.effective_from)} — it can't start later`);
+    const locked = await lockedPeriodError(db, req.params.id, day);
+    if (locked) throw locked;
+    await db.execute({
+      sql: 'UPDATE consignment_agreement_costs SET cost = ?, effective_from = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      args: [cost == null ? c.cost : perStockUnit(cost, c.units_per), day, req.employee?.id || null, c.id],
+    });
+    res.json(await loadAgreement(req.params.id));
+  } catch (e) { send(res, e); }
+});
+
+router.delete('/agreements/:id/costs/:costId', requirePermission('consignment_agreements'), async (req, res) => {
+  try {
+    const c = await pendingCost(req.params.id, req.params.costId);
+    const { rows: [{ n }] } = await db.execute({ sql: 'SELECT COUNT(*) AS n FROM consignment_agreement_costs WHERE agreement_item_id = ?', args: [c.agreement_item_id] });
+    if (Number(n) <= 1) throw err(400, "That's the item's only agreed cost — correct it instead of removing it");
+    const { rows: [first] } = await db.execute({ sql: 'SELECT id FROM consignment_agreement_costs WHERE agreement_item_id = ? ORDER BY effective_from, id LIMIT 1', args: [c.agreement_item_id] });
+    if (first.id === c.id) throw err(400, "That's the item's first agreed cost — correct it instead of removing it");
+    await db.execute({ sql: 'DELETE FROM consignment_agreement_costs WHERE id = ?', args: [c.id] });
     res.json(await loadAgreement(req.params.id));
   } catch (e) { send(res, e); }
 });
