@@ -13,7 +13,7 @@ const REFUND_REQUEST_COLS = `(SELECT crr.request_number FROM customer_refund_req
       (SELECT crr.status FROM customer_refund_requests crr WHERE crr.rental_agreement_id = ra.id AND crr.status IN ('submitted','approved') ORDER BY crr.id DESC LIMIT 1) as refund_request_status`;
 const { allocateTicketDiscount } = require('../lib/ticketDiscount');
 const { ratePlanError } = require('../lib/rentalPricing');
-const { requirePermission, requireAnyPermission, requireAuth, can, canManageRentals, requireRentalsManage } = require('../lib/permissions');
+const { requirePermission, requireAnyPermission, requireAuth, can, canManageRentals, requireRentalsManage, requireRentalDeposits } = require('../lib/permissions');
 const { runCreditCheck } = require('./customers');
 const { nextNumber } = require('../lib/nextNumber');
 const { calcRentalCommission } = require('./commissions');
@@ -2762,7 +2762,7 @@ router.patch('/agreements/:id/deposit-return', requirePermission('rentals_deposi
 // SQL aggregates, since the bucketing logic (credit-checkout vs store credit
 // vs a recorded method vs still-pending vs no-refund-due) isn't expressible
 // as a single GROUP BY.
-router.get('/deposits/summary', requireRentalsManage, async (req, res) => {
+router.get('/deposits/summary', requireRentalDeposits, async (req, res) => {
   try {
     const { rows } = await db.execute({ sql: `SELECT ra.status, ra.deposit_total, ra.credit_note_amount, ra.deposit_return_method,
       ra.settlement_transaction_id, ra.checkout_transaction_id, co.payment_method as checkout_payment_method, se.total as settlement_total

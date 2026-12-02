@@ -656,6 +656,14 @@ const App = {
     return !!mod && mod.subs.some(s => !driverOnlySubs.has(s.key) && !!perms[s.key]);
   },
 
+  // Rental Deposits: full Rentals or a deposit-money key — not Issue /
+  // Dispatch alone (lib/permissions.js canSeeRentalDeposits).
+  _canSeeRentalDeposits() {
+    const perms = this.currentUser?.permissions;
+    if (!perms) return true;
+    return ['rentals_checkout', 'rentals_returns', 'rentals_deposit_refund', 'rentals_credit_note'].some(k => this.can(k));
+  },
+
   // Cash Drawers needs Manage Drawers or one of the reconcile keys, read as
   // stored (the parent drawers key only grants POS drawer access); Online
   // Orders piggybacks on the transactions permission since it has no key of
@@ -668,7 +676,7 @@ const App = {
     if (section === 'online-orders') return this.can('transactions');
     if (section === 'rentals') return this._canManageRentals();
     if (section === 'rental-items') return this._canManageRentals();
-    if (section === 'rental-deposits') return this._canManageRentals();
+    if (section === 'rental-deposits') return this._canSeeRentalDeposits();
     if (section === 'rental-dispatch') return this._canManageRentals();
     if (section === 'transfer-dispatch') return this.can('transfers_pickup') || this.can('transfers_dropoff') || this._canManageTransfers();
     if (section === 'transfers') return this._canManageTransfers();
@@ -892,7 +900,7 @@ const App = {
       this._settingsDirty = false;
     }
     const perms = this.currentUser?.permissions;
-    const sectionAllowed = name === 'home' ? true : (name === 'staff-purchases' || name === 'gift-me') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver : name === 'guard-dashboard' ? !!this.currentUser?.is_security : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canManageRentals() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
+    const sectionAllowed = name === 'home' ? true : (name === 'staff-purchases' || name === 'gift-me') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver : name === 'guard-dashboard' ? !!this.currentUser?.is_security : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
     if (perms && !sectionAllowed) return;
     this.section = name;
     this._reportSection(name);
