@@ -4,6 +4,12 @@ Object.assign(App, {
   async renderEmployees() {
     const employees = await this.api('GET', '/employees');
     if (this.section !== 'employees') return;
+    this._empList = employees;
+    const f = this._empFilters || (this._empFilters = { q: '', group: '', branch: '', status: '' });
+    const esc = v => this.escapeAttr(v ?? '');
+    // Choices come from the employees themselves, so every option finds someone.
+    const uniq = (key, name) => [...new Map(employees.filter(e => e[key]).map(e => [String(e[key]), e[name]])).entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+    const opts = (list, cur) => list.map(([id, name]) => `<option value="${id}" ${cur === id ? 'selected' : ''}>${esc(name)}</option>`).join('');
     document.getElementById('content').innerHTML = `
       <div class="section-header">
         <h2>Employees</h2>
@@ -12,24 +18,71 @@ Object.assign(App, {
           <button class="btn btn-primary" onclick="App.showEmployeeForm()">+ Add Employee</button>
         </div>
       </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <div class="search-bar" style="flex:1 1 280px;max-width:420px">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
+          <input type="text" id="emp-search" placeholder="Search name, username or employee #…" value="${esc(f.q)}" oninput="App._empFilterChanged()" style="width:100%">
+        </div>
+        <select id="emp-group-filter" onchange="App._empFilterChanged()" style="width:auto;flex:0 0 auto" title="Security group">
+          <option value="">All Security Groups</option>${opts(uniq('security_group_id', 'security_group_name'), f.group)}
+          <option value="none" ${f.group === 'none' ? 'selected' : ''}>No Security Group</option>
+        </select>
+        <select id="emp-branch-filter" onchange="App._empFilterChanged()" style="width:auto;flex:0 0 auto" title="Default branch">
+          <option value="">All Default Branches</option>${opts(uniq('default_branch_id', 'default_branch_name'), f.branch)}
+          <option value="none" ${f.branch === 'none' ? 'selected' : ''}>No Default Branch</option>
+        </select>
+        <select id="emp-status-filter" onchange="App._empFilterChanged()" style="width:auto;flex:0 0 auto" title="Status">
+          <option value="">All Statuses</option>
+          <option value="active" ${f.status === 'active' ? 'selected' : ''}>Active</option>
+          <option value="inactive" ${f.status === 'inactive' ? 'selected' : ''}>Inactive</option>
+        </select>
+        <span id="emp-count" style="font-size:13px;color:var(--text-muted)"></span>
+      </div>
       <div class="card">
         <div class="table-wrap">
           <table>
             <thead><tr><th>Employee #</th><th>Name</th><th>Username</th><th>Security Group</th><th>Default Branch</th><th>Branches</th><th>Status</th><th>Actions</th></tr></thead>
-            <tbody>${employees.map(e => `<tr>
-              <td style="font-family:monospace;font-size:12px">${e.employee_number}</td>
-              <td class="fw-600">${e.first_name} ${e.last_name}</td>
-              <td style="color:var(--text-muted)">${e.username}</td>
-              <td>${e.security_group_name ? `<span class="badge-pill badge-purple">${e.security_group_name}</span>` : '<span style="color:var(--text-muted)">None</span>'}</td>
-              <td>${e.default_branch_name||'<span style="color:var(--text-muted)">None</span>'}</td>
-              <td>${(e.branches||[]).map(b => `<span class="badge-pill badge-teal" style="margin-right:2px">${b.name}</span>`).join('')||'-'}</td>
-              <td><span class="badge-pill ${e.active?'badge-success':'badge-danger'}">${e.active?'Active':'Inactive'}</span></td>
-              <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="App.showEmployeeForm(${e.id})">Edit</button> <button class="btn btn-secondary btn-sm" title="New employee with this employee's security group, roles and access" onclick="App.showEmployeeForm(null, ${e.id})">Copy</button></td>
-            </tr>`).join('')}
-            </tbody>
+            <tbody id="emp-rows"></tbody>
           </table>
         </div>
       </div>`;
+    this._empPaintRows();
+  },
+
+  _empFilterChanged() {
+    const v = id => document.getElementById(id)?.value || '';
+    this._empFilters = { q: v('emp-search'), group: v('emp-group-filter'), branch: v('emp-branch-filter'), status: v('emp-status-filter') };
+    this._empPaintRows();
+  },
+
+  // Search matches every word against name, username and employee #.
+  _empPaintRows() {
+    const body = document.getElementById('emp-rows');
+    if (!body) return;
+    const f = this._empFilters || {};
+    const words = String(f.q || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const match = (val, want) => !want || (want === 'none' ? !val : String(val) === want);
+    const all = this._empList || [];
+    const rows = all.filter(e => {
+      const hay = `${e.first_name || ''} ${e.last_name || ''} ${e.username || ''} ${e.employee_number || ''}`.toLowerCase();
+      return words.every(w => hay.includes(w))
+        && match(e.security_group_id, f.group)
+        && match(e.default_branch_id, f.branch)
+        && (!f.status || (f.status === 'active' ? !!e.active : !e.active));
+    });
+    const esc = v => this.escapeAttr(v ?? '');
+    body.innerHTML = rows.map(e => `<tr>
+              <td style="font-family:monospace;font-size:12px">${esc(e.employee_number)}</td>
+              <td class="fw-600">${esc(e.first_name)} ${esc(e.last_name)}</td>
+              <td style="color:var(--text-muted)">${esc(e.username)}</td>
+              <td>${e.security_group_name ? `<span class="badge-pill badge-purple">${esc(e.security_group_name)}</span>` : '<span style="color:var(--text-muted)">None</span>'}</td>
+              <td>${e.default_branch_name ? esc(e.default_branch_name) : '<span style="color:var(--text-muted)">None</span>'}</td>
+              <td>${(e.branches||[]).map(b => `<span class="badge-pill badge-teal" style="margin-right:2px">${esc(b.name)}</span>`).join('')||'-'}</td>
+              <td><span class="badge-pill ${e.active?'badge-success':'badge-danger'}">${e.active?'Active':'Inactive'}</span></td>
+              <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="App.showEmployeeForm(${e.id})">Edit</button> <button class="btn btn-secondary btn-sm" title="New employee with this employee's security group, roles and access" onclick="App.showEmployeeForm(null, ${e.id})">Copy</button></td>
+            </tr>`).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:20px">No employees match these filters</td></tr>';
+    const count = document.getElementById('emp-count');
+    if (count) count.textContent = rows.length === all.length ? `${all.length} employees` : `${rows.length} of ${all.length} employees`;
   },
 
   // copyFromId (new employees only) prefills the form from an existing

@@ -1,0 +1,57 @@
+import { test, expect } from './fixtures.js';
+
+// Employees screen: search by name / username / employee #, and filter by
+// security group, default branch and status — together.
+const api = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d), [method, url, data]);
+
+test('employees can be searched by name and filtered by group, default branch and status', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const groups = await api(page, 'GET', '/security-groups');
+  const cashier = groups.find(g => g.name === 'Cashier');
+  const manager = groups.find(g => g.name === 'Manager');
+  const branches = (await api(page, 'GET', '/branches')).filter(b => b.active !== 0);
+  const [b1, b2] = [branches[0], branches[1] || branches[0]];
+  const mk = (first, group, branch, active) => api(page, 'POST', '/employees', {
+    first_name: first, last_name: `Filt${s}`, username: `${first.toLowerCase()}${s}`, pin: s.slice(-6), password: 'pw-123456',
+    must_change_password: 0, security_group_id: group.id, default_branch_id: branch.id, branch_ids: [branch.id], active,
+  });
+  await mk('Ava', cashier, b1, 1);
+  await mk('Ben', manager, b2, 1);
+  const cara = await mk('Cara', cashier, b2, 1);
+  // Deactivate through a full-row PUT (PUT overwrites every column).
+  const caraRow = (await api(page, 'GET', '/employees')).find(e => e.id === cara.id);
+  await api(page, 'PUT', `/employees/${cara.id}`, { ...caraRow, active: 0, branch_ids: [b2.id] });
+
+  await page.evaluate(() => { App._empFilters = null; App.showSection('employees'); });
+  const rows = page.locator('#emp-rows tr');
+  await page.fill('#emp-search', `filt${s}`);
+  await expect(rows).toHaveCount(3);
+  await expect(page.locator('#emp-count')).toContainText('3 of');
+
+  await page.fill('#emp-search', `ava filt${s}`);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Ava');
+
+  await page.fill('#emp-search', `filt${s}`);
+  await page.selectOption('#emp-group-filter', String(cashier.id));
+  await expect(rows).toHaveCount(2);
+  await page.selectOption('#emp-status-filter', 'active');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Ava');
+  await page.selectOption('#emp-status-filter', 'inactive');
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('Cara');
+
+  await page.selectOption('#emp-status-filter', '');
+  await page.selectOption('#emp-group-filter', '');
+  await page.selectOption('#emp-branch-filter', String(b2.id));
+  await expect(rows).toHaveCount(b1.id === b2.id ? 3 : 2);
+
+  await page.fill('#emp-search', `nobody${s}`);
+  await expect(page.locator('#emp-rows')).toContainText('No employees match');
+
+  // Filters are kept when the list is drawn again (e.g. after saving an employee).
+  await page.evaluate(() => App.renderEmployees());
+  await expect(page.locator('#emp-search')).toHaveValue(`nobody${s}`);
+  await expect(page.locator('#emp-branch-filter')).toHaveValue(String(b2.id));
+});
