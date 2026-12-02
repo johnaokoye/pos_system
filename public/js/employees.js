@@ -5,7 +5,7 @@ Object.assign(App, {
     const employees = await this.api('GET', '/employees');
     if (this.section !== 'employees') return;
     this._empList = employees;
-    const f = this._empFilters || (this._empFilters = { q: '', group: '', branch: '', status: '' });
+    const f = this._empFilters || (this._empFilters = { q: '', group: '', branch: '', status: 'active' }) // opens on active employees;
     const esc = v => this.escapeAttr(v ?? '');
     // Choices come from the employees themselves, so every option finds someone.
     const uniq = (key, name) => [...new Map(employees.filter(e => e[key]).map(e => [String(e[key]), e[name]])).entries()].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
@@ -32,7 +32,7 @@ Object.assign(App, {
           <option value="none" ${f.branch === 'none' ? 'selected' : ''}>No Default Branch</option>
         </select>
         <select id="emp-status-filter" onchange="App._empFilterChanged()" style="width:auto;flex:0 0 auto" title="Status">
-          <option value="">All Statuses</option>
+          <option value="" ${f.status === '' ? 'selected' : ''}>All Statuses</option>
           <option value="active" ${f.status === 'active' ? 'selected' : ''}>Active</option>
           <option value="inactive" ${f.status === 'inactive' ? 'selected' : ''}>Inactive</option>
         </select>

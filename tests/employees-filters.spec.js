@@ -24,7 +24,11 @@ test('employees can be searched by name and filtered by group, default branch an
 
   await page.evaluate(() => { App._empFilters = null; App.showSection('employees'); });
   const rows = page.locator('#emp-rows tr');
+  // Opens on active employees only.
+  await expect(page.locator('#emp-status-filter')).toHaveValue('active');
   await page.fill('#emp-search', `filt${s}`);
+  await expect(rows).toHaveCount(2);
+  await page.selectOption('#emp-status-filter', '');
   await expect(rows).toHaveCount(3);
   await expect(page.locator('#emp-count')).toContainText('3 of');
 
