@@ -1804,6 +1804,22 @@ async function _init() {
       created_by INTEGER REFERENCES employees(id),
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )` },
+    // A cost version removed before it took effect (DELETE /consignment/agreements/:id/costs/:costId):
+    // what it was, who entered / last corrected it, and who removed it and why.
+    { sql: `CREATE TABLE IF NOT EXISTS consignment_cost_removals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agreement_item_id INTEGER NOT NULL REFERENCES consignment_agreement_items(id),
+      cost_id INTEGER NOT NULL,
+      cost REAL NOT NULL,
+      effective_from TEXT NOT NULL,
+      created_by INTEGER REFERENCES employees(id),
+      created_at DATETIME,
+      updated_by INTEGER REFERENCES employees(id),
+      updated_at DATETIME,
+      reason TEXT,
+      removed_by INTEGER REFERENCES employees(id),
+      removed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
     // Order to a supplier for consignment stock (CON-), received in part or
     // whole by Consignment GRNs.
     { sql: `CREATE TABLE IF NOT EXISTS consignment_orders (

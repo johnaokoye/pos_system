@@ -76,9 +76,15 @@ test('future costs can be corrected or removed; no cost starts inside a locked p
   await expect(modal).toContainText('Reconciled and locked through');
   await expect(modal.getByRole('link', { name: 'Edit' })).toHaveCount(1);
   await expect(page.locator('#cac-date')).toHaveAttribute('min', addDays(start, 14));
-  page.once('dialog', d => d.accept());
+  page.once('dialog', d => d.accept('Supplier withdrew the increase'));
   await modal.getByRole('link', { name: 'Remove' }).click();
   await expect(modal).not.toContainText('(not started)');
+  await expect(modal).toContainText('Supplier withdrew the increase');
   full = await api(page, 'GET', `/consignment/agreements/${agr.id}`);
   expect(full.items[0].costs.map(c => c.effective_from)).toEqual([addDays(start, 14), start]);
+  // The removal is logged: what it was, who entered it, who removed it and why.
+  expect(full.items[0].removed_costs).toHaveLength(1);
+  expect(full.items[0].removed_costs[0]).toMatchObject({ cost_id: future.id, unit_cost: 120, effective_from: addDays(today, 12), reason: 'Supplier withdrew the increase' });
+  expect(full.items[0].removed_costs[0].removed_by_name).toBeTruthy();
+  expect(full.items[0].removed_costs[0].created_by_name).toBeTruthy();
 });

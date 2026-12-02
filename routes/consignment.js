@@ -144,6 +144,14 @@ async function loadAgreement(id) {
     });
     // not_started: the cost hasn't taken effect, so nothing has been priced at it yet — it can be corrected or removed.
     it.costs = costs.map(c => ({ ...c, unit_cost: perUnit(c.cost, it.units_per), not_started: c.effective_from > today }));
+    const { rows: removed } = await db.execute({
+      sql: `SELECT r.cost_id, r.cost, r.effective_from, r.reason, r.removed_at, r.created_at,
+              (SELECT e.first_name || ' ' || e.last_name FROM employees e WHERE e.id = r.removed_by) AS removed_by_name,
+              (SELECT e.first_name || ' ' || e.last_name FROM employees e WHERE e.id = r.created_by) AS created_by_name
+            FROM consignment_cost_removals r WHERE r.agreement_item_id = ? ORDER BY r.removed_at DESC, r.id DESC`,
+      args: [it.id],
+    });
+    it.removed_costs = removed.map(r => ({ ...r, unit_cost: perUnit(r.cost, it.units_per) }));
     const now = costs.find(c => c.effective_from <= today);
     it.current_cost = now ? Number(now.cost) : null; // per stock unit
     it.unit_label = unitLabelOf(it.purchase_unit, it.units_per, it.base_unit_name);
@@ -428,7 +436,13 @@ router.delete('/agreements/:id/costs/:costId', requirePermission('consignment_ag
     if (Number(n) <= 1) throw err(400, "That's the item's only agreed cost — correct it instead of removing it");
     const { rows: [first] } = await db.execute({ sql: 'SELECT id FROM consignment_agreement_costs WHERE agreement_item_id = ? ORDER BY effective_from, id LIMIT 1', args: [c.agreement_item_id] });
     if (first.id === c.id) throw err(400, "That's the item's first agreed cost — correct it instead of removing it");
-    await db.execute({ sql: 'DELETE FROM consignment_agreement_costs WHERE id = ?', args: [c.id] });
+    const reason = String(req.body?.reason || '').trim() || null;
+    await db.batch([
+      { sql: `INSERT INTO consignment_cost_removals (agreement_item_id, cost_id, cost, effective_from, created_by, created_at, updated_by, updated_at, reason, removed_by)
+              VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        args: [c.agreement_item_id, c.id, c.cost, c.effective_from, c.created_by, c.created_at, c.updated_by, c.updated_at, reason, req.employee?.id || null] },
+      { sql: 'DELETE FROM consignment_agreement_costs WHERE id = ?', args: [c.id] },
+    ], 'write');
     res.json(await loadAgreement(req.params.id));
   } catch (e) { send(res, e); }
 });

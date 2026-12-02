@@ -261,7 +261,7 @@ Object.assign(App, {
             <tbody>${a.items.map(it => `<tr style="border-top:1px solid var(--border)"><td style="padding:5px 0">${esc(it.product_name)}${it.sku ? ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>` : ''}${it.added_at ? `<div style="font-size:11px;color:var(--text-muted)">Added ${this.fmtDate(it.added_at)}${it.added_by_name ? ` by ${esc(it.added_by_name)}` : ''}${it.added_from_grn_number ? ` (sent instead on ${esc(it.added_from_grn_number)})` : ''}${it.approval_status === 'approved' && it.item_approved_by_name ? ` · approved by ${esc(it.item_approved_by_name)} ${this.fmtDate(it.approved_at)}` : ''}</div>` : ''}${this._consItemApprovalHtml(it, fin)}</td>
               <td>${esc(it.unit_label || 'Each')}</td>
               <td style="text-align:right"><span class="fw-600">${it.current_unit_cost != null ? this.fmt(it.current_unit_cost) : '—'}</span>${Number(it.units_per) > 1 && it.current_cost != null ? `<div style="font-size:11px;color:var(--text-muted)">${this.fmt(it.current_cost)} / ${esc(it.stock_unit)}</div>` : ''}</td>
-              <td style="padding-left:12px;font-size:12px">${it.costs.map(c => this._consCostHistoryHtml(a, it, c)).join(' · ')}</td></tr>`).join('')}</tbody></table>
+              <td style="padding-left:12px;font-size:12px">${it.costs.map(c => this._consCostHistoryHtml(a, it, c)).join(' · ')}${(it.removed_costs || []).map(r => `<div style="color:var(--text-muted)"><s>${this.fmt(r.unit_cost ?? r.cost)} from ${this.fmtDate(r.effective_from)}</s> removed ${this.fmtDate(r.removed_at)}${r.removed_by_name ? ` by ${esc(r.removed_by_name)}` : ''}${r.reason ? ` — ${esc(r.reason)}` : ''}</div>`).join('')}</td></tr>`).join('')}</tbody></table>
           ${a.costs_locked_through ? `<div style="font-size:12px;color:var(--text-muted);margin-top:6px">Reconciled and locked through ${this.fmtDate(a.costs_locked_through)} — a new agreed cost can start from ${this.fmtDate(a.costs_earliest_from)}.</div>` : ''}
           ${a.status === 'approved' && this.can('consignment_agreements') ? `<div class="input-row" style="margin-top:10px;align-items:flex-end">
             <div class="form-group"><label>New agreed cost for</label><select id="cac-prod">${a.items.filter(it => it.active).map(it => `<option value="${it.product_id}">${esc(it.product_name)} — per ${esc(it.unit_label || 'Each')}</option>`).join('')}</select></div>
@@ -411,9 +411,10 @@ Object.assign(App, {
   },
 
   async _consDeleteCost(id, costId) {
-    if (!confirm("Remove this cost? It hasn't taken effect, so nothing has been priced at it.")) return;
+    const reason = prompt("Remove this cost? It hasn't taken effect, so nothing has been priced at it. The removal is kept in the item's cost history.\n\nReason (optional):", '');
+    if (reason == null) return;
     try {
-      await this.api('DELETE', `/consignment/agreements/${id}/costs/${costId}`);
+      await this.api('DELETE', `/consignment/agreements/${id}/costs/${costId}`, { reason });
       this.viewConsAgreement(id);
     } catch (e) { this.alert(e.message, 'error'); }
   },
