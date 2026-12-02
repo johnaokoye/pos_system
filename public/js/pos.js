@@ -641,6 +641,7 @@ Object.assign(App, {
             <button class="pay-btn pay-check" onclick="App.closeModal();App.processPayment('check')"><span>🏦</span> Check<span>Personal / Business</span></button>
             <button class="pay-btn" style="background:#9C27B0;color:#fff;" onclick="App.closeModal();App.processPayment('credit')"><span>🧾</span> Credit<span>Charge Account</span></button>
             <button class="pay-btn" style="background:#EC407A;color:#fff;" onclick="App.closeModal();App.processPayment('gift_card')"><span>🎁</span> Gift Card<span>Stored Value</span></button>
+            <button class="pay-btn" id="pay-gift-me" style="background:#E65100;color:#fff;" onclick="App.closeModal();App.processPayment('gift_me')"><span>🎀</span> Gift Me<span>Card # + Amount</span></button>
             <button class="pay-btn" style="background:#0277BD;color:#fff;" onclick="App.closeModal();App.processPayment('direct_deposit')"><span>🏛️</span> Direct Deposit<span>Bank Transfer</span></button>
             <button class="pay-btn" id="pay-tax-exempt" style="background:#00796B;color:#fff;" onclick="App.closeModal();App.processPayment('tax_exempt_tender')"><span>🧾</span> Tax Exempt<span>Pays Total With GCT</span></button>
             <button class="pay-btn pay-split" onclick="App.closeModal();App.processPayment('split')"><span>➗</span> Split Tender<span>Multiple Methods</span></button>
@@ -2319,6 +2320,7 @@ Object.assign(App, {
     let approvalCode = null;
     let splitTenders = null;
     let splitForeignCash = null;
+    let giftMe = null;
 
     if (method === 'cash') {
       cashResult = await this.showCashTenderModal(total);
@@ -2337,8 +2339,20 @@ Object.assign(App, {
     } else if (method === 'tax_exempt_tender') {
       approvalCode = await this.showExemptTenderModal(total, tax);
       if (approvalCode === null) return;
+    } else if (method === 'gift_me') {
+      // The whole total, or part of it with the rest on another tender.
+      giftMe = await this.showGiftMeModal(total);
+      if (!giftMe) return;
+      if (total - giftMe.amount > 0.005) {
+        const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true, rows: [{ method: 'gift_me', amount: giftMe.amount, card_number: giftMe.card_number, reference: giftMe.reference }] });
+        if (!splitResult) return;
+        splitTenders = splitResult.tenders;
+        splitForeignCash = splitResult.foreignCash;
+        giftMe = null;
+        method = 'split';
+      }
     } else if (method === 'split') {
-      const splitResult = await this.showSplitTenderModal(total);
+      const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true });
       if (!splitResult) return;
       splitTenders = splitResult.tenders;
       splitForeignCash = splitResult.foreignCash;
@@ -2379,6 +2393,7 @@ Object.assign(App, {
         tax_exemption_number: isTaxExempt ? this.cartTaxExemptionNumber() : null,
         approval_code: approvalCode || null,
         tenders: splitTenders,
+        gift_me: giftMe ? { card_number: giftMe.card_number, reference: giftMe.reference } : undefined,
         hold_id: this._recalledHoldId || null,
       });
       this._recalledHoldId = null;
@@ -2967,7 +2982,7 @@ Object.assign(App, {
   _splitPaymentReceiptRows(tx, foreignCash) {
     const payments = tx.payments || [];
     return payments.map((p, i) => {
-      const refLabel = p.payment_method === 'direct_deposit' ? 'Ref #' : p.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : p.payment_method === 'gift_card' ? 'Gift Card #' : (p.payment_method === 'credit_card' || p.payment_method === 'debit_card') ? 'Approval' : null;
+      const refLabel = p.payment_method === 'direct_deposit' ? 'Ref #' : p.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : p.payment_method === 'gift_card' ? 'Gift Card #' : p.payment_method === 'gift_me' ? 'Gift Me Card #' : (p.payment_method === 'credit_card' || p.payment_method === 'debit_card') ? 'Approval' : null;
       const foreign = foreignCash && foreignCash[i];
       const foreignLine = foreign ? `<div class="receipt-row" style="font-size:10px;color:#666"><span>Tendered (${foreign.currency})</span><span>${foreign.currency} ${this._n2(foreign.tenderedAlt)}</span></div>` : '';
       return `<div class="receipt-row"><span>${p.payment_method.replace(/_/g, ' ').toUpperCase()}</span><span>${this.fmt(p.amount)}</span></div>${foreignLine}${p.approval_code && refLabel ? `<div class="receipt-row" style="font-size:10px;color:#666"><span>${refLabel}</span><span>${p.approval_code}</span></div>` : ''}`;
@@ -3121,7 +3136,7 @@ Object.assign(App, {
             <div class="receipt-row receipt-total"><span>TOTAL</span><span>${this.fmt(tx.total)}</span></div>
             ${tx.payment_method === 'split' ? this._splitPaymentReceiptRows(tx, splitForeignCash) : `<div class="receipt-row"><span>Payment</span><span>${tx.payment_method.replace(/_/g, ' ').toUpperCase()}</span></div>
             ${tx.amount_tendered > tx.total ? (cashResult?.rate && cashResult.rate !== 1 ? `<div class="receipt-row"><span>Tendered (${cashResult.currency})</span><span>${cashResult.currency} ${this._n2(cashResult.tenderedAlt)}</span></div><div class="receipt-row" style="font-size:10px;color:#666"><span>Equivalent</span><span>${this.fmt(tx.amount_tendered)}</span></div><div class="receipt-row"><span>Change</span><span>${this._changeDisplay(cashResult, change)}</span></div>` : `<div class="receipt-row"><span>Tendered</span><span>${this.fmt(tx.amount_tendered)}</span></div><div class="receipt-row"><span>Change</span><span>${this._changeDisplay(cashResult, change)}</span></div>`) : ''}
-            ${tx.approval_code ? `<div class="receipt-row"><span>${tx.payment_method === 'direct_deposit' ? 'Deposit Ref #' : tx.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : tx.payment_method === 'gift_card' ? 'Gift Card #' : 'Approval Code'}</span><span style="font-family:monospace;font-weight:600">${tx.approval_code}</span></div>` : ''}`}
+            ${tx.approval_code ? `<div class="receipt-row"><span>${tx.payment_method === 'direct_deposit' ? 'Deposit Ref #' : tx.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : tx.payment_method === 'gift_card' ? 'Gift Card #' : tx.payment_method === 'gift_me' ? 'Gift Me Card #' : 'Approval Code'}</span><span style="font-family:monospace;font-weight:600">${tx.approval_code}</span></div>` : ''}`}
             ${this._layawayReceiptHtml(tx)}
             <hr>
             <div style="text-align:center;margin-top:4px">${footer}</div>
@@ -3268,7 +3283,7 @@ Object.assign(App, {
     const tenderRows = [];
     if (tx.payment_method === 'split') {
       (tx.payments || []).forEach((p, i) => {
-        const refLabel = p.payment_method === 'direct_deposit' ? 'Ref #' : p.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : p.payment_method === 'gift_card' ? 'Gift Card #' : (p.payment_method === 'credit_card' || p.payment_method === 'debit_card') ? 'Approval' : null;
+        const refLabel = p.payment_method === 'direct_deposit' ? 'Ref #' : p.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : p.payment_method === 'gift_card' ? 'Gift Card #' : p.payment_method === 'gift_me' ? 'Gift Me Card #' : (p.payment_method === 'credit_card' || p.payment_method === 'debit_card') ? 'Approval' : null;
         tenderRows.push([p.payment_method.replace(/_/g, ' ').toUpperCase(), this.fmt(p.amount)]);
         const foreign = splitForeignCash && splitForeignCash[i];
         if (foreign) tenderRows.push([`Tendered (${foreign.currency})`, `${foreign.currency} ${this._n2(foreign.tenderedAlt)}`]);
@@ -3283,7 +3298,7 @@ Object.assign(App, {
         }
       }
       if (tx.approval_code) {
-        const label = tx.payment_method === 'direct_deposit' ? 'Deposit Ref #' : tx.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : tx.payment_method === 'gift_card' ? 'Gift Card #' : 'Approval Code';
+        const label = tx.payment_method === 'direct_deposit' ? 'Deposit Ref #' : tx.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : tx.payment_method === 'gift_card' ? 'Gift Card #' : tx.payment_method === 'gift_me' ? 'Gift Me Card #' : 'Approval Code';
         tenderRows.push([label, tx.approval_code]);
       }
     }

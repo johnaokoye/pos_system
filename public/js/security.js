@@ -154,6 +154,7 @@ Object.assign(App, {
       { key: 'accounts_create', label: 'Create Invoices' },
       { key: 'accounts_payments', label: 'Record Payments' },
       { key: 'accounts_writeoff', label: 'Write Off Debt' },
+      { key: 'accounts_gift_me', label: 'Gift Me Reimbursement' },
     ]},
     { key: 'payables', label: 'Accounts Payable', subs: [
       { key: 'payables_bills', label: 'Enter & Edit Bills' },

@@ -219,6 +219,60 @@ Object.assign(App, {
     });
   },
 
+  // ─── Gift Me Modal ────────────────────────────────────────
+  // Gift Me (lib/giftMe.js): a third-party gift card — card number + the
+  // amount taken off it (no more than the total; never change). Resolves
+  // { card_number, reference, amount } or null on cancel. Less than the total
+  // goes on to Split Tender for the rest (processPayment).
+  showGiftMeModal(total) {
+    return new Promise(resolve => {
+      document.querySelectorAll('.modal-overlay').forEach(el => el.remove());
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      overlay.innerHTML = `
+        <div class="modal" style="max-width:380px">
+          <div class="modal-header"><span class="modal-title">Gift Me Payment</span><button id="gmm-x" class="modal-close">✕</button></div>
+          <div class="modal-body">
+            <div style="text-align:center;background:var(--bg);border-radius:8px;padding:12px;margin-bottom:14px">
+              <div style="font-size:12px;color:var(--text-muted);margin-bottom:2px;text-transform:uppercase;letter-spacing:.5px">Total Due</div>
+              <div style="font-size:28px;font-weight:700">${this.fmt(total)}</div>
+            </div>
+            <div class="form-group">
+              <label>Gift Me Card # *</label>
+              <input id="gmm-card" autocomplete="off" placeholder="Card number" style="font-size:16px;font-weight:600;letter-spacing:1px">
+            </div>
+            <div class="form-group">
+              <label>Amount from Gift Me *</label>
+              <input id="gmm-amount" type="number" min="0.01" step="0.01" value="${total.toFixed(2)}" style="font-size:16px;font-weight:600">
+              <div style="font-size:11px;color:var(--text-muted);margin-top:3px">Less than the total? The rest is taken with another tender next.</div>
+            </div>
+            <div class="form-group">
+              <label>Gift Me Ref # (optional)</label>
+              <input id="gmm-ref" autocomplete="off" placeholder="Redemption / confirmation code">
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" id="gmm-cancel">Cancel</button>
+            <button class="btn btn-primary" id="gmm-confirm">Continue</button>
+          </div>
+        </div>`;
+      document.body.appendChild(overlay);
+      const cancel = () => { overlay.remove(); resolve(null); };
+      overlay.querySelector('#gmm-x').addEventListener('click', cancel);
+      overlay.querySelector('#gmm-cancel').addEventListener('click', cancel);
+      overlay.querySelector('#gmm-confirm').addEventListener('click', () => {
+        const card = overlay.querySelector('#gmm-card').value.replace(/[\s-]+/g, '').toUpperCase();
+        const amount = Math.round((parseFloat(overlay.querySelector('#gmm-amount').value) || 0) * 100) / 100;
+        if (!/^[A-Z0-9]{6,32}$/.test(card)) { this.alert('Enter the Gift Me card number (6 to 32 letters or digits)', 'error'); return; }
+        if (!(amount > 0)) { this.alert('Enter the amount taken from Gift Me', 'error'); return; }
+        if (amount - total > 0.005) { this.alert(`Gift Me can't pay more than the total (${this.fmt(total)}) — it gives no change`, 'error'); return; }
+        overlay.remove();
+        resolve({ card_number: card, reference: overlay.querySelector('#gmm-ref').value.trim() || null, amount });
+      });
+      setTimeout(() => overlay.querySelector('#gmm-card')?.focus(), 50);
+    });
+  },
+
   // ─── Direct Deposit Reference Modal ──────────────────────
   showDepositReferenceModal() {
     return new Promise(resolve => {
@@ -302,9 +356,11 @@ Object.assign(App, {
   // Account is intentionally excluded — see routes/transactions.js.
   // `exclude` drops further methods from the picker (e.g. rental checkout
   // can't take Gift Card for a deposit — see routes/rentals.js).
-  showSplitTenderModal(total, { exclude = [] } = {}) {
+  // `allowGiftMe` offers Gift Me as a leg (POS sales only — the server records
+  // it there); `rows` pre-fills legs, e.g. [{ method, amount, card_number }].
+  showSplitTenderModal(total, { exclude = [], allowGiftMe = false, rows: preset = null } = {}) {
     this._stmTotal = total;
-    this._stmExclude = exclude;
+    this._stmExclude = allowGiftMe ? exclude : [...exclude, 'gift_me'];
     return new Promise(resolve => {
       document.querySelectorAll('.modal-overlay').forEach(el => el.remove());
       const overlay = document.createElement('div');
@@ -329,7 +385,9 @@ Object.assign(App, {
         </div>`;
       document.body.appendChild(overlay);
       const rowsEl = overlay.querySelector('#stm-rows');
-      rowsEl.innerHTML = this._stmRowHtml() + this._stmRowHtml();
+      rowsEl.innerHTML = preset?.length
+        ? preset.map(r => this._stmRowHtml(r.method, r.amount != null ? Number(r.amount).toFixed(2) : '', r)).join('') + (preset.length < 2 ? this._stmRowHtml('', Math.max(0, total - preset.reduce((t, r) => t + (Number(r.amount) || 0), 0)).toFixed(2)) : '')
+        : this._stmRowHtml() + this._stmRowHtml();
       this._updateStmSummary(total);
 
       const cancel = () => { overlay.remove(); resolve(null); };
@@ -341,11 +399,14 @@ Object.assign(App, {
         if (rows.length < 2) { this.alert('Add at least two tenders to split payment', 'error'); return; }
         if (Math.abs(applied - total) > 0.01) { this.alert('Tender amounts must add up to the total due', 'error'); return; }
         for (const r of rows) {
+          if (r.method === 'gift_me' && !/^[A-Z0-9]{6,32}$/.test(r.approval_code.replace(/[\s-]+/g, '').toUpperCase())) { this.alert('Enter the Gift Me card number (6 to 32 letters or digits)', 'error'); return; }
           if (this._stmRefRequired(r.method) && !r.approval_code) { this.alert(`Enter a reference/approval number for ${r.method.replace('_',' ')}`, 'error'); return; }
         }
         overlay.remove();
         resolve({
-          tenders: rows.map(r => ({ method: r.method, amount: r.amount, approval_code: r.approval_code || null })),
+          tenders: rows.map(r => r.method === 'gift_me'
+            ? { method: 'gift_me', amount: r.amount, card_number: r.approval_code.replace(/[\s-]+/g, '').toUpperCase(), reference: r.reference || null }
+            : { method: r.method, amount: r.amount, approval_code: r.approval_code || null }),
           foreignCash: rows.map(r => r.foreign),
         });
       });
@@ -353,7 +414,7 @@ Object.assign(App, {
   },
 
   _stmRefRequired(method) {
-    return ['credit_card', 'debit_card', 'direct_deposit', 'gift_card'].includes(method);
+    return ['credit_card', 'debit_card', 'direct_deposit', 'gift_card', 'gift_me'].includes(method);
   },
 
   // Tax Exempt's reference box is shown but optional.
@@ -362,7 +423,7 @@ Object.assign(App, {
   },
 
   _stmMethodOptionsHtml(selected) {
-    const methods = [['cash', 'Cash'], ['credit_card', 'Credit Card'], ['debit_card', 'Debit Card'], ['check', 'Check'], ['gift_card', 'Gift Card'], ['direct_deposit', 'Direct Deposit'], ['tax_exempt_tender', 'Tax Exempt']]
+    const methods = [['cash', 'Cash'], ['credit_card', 'Credit Card'], ['debit_card', 'Debit Card'], ['check', 'Check'], ['gift_card', 'Gift Card'], ['gift_me', 'Gift Me'], ['direct_deposit', 'Direct Deposit'], ['tax_exempt_tender', 'Tax Exempt']]
       .filter(([v]) => !(this._stmExclude || []).includes(v));
     return `<option value="">Method…</option>` + methods.map(([v, l]) => `<option value="${v}" ${v === selected ? 'selected' : ''}>${l}</option>`).join('');
   },
@@ -384,7 +445,7 @@ Object.assign(App, {
     ].join('');
   },
 
-  _stmRowHtml(method = '', amount = '') {
+  _stmRowHtml(method = '', amount = '', preset = null) {
     const showCurrency = method === 'cash' && this._stmHasAltCurrencies();
     return `<div class="stm-row" style="margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px">
       <div style="display:flex;gap:8px;align-items:center">
@@ -396,7 +457,8 @@ Object.assign(App, {
         <select class="stm-currency" style="width:100%" onchange="App._updateStmSummary()">${this._stmCurrencyOptionsHtml()}</select>
         <div class="stm-currency-hint" style="font-size:11px;color:var(--text-muted);margin-top:2px"></div>
       </div>` : ''}
-      <input type="text" class="stm-ref" placeholder="Ref / Approval #" style="width:100%;margin-top:6px;box-sizing:border-box;${this._stmRefShown(method) ? '' : 'display:none'}">
+      <input type="text" class="stm-ref" autocomplete="off" placeholder="${method === 'gift_me' ? 'Gift Me card #' : 'Ref / Approval #'}" value="${this.escapeAttr(preset?.card_number || '')}" style="width:100%;margin-top:6px;box-sizing:border-box;${this._stmRefShown(method) ? '' : 'display:none'}">
+      <input type="text" class="stm-ref2" autocomplete="off" placeholder="Gift Me ref # (optional)" value="${this.escapeAttr(preset?.reference || '')}" style="width:100%;margin-top:6px;box-sizing:border-box;${method === 'gift_me' ? '' : 'display:none'}">
     </div>`;
   },
 
@@ -404,6 +466,9 @@ Object.assign(App, {
     const row = selectEl.closest('.stm-row');
     const refInput = row.querySelector('.stm-ref');
     refInput.style.display = this._stmRefShown(selectEl.value) ? '' : 'none';
+    refInput.placeholder = selectEl.value === 'gift_me' ? 'Gift Me card #' : 'Ref / Approval #';
+    const ref2 = row.querySelector('.stm-ref2');
+    if (ref2) ref2.style.display = selectEl.value === 'gift_me' ? '' : 'none';
     const curWrap = row.querySelector('.stm-currency-wrap');
     if (curWrap) curWrap.style.display = (selectEl.value === 'cash' && this._stmHasAltCurrencies()) ? '' : 'none';
     this._updateStmSummary();
@@ -429,6 +494,7 @@ Object.assign(App, {
         method,
         amount: parseFloat((rawAmount / rate).toFixed(2)),
         approval_code: row.querySelector('.stm-ref')?.value.trim() || '',
+        reference: row.querySelector('.stm-ref2')?.value.trim() || '',
         foreign: rate !== 1 ? { currency, rate, tenderedAlt: rawAmount } : null,
       };
     }).filter(r => r.method && r.amount > 0);

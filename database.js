@@ -2397,6 +2397,53 @@ async function _init() {
       active INTEGER NOT NULL DEFAULT 1,
       synced_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )` },
+    // Gift Me (third-party gift cards) taken as a POS tender: one row per
+    // Gift Me leg of a sale — the card number in full (receipts show only
+    // its last 4), the amount, and the claim it's reimbursed on. Gift Me owes
+    // us these amounts; a sale voided later drops out (lib/giftMe.js).
+    { sql: `CREATE TABLE IF NOT EXISTS gift_me_tenders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transaction_id INTEGER NOT NULL REFERENCES transactions(id),
+      transaction_payment_id INTEGER REFERENCES transaction_payments(id),
+      card_number TEXT NOT NULL,
+      reference TEXT,
+      amount REAL NOT NULL,
+      branch_id INTEGER REFERENCES branches(id),
+      employee_id INTEGER REFERENCES employees(id),
+      drawer_session_id INTEGER,
+      claim_id INTEGER REFERENCES gift_me_claims(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
+    // Reimbursement claims to Gift Me (GMC-): draft → submitted → settled, or
+    // cancelled (its tenders go back to unclaimed). Settling records what
+    // Gift Me paid; anything short of the claim is their fee/short-pay.
+    { sql: `CREATE TABLE IF NOT EXISTS gift_me_claims (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      claim_number TEXT NOT NULL UNIQUE,
+      period_start TEXT,
+      period_end TEXT NOT NULL,
+      branch_id INTEGER REFERENCES branches(id),
+      status TEXT NOT NULL DEFAULT 'draft',
+      claimed_amount REAL,
+      tender_count INTEGER,
+      notes TEXT,
+      created_by INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      submitted_by INTEGER REFERENCES employees(id),
+      submitted_at DATETIME,
+      submitted_reference TEXT,
+      received_amount REAL,
+      fee_amount REAL,
+      received_date TEXT,
+      received_reference TEXT,
+      bank_account_id INTEGER REFERENCES ap_bank_accounts(id),
+      settle_note TEXT,
+      settled_by INTEGER REFERENCES employees(id),
+      settled_at DATETIME,
+      cancelled_by INTEGER REFERENCES employees(id),
+      cancelled_at DATETIME,
+      cancel_reason TEXT
+    )` },
     // Proof of payment on a vendor payment (bank confirmation, cheque copy).
     // Download-only (uploads/ap-payment-attachments is blocked statically).
     { sql: `CREATE TABLE IF NOT EXISTS ap_payment_attachments (
@@ -5289,6 +5336,8 @@ async function _init() {
     'CREATE INDEX IF NOT EXISTS idx_returns_drawer_session ON returns(drawer_session_id)',
     'CREATE INDEX IF NOT EXISTS idx_transactions_collection ON transactions(collection_status)',
     'CREATE INDEX IF NOT EXISTS idx_branch_transfers_transaction ON branch_transfers(transaction_id)',
+    'CREATE INDEX IF NOT EXISTS idx_gift_me_tenders_tx ON gift_me_tenders(transaction_id)',
+    'CREATE INDEX IF NOT EXISTS idx_gift_me_tenders_claim ON gift_me_tenders(claim_id)',
   ];
   for (const sql of indexes) {
     try { await db.execute({ sql, args: [] }); } catch(e) {}

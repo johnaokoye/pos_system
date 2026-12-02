@@ -36,6 +36,7 @@ const { allocateTicketDiscount, returnedDiscountShare, promoLineFlags } = requir
 const { staffAccountFor, staffSettings, staffSaleError } = require('../lib/staffPurchases');
 const { UNAPPLIED_SQL, paymentReceipt } = require('../lib/customerPayments');
 const { recordReturnCreditNote, useStoreCredit } = require('../lib/returnCreditNotes');
+const { GIFT_ME_METHOD, giftMeLegs, maskCard, recordGiftMeTenders } = require('../lib/giftMe');
 
 // Mirrors availableCashBack() in public/js/pos.js — the frontend uses this
 // same formula to decide whether to show the Cash Back bar; this copy is the
@@ -773,7 +774,7 @@ router.patch('/salesperson', requirePermission('sales_manager'), async (req, res
 
 router.post('/', requirePermission('pos'), async (req, res) => {
   try {
-    const { customer_id, employee_id, created_by, drawer_session_id, items, discount_amount, promotion_code, promotion_name, payment_method, amount_tendered, notes, source_return_id, store_credit_applied, cash_back_applied, quote_id, tax_exempt, tax_exemption_number, approval_code, tenders, hold_id } = req.body;
+    const { customer_id, employee_id, created_by, drawer_session_id, items, discount_amount, promotion_code, promotion_name, payment_method, amount_tendered, notes, source_return_id, store_credit_applied, cash_back_applied, quote_id, tax_exempt, tax_exemption_number, approval_code, tenders, hold_id, gift_me } = req.body;
     let { branch_id } = req.body;
     if (!items || items.length === 0) return res.status(400).json({ error: 'No items in transaction' });
     // A POS Q item (not in inventory) can't be sold at the till — it has to
@@ -1113,10 +1114,19 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       if (tenders.some(leg => leg.method === 'credit')) return res.status(400).json({ error: 'Charge Account cannot be combined with other payment methods in a split payment' });
       const legSum = parseFloat(tenders.reduce((sum, leg) => sum + parseFloat(leg.amount || 0), 0).toFixed(2));
       if (Math.abs(legSum - total) > 0.01) return res.status(400).json({ error: `Split tender amounts (${legSum.toFixed(2)}) don't match the total (${total.toFixed(2)})` });
-      tenderLegs = tenders.map(leg => ({ payment_method: leg.method, amount: parseFloat(leg.amount || 0), approval_code: leg.approval_code || null }));
+      tenderLegs = tenders.map(leg => ({ payment_method: leg.method, amount: parseFloat(leg.amount || 0), approval_code: leg.approval_code || null, card_number: leg.card_number || null, reference: leg.reference || null }));
     }
 
     const method = tenderLegs ? (tenderLegs.length > 1 ? 'split' : tenderLegs[0].payment_method) : (payment_method || 'cash');
+
+    // Gift Me (lib/giftMe.js): the card number goes with each Gift Me
+    // amount; the receipt keeps only its last 4. Never gives change.
+    const giftMe = giftMeLegs({ legs: tenderLegs, method, total, single: gift_me || { card_number: approval_code } });
+    if (giftMe.error) return res.status(400).json({ error: giftMe.error });
+    if (!tenderLegs && method === GIFT_ME_METHOD && parseFloat(amount_tendered || total) - total > 0.005) return res.status(400).json({ error: "Gift Me doesn't give change — take the rest with another tender (Split Tender)" });
+    for (const g of giftMe.legs) {
+      if (tenderLegs) tenderLegs[g.index].approval_code = maskCard(g.card_number);
+    }
     const isCredit = method === 'credit';
 
     if (isCredit && customer_id) {
@@ -1141,9 +1151,9 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       if (err) return res.status(400).json(err);
     }
 
-    const tendered = tenderLegs ? total : parseFloat(amount_tendered || (isCredit ? 0 : total));
+    const tendered = tenderLegs ? total : method === GIFT_ME_METHOD ? total : parseFloat(amount_tendered || (isCredit ? 0 : total));
     const change = tenderLegs ? 0 : (isCredit ? 0 : parseFloat((tendered - total).toFixed(2)));
-    const finalApprovalCode = tenderLegs ? (tenderLegs.length === 1 ? tenderLegs[0].approval_code : null) : (approval_code || null);
+    const finalApprovalCode = tenderLegs ? (tenderLegs.length === 1 ? tenderLegs[0].approval_code : null) : method === GIFT_ME_METHOD ? maskCard(giftMe.legs[0].card_number) : (approval_code || null);
 
     const tx = await db.transaction('write');
     let committed = false;
@@ -1163,9 +1173,12 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       const txId = Number(txResult.lastInsertRowid);
 
       const paymentLegs = tenderLegs || [{ payment_method: method, amount: total, approval_code: finalApprovalCode }];
+      const paymentIds = [];
       for (const leg of paymentLegs) {
-        await tx.execute({ sql: 'INSERT INTO transaction_payments (transaction_id, payment_method, amount, approval_code) VALUES (?,?,?,?)', args: [txId, leg.payment_method, leg.amount, leg.approval_code || null] });
+        const r = await tx.execute({ sql: 'INSERT INTO transaction_payments (transaction_id, payment_method, amount, approval_code) VALUES (?,?,?,?)', args: [txId, leg.payment_method, leg.amount, leg.approval_code || null] });
+        paymentIds.push(Number(r.lastInsertRowid));
       }
+      if (giftMe.legs.length) await recordGiftMeTenders(tx, { transactionId: txId, paymentIds, legs: giftMe.legs, branchId: branch_id, employeeId: employee_id || req.employee?.id, drawerSessionId: saleDrawerId });
 
       const saleTransferLines = [];
       for (const { product, variation, unit, customName, isComment, isDelivery, spRental, serialNumber, quantity: lineQty, unit_price, lineTotal, lineTax, ticketDiscount, discount, discountPercent, discountOverrideBy, discountFixed, transfer } of processedItems) {
