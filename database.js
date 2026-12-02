@@ -1806,6 +1806,23 @@ async function _init() {
     )` },
     // A cost version removed before it took effect (DELETE /consignment/agreements/:id/costs/:costId):
     // what it was, who entered / last corrected it, and who removed it and why.
+    // Agreed costs corrected in place by Finance (POST /consignment/agreements/:id/correct-costs)
+    // — only allowed while nothing has been priced at them (e.g. the supplier's
+    // selling prices were entered as costs). One row per cost version changed.
+    { sql: `CREATE TABLE IF NOT EXISTS consignment_cost_corrections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      agreement_id INTEGER NOT NULL REFERENCES consignment_agreements(id),
+      agreement_item_id INTEGER NOT NULL REFERENCES consignment_agreement_items(id),
+      cost_id INTEGER NOT NULL,
+      effective_from TEXT,
+      old_cost REAL NOT NULL,
+      new_cost REAL NOT NULL,
+      reason TEXT NOT NULL,
+      price_before REAL,
+      price_set REAL,
+      corrected_by INTEGER REFERENCES employees(id),
+      corrected_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
     { sql: `CREATE TABLE IF NOT EXISTS consignment_cost_removals (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       agreement_item_id INTEGER NOT NULL REFERENCES consignment_agreement_items(id),

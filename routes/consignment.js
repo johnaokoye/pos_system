@@ -152,6 +152,13 @@ async function loadAgreement(id) {
       args: [it.id],
     });
     it.removed_costs = removed.map(r => ({ ...r, unit_cost: perUnit(r.cost, it.units_per) }));
+    const { rows: fixes } = await db.execute({
+      sql: `SELECT x.cost_id, x.old_cost, x.new_cost, x.effective_from, x.reason, x.price_set, x.corrected_at,
+              (SELECT e.first_name || ' ' || e.last_name FROM employees e WHERE e.id = x.corrected_by) AS corrected_by_name
+            FROM consignment_cost_corrections x WHERE x.agreement_item_id = ? ORDER BY x.corrected_at DESC, x.id DESC`,
+      args: [it.id],
+    });
+    it.cost_corrections = fixes.map(x => ({ ...x, old_unit_cost: perUnit(x.old_cost, it.units_per), new_unit_cost: perUnit(x.new_cost, it.units_per) }));
     const now = costs.find(c => c.effective_from <= today);
     it.current_cost = now ? Number(now.cost) : null; // per stock unit
     it.unit_label = unitLabelOf(it.purchase_unit, it.units_per, it.base_unit_name);
@@ -160,10 +167,33 @@ async function loadAgreement(id) {
   }
   a.items = items;
   a.pending_item_count = items.filter(i => i.approval_status === 'pending').length;
+  // Correct agreed costs (Finance): which items still can be — nothing priced at their costs yet.
+  const priced = await costsPricedState(db, a.id);
+  for (const it of items) {
+    it.cost_correction_blocked = priced.recon ? `${priced.recon} has been approved for this agreement`
+      : priced.products.has(Number(it.product_id)) ? 'Sales, layaways or work orders have already been priced at its cost' : null;
+  }
+  a.can_correct_costs = a.status === 'approved' && items.some(i => i.active && !i.cost_correction_blocked && i.costs.length);
   const locked = await lockedThrough(db, a.id);
   a.costs_locked_through = locked ? locked.last : null;
   a.costs_earliest_from = locked ? locked.next : null;
   return a;
+}
+
+// What's already been priced at the agreement's costs: any approved
+// reconciliation (its settlement is at those costs) blocks every item; a
+// consignment sale, layaway or work-order allocation, or a Books posting,
+// blocks its item. Until then a wrong agreed cost has cost nobody anything.
+async function costsPricedState(executor, agreementId) {
+  const { rows: [r] } = await executor.execute({ sql: "SELECT recon_number FROM consignment_reconciliations WHERE agreement_id = ? AND status = 'approved' ORDER BY id LIMIT 1", args: [agreementId] });
+  const { rows } = await executor.execute({
+    sql: `SELECT product_id FROM sale_lot_allocations WHERE agreement_id = ? AND owner = 'consignment'
+          UNION SELECT product_id FROM layaway_lot_allocations WHERE agreement_id = ? AND owner = 'consignment'
+          UNION SELECT product_id FROM work_order_lot_allocations WHERE agreement_id = ? AND owner = 'consignment'
+          UNION SELECT product_id FROM consignment_postings WHERE agreement_id = ? AND product_id IS NOT NULL`,
+    args: [agreementId, agreementId, agreementId, agreementId],
+  });
+  return { recon: r ? r.recon_number : null, products: new Set(rows.map(x => Number(x.product_id))) };
 }
 
 // The latest period reconciled and approved (locked) for the agreement, or null.
@@ -445,6 +475,91 @@ router.delete('/agreements/:id/costs/:costId', requirePermission('consignment_ag
     ], 'write');
     res.json(await loadAgreement(req.params.id));
   } catch (e) { send(res, e); }
+});
+
+// Correct agreed costs (Finance): when the figures entered weren't the
+// supplier's costs (e.g. their recommended selling prices), the cost versions
+// are corrected in place — allowed only while nothing has been priced at them
+// (costsPricedState). Body: reason, lines [{ cost_id, cost (per the item's
+// unit) }], set_shelf_price (the figure replaced on each item's current cost
+// becomes its selling price for that unit — needs inventory_edit). Supplier-
+// owned stock lots carrying the old cost are moved to the new one. Logged in
+// consignment_cost_corrections.
+router.post('/agreements/:id/correct-costs', requirePermission('consignment_finance'), async (req, res) => {
+  const tx = await db.transaction('write');
+  let committed = false;
+  try {
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) throw err(400, 'Give the reason for correcting the agreed costs');
+    const lines = Array.isArray(req.body.lines) ? req.body.lines : [];
+    if (!lines.length) throw err(400, 'Enter at least one corrected cost');
+    const setShelf = !!req.body.set_shelf_price;
+    if (setShelf && !can(req.employee?.permissions, 'inventory_edit')) throw err(403, 'Setting selling prices needs Edit Inventory permission');
+    const { rows: [a] } = await tx.execute({ sql: 'SELECT id, agreement_number, status FROM consignment_agreements WHERE id = ?', args: [req.params.id] });
+    if (!a) throw err(404, 'Agreement not found');
+    if (a.status !== 'approved') throw err(400, `${a.agreement_number} is ${a.status} — only an approved agreement's costs are corrected here (a draft or rejected one is edited)`);
+    const priced = await costsPricedState(tx, a.id);
+    if (priced.recon) throw err(400, `${priced.recon} has been approved for ${a.agreement_number}, so its costs have been billed — add a new cost from a date instead, and correct what was billed at settlement`);
+    const today = storeToday();
+    const seen = new Set();
+    const changed = [];
+    for (const l of lines) {
+      const costId = Number(l.cost_id);
+      if (seen.has(costId)) throw err(400, 'A cost is listed twice');
+      seen.add(costId);
+      const { rows: [c] } = await tx.execute({
+        sql: `SELECT c.id, c.cost, c.effective_from, c.agreement_item_id, i.product_id, i.uom_id, i.units_per, i.active, p.name AS product_name, p.base_unit_id, p.price AS product_price,
+                (SELECT pu.price FROM product_units pu WHERE pu.product_id = p.id AND pu.unit_id = i.uom_id) AS unit_price,
+                EXISTS (SELECT 1 FROM product_units pu WHERE pu.product_id = p.id AND pu.unit_id = i.uom_id) AS has_unit_row
+              FROM consignment_agreement_costs c JOIN consignment_agreement_items i ON i.id = c.agreement_item_id JOIN products p ON p.id = i.product_id
+              WHERE c.id = ? AND i.agreement_id = ?`,
+        args: [costId, a.id],
+      });
+      if (!c) throw err(400, "A cost isn't on this agreement");
+      if (priced.products.has(Number(c.product_id))) throw err(400, `${c.product_name} has already been sold, laid away or issued at its agreed cost — add a new cost from a date instead, and correct what was billed at settlement`);
+      if (l.cost === '' || l.cost == null || !(Number(l.cost) >= 0)) throw err(400, `Enter the corrected cost for ${c.product_name}`);
+      const newCost = perStockUnit(Number(l.cost), c.units_per);
+      if (Math.abs(newCost - Number(c.cost)) < 0.0000005) continue;
+      changed.push({ ...c, newCost });
+    }
+    if (!changed.length) throw err(400, 'None of the costs were changed');
+    // The figure being replaced on each item's current version (in effect today, else its first) = its shelf price.
+    const shelf = new Map();
+    if (setShelf) {
+      for (const c of changed) {
+        const { rows: vers } = await tx.execute({ sql: 'SELECT id, effective_from FROM consignment_agreement_costs WHERE agreement_item_id = ? ORDER BY effective_from DESC, id DESC', args: [c.agreement_item_id] });
+        const cur = vers.find(v => v.effective_from <= today) || vers[vers.length - 1];
+        if (cur && Number(cur.id) === Number(c.id)) shelf.set(c.id, Math.round(Number(c.cost) * (Number(c.units_per) || 1) * 100) / 100);
+      }
+    }
+    const shelfSkipped = [];
+    for (const c of changed) {
+      let priceBefore = null, priceSet = null;
+      if (shelf.has(c.id)) {
+        const base = c.uom_id == null || Number(c.uom_id) === Number(c.base_unit_id);
+        if (base || Number(c.has_unit_row)) {
+          priceSet = shelf.get(c.id);
+          priceBefore = base ? c.product_price : c.unit_price;
+          if (base) await tx.execute({ sql: 'UPDATE products SET price = ? WHERE id = ?', args: [priceSet, c.product_id] });
+          else await tx.execute({ sql: 'UPDATE product_units SET price = ? WHERE product_id = ? AND unit_id = ?', args: [priceSet, c.product_id, c.uom_id] });
+        } else shelfSkipped.push(c.product_name);
+      }
+      await tx.execute({ sql: 'UPDATE consignment_agreement_costs SET cost = ?, updated_by = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', args: [c.newCost, req.employee?.id || null, c.id] });
+      // Supplier-owned stock received at the old cost carries the new one.
+      await tx.execute({ sql: "UPDATE stock_lots SET unit_cost = ? WHERE owner = 'consignment' AND agreement_id = ? AND product_id = ? AND ABS(unit_cost - ?) < 0.0000005", args: [c.newCost, a.id, c.product_id, Number(c.cost)] });
+      await tx.execute({
+        sql: `INSERT INTO consignment_cost_corrections (agreement_id, agreement_item_id, cost_id, effective_from, old_cost, new_cost, reason, price_before, price_set, corrected_by)
+              VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        args: [a.id, c.agreement_item_id, c.id, c.effective_from, Number(c.cost), c.newCost, reason, priceBefore, priceSet, req.employee?.id || null],
+      });
+    }
+    await tx.commit();
+    committed = true;
+    res.json({ ...(await loadAgreement(a.id)), corrected: changed.length, shelf_prices_set: shelf.size - shelfSkipped.length, shelf_skipped: shelfSkipped });
+  } catch (e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    send(res, e);
+  }
 });
 
 // More items on an approved agreement (the supplier starts consigning another

@@ -229,6 +229,7 @@ Object.assign(App, {
       btns.push(`<button class="btn btn-danger" onclick="App._consRejectAgreement(${a.id})">Reject</button>`);
       if (!mine) btns.push(`<button class="btn btn-success" ${a.revenue_treatment ? '' : 'disabled title="Set the revenue and GCT treatment first"'} onclick="App._consApproveAgreement(${a.id})">Approve</button>`);
     }
+    if (a.can_correct_costs && fin) btns.push(`<button class="btn btn-outline" title="The costs entered weren't the supplier's costs (e.g. their selling prices) — correct them while nothing has been priced at them" onclick="App.showConsCorrectCosts(${a.id})">Correct Agreed Costs</button>`);
     if (a.status === 'approved' && this.can('consignment_agreements')) btns.push(`<button class="btn btn-outline" onclick="App.showConsAddItems(${a.id})">+ Add Items</button>`, `<button class="btn btn-outline" onclick="App._consAgreementAction(${a.id}, 'end')">End Agreement</button>`);
     this.showModal(`
       <div class="modal" style="max-width:760px">
@@ -391,12 +392,75 @@ Object.assign(App, {
     const esc = s => this.escapeAttr(s ?? '');
     let html = `${this.fmt(c.unit_cost ?? c.cost)} from ${this.fmtDate(c.effective_from)}`;
     if (c.not_started) html += ' <span style="color:#b45309">(not started)</span>';
-    if (c.updated_at) html += ` <span style="color:var(--text-muted)" title="Corrected ${esc(this.fmtDateTime(c.updated_at))}${c.updated_by_name ? ` by ${esc(c.updated_by_name)}` : ''}">✎ corrected</span>`;
+    const fixes = (it.cost_corrections || []).filter(x => Number(x.cost_id) === Number(c.id));
+    if (fixes.length) html += fixes.map(x => ` <span style="color:var(--text-muted)" title="${esc(x.reason)}">(corrected from ${this.fmt(x.old_unit_cost)} on ${this.fmtDate(x.corrected_at)}${x.corrected_by_name ? ` by ${esc(x.corrected_by_name)}` : ''}${x.price_set != null ? `; ${this.fmt(x.price_set)} made the selling price` : ''} — ${esc(x.reason)})</span>`).join('');
+    else if (c.updated_at) html += ` <span style="color:var(--text-muted)" title="Corrected ${esc(this.fmtDateTime(c.updated_at))}${c.updated_by_name ? ` by ${esc(c.updated_by_name)}` : ''}">✎ corrected</span>`;
     if (c.not_started && a.status === 'approved' && this.can('consignment_agreements')) {
       html += ` <a href="#" onclick="App._consEditCost(${a.id}, ${c.id}, ${Number(c.unit_cost ?? c.cost)}, '${c.effective_from}');return false">Edit</a>`;
       if (it.costs.length > 1 && c.id !== it.costs[it.costs.length - 1].id) html += ` <a href="#" style="color:var(--danger,#dc2626)" onclick="App._consDeleteCost(${a.id}, ${c.id});return false">Remove</a>`;
     }
     return html;
+  },
+
+  // Correct Agreed Costs (Finance): every cost version of each item nothing
+  // has been priced at yet, with the corrected figure per the item's unit.
+  async showConsCorrectCosts(id) {
+    let a;
+    try { a = await this.api('GET', `/consignment/agreements/${id}`); } catch (e) { this.alert(e.message, 'error'); return; }
+    const esc = v => this.escapeAttr(v ?? '');
+    const canPrice = this.can('inventory_edit');
+    const rows = a.items.filter(it => it.active && it.costs.length).map(it => it.cost_correction_blocked
+      ? `<tr style="border-top:1px solid var(--border);color:var(--text-muted)"><td style="padding:5px 0">${esc(it.product_name)}</td><td>${esc(it.unit_label || 'Each')}</td><td colspan="3">Can't be corrected: ${esc(it.cost_correction_blocked)}</td></tr>`
+      : it.costs.map((c, i) => `<tr style="border-top:1px solid var(--border)">
+          <td style="padding:5px 0">${i ? '' : esc(it.product_name)}${i || !it.sku ? '' : ` <span style="color:var(--text-muted)">${esc(it.sku)}</span>`}</td>
+          <td>${i ? '' : esc(it.unit_label || 'Each')}</td>
+          <td>${this.fmtDate(c.effective_from)}</td>
+          <td class="text-right">${this.fmt(c.unit_cost ?? c.cost)}</td>
+          <td class="text-right"><input class="cc-cost" data-cost-id="${c.id}" data-old="${c.unit_cost ?? c.cost}" type="number" step="0.01" min="0" style="width:120px" placeholder="unchanged"></td></tr>`).join('')).join('');
+    this.showModal(`
+      <div class="modal" style="max-width:860px">
+        <div class="modal-header"><span class="modal-title">Correct Agreed Costs — ${esc(a.agreement_number)} · ${esc(a.supplier_name)}</span><button class="modal-close">✕</button></div>
+        <div class="modal-body">
+          <p style="font-size:13px;color:var(--text-muted);margin:0 0 10px">For costs entered wrongly, e.g. the supplier's recommended selling prices. They're corrected in place, which is only allowed while nothing has been sold, laid away or issued at them and no period has been reconciled. A real price change is still a new cost from a date. Leave a line blank to keep it.</p>
+          <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:10px;flex-wrap:wrap">
+            <div class="form-group" style="margin-bottom:0"><label>Fill every line: entered figure less</label><div style="display:flex;gap:6px;align-items:center"><input id="cc-pct" type="number" step="0.01" min="0" max="100" style="width:90px"> %</div></div>
+            <button class="btn btn-sm btn-outline" onclick="App._consFillCorrections()">Fill</button>
+            <button class="btn btn-sm btn-outline" onclick="document.querySelectorAll('.cc-cost').forEach(i => { i.value = ''; })">Clear</button>
+          </div>
+          <div class="table-wrap"><table style="width:100%">
+            <thead><tr style="color:var(--text-muted);font-size:12px"><th style="text-align:left">Item</th><th style="text-align:left">Unit</th><th style="text-align:left">From</th><th class="text-right">Entered</th><th class="text-right">Corrected cost</th></tr></thead>
+            <tbody>${rows}</tbody></table></div>
+          ${canPrice ? `<label style="display:flex;gap:8px;align-items:flex-start;margin-top:12px;font-weight:normal;cursor:pointer"><input type="checkbox" id="cc-shelf" style="width:16px;height:16px;margin-top:2px">
+            <span>Make each item's replaced figure its selling price for that unit<br><span style="font-size:12px;color:var(--text-muted)">Use this when the figures entered were the supplier's recommended selling prices. They're copied as they are: check whether they include GCT first.</span></span></label>` : ''}
+          <div class="form-group" style="margin-top:12px"><label>Reason *</label><input id="cc-reason" placeholder="e.g. Supplier's recommended selling prices were entered as costs"></div>
+        </div>
+        <div class="modal-footer"><button class="btn btn-secondary" onclick="App.viewConsAgreement(${a.id})">Cancel</button><button class="btn btn-primary" id="cc-save" onclick="App._consSaveCorrections(${a.id})">Correct Costs</button></div>
+      </div>`);
+  },
+
+  _consFillCorrections() {
+    const pct = Number(document.getElementById('cc-pct')?.value);
+    if (!(pct >= 0 && pct <= 100)) { this.alert('Enter a percentage from 0 to 100', 'error'); return; }
+    document.querySelectorAll('.cc-cost').forEach(i => { i.value = (Math.round(Number(i.dataset.old) * (1 - pct / 100) * 100) / 100).toFixed(2); });
+  },
+
+  async _consSaveCorrections(id) {
+    const lines = [...document.querySelectorAll('.cc-cost')].filter(i => i.value !== '').map(i => ({ cost_id: Number(i.dataset.costId), cost: i.value }));
+    if (!lines.length) { this.alert('Enter at least one corrected cost', 'error'); return; }
+    const reason = document.getElementById('cc-reason')?.value.trim();
+    if (!reason) { this.alert('Give the reason for correcting the costs', 'error'); return; }
+    const setShelf = !!document.getElementById('cc-shelf')?.checked;
+    if (!confirm(`Correct ${lines.length} agreed cost${lines.length === 1 ? '' : 's'} in place?${setShelf ? ' The figures replaced become the selling prices.' : ''}`)) return;
+    const btn = document.getElementById('cc-save');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await this.api('POST', `/consignment/agreements/${id}/correct-costs`, { reason, lines, set_shelf_price: setShelf });
+      this.alert(`${r.corrected} cost${r.corrected === 1 ? '' : 's'} corrected${setShelf ? `; ${r.shelf_prices_set} selling price${r.shelf_prices_set === 1 ? '' : 's'} set` : ''}${r.shelf_skipped?.length ? ` (not sold by that unit, price left: ${r.shelf_skipped.join(', ')})` : ''}`, 'success');
+      this.viewConsAgreement(id);
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      this.alert(e.message, 'error');
+    }
   },
 
   async _consEditCost(id, costId, cost, from) {
