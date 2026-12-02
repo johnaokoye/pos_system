@@ -92,6 +92,7 @@ Object.assign(App, {
       { key: 'rentals_credit_note', label: 'Issue Credit Notes' },
       { key: 'rentals_security_signoff', label: 'Security Sign-Off & Counter Hand-Over (Security)' },
       { key: 'rentals_confirm_delivery', label: 'Accept & Sign for Delivery (Driver)' },
+      { key: 'rentals_view_agreements', label: 'View Rental Agreements (the agreement window)' },
     ]},
     { key: 'work_orders', label: 'Work Orders', subs: [
       { key: 'wo_intake', label: 'Open Work Orders' },

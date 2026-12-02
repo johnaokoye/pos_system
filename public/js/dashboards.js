@@ -45,7 +45,7 @@ Object.assign(App, {
         ${extra}
         <div style="margin-top:4px;display:flex;gap:6px;justify-content:flex-end">
           ${actionHtml}
-          ${showAgreementLink ? `<button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button>` : ''}
+          ${showAgreementLink && this.can('rentals_view_agreements') ? `<button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button>` : ''}
         </div>
       </div>
     </div>`;
@@ -167,7 +167,7 @@ Object.assign(App, {
       this.closeModal();
       const fee = r.fee_change ? ` — ${r.fee_change > 0 ? `${this.fmt(r.fee_change)} added to` : `${this.fmt(-r.fee_change)} credited in`} the return settlement` : '';
       this.alert(`${action === 'add' ? 'Pickup added' : action === 'cancel' ? 'Pickup cancelled' : 'Pickup updated'}${fee}`);
-      this.viewRentalAgreement(id);
+      if (this.can('rentals_view_agreements')) this.viewRentalAgreement(id);
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
@@ -331,7 +331,7 @@ Object.assign(App, {
     const rows = await this.api('GET', '/rentals/agreements/guard-queue');
     if (this.section !== 'guard-dashboard') return;
     this._guardDashCache = rows;
-    const canView = this._canManageRentals();
+    const canView = this._canManageRentals() && this.can('rentals_view_agreements');
     const canSign = this.can('rentals_security_signoff');
     const awaitingCheck = rows.filter(a => a.status === 'awaiting_issue' && !a.issue_security_employee_id);
     const expectedReturns = rows.filter(a => a.status === 'active').sort((a,b) => (a.due_date||'').localeCompare(b.due_date||''));

@@ -1118,7 +1118,7 @@ Object.assign(App, {
           <td style="text-align:right;white-space:nowrap">
             ${a.return_checkin_at && a.status === 'active' && !a.is_paused && this.can('rentals_returns') ? `<button class="btn btn-sm btn-primary" style="margin-right:4px" onclick="App.showRentalReturnModal(${a.id})">Process Return</button>` : ''}
             ${a.display_status === 'returned_unpaid' && this.can('pos') ? `<button class="btn btn-sm btn-primary" style="margin-right:4px" onclick="App.showRentalBalanceDueModal(${a.id})">Collect</button>` : ''}
-            <button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button>
+            ${this.can('rentals_view_agreements') ? `<button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button>` : a.status === 'awaiting_issue' && this.can('rentals_issue') ? `<button class="btn btn-sm btn-primary" onclick="App.showIssueRentalModal(${a.id})">Issue</button>` : ''}
           </td>
         </tr>`).join('')}</tbody>
       </table>
@@ -1313,7 +1313,7 @@ Object.assign(App, {
       <td>${a.deposit_total ? this.fmt(a.deposit_total) : '—'}</td>
       <td>${depositCell}</td>
       <td>${creditCell}</td>
-      <td style="text-align:right"><button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button></td>
+      <td style="text-align:right">${this.can('rentals_view_agreements') ? `<button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button>` : ''}</td>
     </tr>`;
   },
 
@@ -1586,6 +1586,9 @@ Object.assign(App, {
   },
 
   async viewRentalAgreement(id) {
+    // The agreement window needs View Rental Agreements (Issue / Dispatch
+    // alone issues from the list's Issue button instead).
+    if (!this.can('rentals_view_agreements')) { this.alert("You don't have permission to view rental agreements", 'error'); return; }
     const a = await this.api('GET', `/rentals/agreements/${id}`);
     const sc = { out_for_delivery:'badge-teal', pending:'badge-warning', awaiting_issue:'badge-warning', active:'badge-info', overdue:'badge-danger', returned:'badge-success', cancelled:'badge-secondary' };
     const notYetIssued = a.status === 'pending' || a.status === 'awaiting_issue';

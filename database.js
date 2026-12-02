@@ -4900,6 +4900,9 @@ async function _init() {
       // Assigning staff accounts / staff purchase tiers and limits
       // (2026-11-20) starts with whoever could edit employees, which gated it.
       if (!('employees_staff_accounts' in perms)) { perms.employees_staff_accounts = can(perms, 'employees_edit'); changed = true; }
+      // Opening a rental agreement's View window (2026-12-02): everyone with a
+      // rentals key that works on agreements — not Issue / Dispatch alone.
+      if (!('rentals_view_agreements' in perms)) { perms.rentals_view_agreements = ['rentals_manage_items', 'rentals_checkout', 'rentals_returns', 'rentals_pause', 'rentals_deposit_refund', 'rentals_credit_note'].some(k => can(perms, k)); changed = true; }
       if (!('quotations_delete' in perms)) { perms.quotations_delete = can(perms, 'quotations_approve'); changed = true; }
       // Setting technician incentive targets (2026-11-23) starts with
       // whoever does supervisor sign-off on work orders.
