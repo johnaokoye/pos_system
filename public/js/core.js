@@ -568,6 +568,7 @@ const App = {
   _hubGroups: {
     'dispatch': { title: 'Dispatch', children: [
       { section: 'transfer-dispatch', label: 'Branch Transfers', color: '#2196F3', icon: '<path d="M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z"/>' },
+      { section: 'rental-dispatch', label: 'Rental Dispatch', color: '#ef6c00', icon: '<path d="M20 8h-3V4H3c-1.1 0-2 .9-2 2v11h2c0 1.66 1.34 3 3 3s3-1.34 3-3h6c0 1.66 1.34 3 3 3s3-1.34 3-3h2v-5l-3-4zM6 18.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm13.5-9l1.96 2.5H17V9.5h2.5zm-1.5 9c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>' },
     ]},
     'purchasing-hub': { title: 'Purchasing', children: [
       { section: 'suppliers', label: 'Suppliers', color: '#2196F3', icon: '<path d="M20 8h-3V4H3c-1.1 0-2 .9-2 2v11h2c0 1.66 1.34 3 3 3s3-1.34 3-3h6c0 1.66 1.34 3 3 3s3-1.34 3-3h2v-5l-3-4zM6 18.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm13.5-9l1.96 2.5H17V9.5h2.5zm-1.5 9c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/>' },
@@ -693,9 +694,9 @@ const App = {
     return this.can(section);
   },
 
-  // Every leaf section lives under exactly one hub in _hubGroups (the sole
-  // exception is 'dashboard', which has no hub) — walk the groups once to
-  // find which one a given section belongs to, for the breadcrumb trail.
+  // A leaf section's hub for the breadcrumb trail: the first group in
+  // _hubGroups that lists it ('dashboard' has none). Rental Dispatch is a tile
+  // under both Dispatch and Sales; Dispatch comes first, so that's its trail.
   _findHubForSection(name) {
     for (const key of Object.keys(this._hubGroups)) {
       if (this._hubGroups[key].children.some(c => c.section === name)) return key;
