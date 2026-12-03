@@ -489,7 +489,13 @@ Object.assign(App, {
         <option value="returns">Most returned</option><option value="name">Item name A–Z</option>
       </select>`;
     this._showReportModal('Items Sold', filters, 'loadItemsSoldReport');
-    document.querySelector('#rpt-modal-content')?.closest('.modal')?.style.setProperty('max-width', '1150px');
+    // 13 columns: nearly the whole screen, and a taller body.
+    const modal = document.querySelector('#rpt-modal-content')?.closest('.modal');
+    if (modal) {
+      modal.style.setProperty('max-width', 'min(1700px, 96vw)');
+      modal.style.setProperty('width', '96vw');
+      modal.querySelector('.modal-body')?.style.setProperty('max-height', '82vh');
+    }
   },
 
   _applyItemsSoldRange() {
@@ -548,13 +554,13 @@ Object.assign(App, {
       <div class="card">
         <div class="card-header"><span class="card-title">Items Sold</span></div>
         ${!items.length ? '<div class="empty-state"><p>No items sold in this range.</p></div>' : `
-        <div class="table-wrap"><table>
+        <div class="table-wrap"><table class="isr-table">
           <thead><tr><th>SKU</th><th>Item</th><th>Category</th><th>Brand</th><th>Sales</th><th>Units Sold</th><th>Returned</th><th>Net Units</th><th>Avg Price</th><th>Net Sales</th><th>Cost</th><th>Margin</th><th>On Hand${data.branchName ? ' (branch)' : ''}</th></tr></thead>
           <tbody>${items.map(r => `<tr>
             <td style="font-family:monospace;font-size:12px">${this.escapeAttr(r.sku || '')}</td>
-            <td class="fw-600" style="min-width:200px">${this.escapeAttr(r.product_name || '')}</td>
-            <td>${this.escapeAttr(r.category_name || '')}</td>
-            <td>${this.escapeAttr(r.brand || '—')}</td>
+            <td class="fw-600" style="min-width:180px;white-space:normal">${this.escapeAttr(r.product_name || '')}</td>
+            <td style="white-space:normal;min-width:90px">${this.escapeAttr(r.category_name || '')}</td>
+            <td style="white-space:normal">${this.escapeAttr(r.brand || '—')}</td>
             <td>${r.sales_count}</td>
             <td>${qty(r.units)}</td>
             <td${r.ret_units ? ' style="color:var(--danger)"' : ''}>${qty(r.ret_units)}</td>
@@ -562,7 +568,7 @@ Object.assign(App, {
             <td>${r.avg_price == null ? '—' : this.fmt(r.avg_price)}</td>
             <td class="fw-600">${this.fmt(r.net_sales)}</td>
             <td>${this.fmt(r.cost)}</td>
-            <td style="color:${marginColor(r.margin_percent)};font-weight:600">${this.fmt(r.margin)} (${r.margin_percent == null ? '—' : r.margin_percent + '%'})</td>
+            <td style="color:${marginColor(r.margin_percent)};font-weight:600">${this.fmt(r.margin)} <div style="font-size:11px">(${r.margin_percent == null ? '—' : r.margin_percent + '%'})</div></td>
             <td${r.on_hand != null && r.on_hand <= 0 ? ' style="color:var(--danger)"' : ''}>${r.on_hand == null ? '—' : qty(r.on_hand)}</td>
           </tr>`).join('')}</tbody>
         </table></div>`}
