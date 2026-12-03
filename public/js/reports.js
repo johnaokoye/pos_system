@@ -34,7 +34,8 @@ Object.assign(App, {
       ${this._reportButtonCard('Loyalty & Cash-Back Engagement', 'Points issued vs. redeemed, redemption rate, and top point earners.', 'App.showLoyaltyEngagementReport()')}
       ${this._reportButtonCard('Discount Card Utilization', 'Active discount cards vs. actually used in a sale, to spot cards issued but never redeemed.', 'App.showDiscountCardReport()')}
       ${this._reportButtonCard('New vs. Repeat Customer Rate', 'New vs. returning customers over a period, and the revenue split between them.', 'App.showCustomerRetentionReport()')}
-      ${this._reportButtonCard('Sales by Promotion', 'Sales made under each promotion, broken down by branch, with the discount given.', 'App.showSalesByPromotionReport()')}`;
+      ${this._reportButtonCard('Sales by Promotion', 'Sales made under each promotion, broken down by branch, with the discount given.', 'App.showSalesByPromotionReport()')}
+      ${this._reportButtonCard('Customers per Day', 'Average number of customers served a day over a period — per day and per trading day, by weekday and day by day, with named customers, walk-ins and first-time buyers.', 'App.showCustomersPerDayReport()')}`;
   },
 
   renderReportsSales() {
@@ -2219,6 +2220,95 @@ Object.assign(App, {
   },
 
   // ─── New vs. Repeat Customer Rate ───────────────────────────────────────
+
+  // ─── Customers per Day (Marketing) ──────────────────────────────────────
+  // GET /reports/customers-per-day: a customer = a completed sale ticket.
+  // The weekday ranges reuse Items Sold's presets (_supplierSalesRanges).
+  async showCustomersPerDayReport() {
+    const branches = await this.api('GET', '/branches').catch(() => []);
+    const filters = `
+      <select id="cpd-range" onchange="App._applyCustomersPerDayRange()" style="width:150px">
+        <option value="this_month">This month</option><option value="last_month">Last month</option><option value="this_week">This week</option>
+        <option value="last_3_months">Last 3 months</option><option value="this_quarter">This quarter</option>
+        <option value="last_12_months">Last 12 months</option><option value="this_year">This year</option><option value="last_year">Last year</option>
+        <option value="custom">Custom</option>
+      </select>
+      <input type="date" id="cpd-start" style="width:145px" onchange="document.getElementById('cpd-range').value='custom'">
+      <span>to</span>
+      <input type="date" id="cpd-end" style="width:145px" onchange="document.getElementById('cpd-range').value='custom'">
+      <select id="cpd-branch" style="width:170px"><option value="">All Locations</option>${this._reportBranchOptions(branches)}</select>`;
+    this._showReportModal('Customers per Day', filters, 'loadCustomersPerDayReport');
+    const modal = document.querySelector('#rpt-modal-content')?.closest('.modal');
+    if (modal) { modal.style.setProperty('max-width', 'min(1400px, 96vw)'); modal.style.setProperty('width', '96vw'); modal.querySelector('.modal-body')?.style.setProperty('max-height', '82vh'); }
+  },
+
+  _applyCustomersPerDayRange() {
+    const r = this._supplierSalesRanges()[document.getElementById('cpd-range')?.value];
+    if (!r) return;
+    document.getElementById('cpd-start').value = r[0];
+    document.getElementById('cpd-end').value = r[1];
+  },
+
+  async loadCustomersPerDayReport() {
+    const startEl = document.getElementById('cpd-start');
+    if (!startEl) return;
+    if (!startEl.value) this._applyCustomersPerDayRange();
+    const params = new URLSearchParams({ start: startEl.value, end: document.getElementById('cpd-end').value });
+    const branch = document.getElementById('cpd-branch');
+    if (branch.value) params.set('branch_id', branch.value);
+    const content = document.getElementById('rpt-modal-content');
+    content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
+    let data;
+    try { data = await this.api('GET', `/reports/customers-per-day?${params}`); }
+    catch (e) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(e.message)}</p></div>`; return; }
+    if (!document.getElementById('rpt-modal-content')) return;
+    const { summary: m, weekdays, days } = data;
+    const n1 = v => v == null ? '—' : Number(v).toLocaleString('en-US', { maximumFractionDigits: 1 });
+    const fd = d => this.fmtDate(d);
+    const wd = d => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+    const maxW = Math.max(1, ...weekdays.map(w => w.avg_tickets || 0));
+    const maxD = Math.max(1, ...days.map(d => d.tickets));
+    const bar = (v, max, color = 'var(--accent)') => `<div style="background:var(--bg-secondary,#eee);border-radius:4px;height:8px;min-width:80px;overflow:hidden"><div style="background:${color};height:100%;width:${Math.round((v || 0) / max * 100)}%"></div></div>`;
+    // Monday first, as the store's week reads.
+    const week = [1, 2, 3, 4, 5, 6, 0].map(i => weekdays[i]);
+    content.innerHTML = `
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${fd(data.start)} – ${fd(data.end)} · ${branch.value ? this.escapeAttr(branch.options[branch.selectedIndex].text) : 'All locations'} · ${m.days} day${m.days === 1 ? '' : 's'}, ${m.trading_days} with sales</div>
+      <div class="stats-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:12px">
+        <div class="stat-card blue"><div class="stat-label">Avg Customers / Day</div><div class="stat-value">${n1(m.avg_per_day)}</div><div class="stat-sub">${n1(m.tickets)} customers in ${m.days} days</div></div>
+        <div class="stat-card green"><div class="stat-label">Avg / Trading Day</div><div class="stat-value">${n1(m.avg_per_trading_day)}</div><div class="stat-sub">over the ${m.trading_days} day${m.trading_days === 1 ? '' : 's'} with sales</div></div>
+        <div class="stat-card purple"><div class="stat-label">Named Customers / Day</div><div class="stat-value">${n1(m.avg_named_per_day)}</div><div class="stat-sub">${n1(m.walk_ins)} walk-in ticket${m.walk_ins === 1 ? '' : 's'} in all</div></div>
+        <div class="stat-card orange"><div class="stat-label">First-Time Buyers / Day</div><div class="stat-value">${n1(m.avg_new_per_day)}</div><div class="stat-sub">${n1(m.new_customers)} in the period</div></div>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;font-size:13px;margin-bottom:16px">
+        ${m.busiest ? `<span>📈 Busiest: <strong>${wd(m.busiest.day)} ${fd(m.busiest.day)}</strong> — ${n1(m.busiest.tickets)} customers</span>` : ''}
+        ${m.quietest ? `<span>📉 Quietest trading day: <strong>${wd(m.quietest.day)} ${fd(m.quietest.day)}</strong> — ${n1(m.quietest.tickets)}</span>` : ''}
+        <span>Avg spend per customer: <strong>${m.avg_ticket == null ? '—' : this.fmt(m.avg_ticket)}</strong></span>
+      </div>
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-header"><span class="card-title">By Day of the Week</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Day</th><th>Days in Period</th><th>Days with Sales</th><th>Customers</th><th>Avg / Day</th><th></th><th>Avg / Trading Day</th><th>Named / Day</th><th>Revenue</th></tr></thead>
+          <tbody>${week.map(w => `<tr>
+            <td class="fw-600">${w.name}</td><td>${w.days}</td><td>${w.trading_days}</td><td>${n1(w.tickets)}</td>
+            <td class="fw-600">${n1(w.avg_tickets)}</td><td style="width:22%">${bar(w.avg_tickets, maxW)}</td>
+            <td>${n1(w.avg_tickets_trading)}</td><td>${n1(w.avg_named_customers)}</td><td>${this.fmt(w.revenue)}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+      <div class="card">
+        <div class="card-header"><span class="card-title">Day by Day</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Date</th><th>Day</th><th>Customers</th><th></th><th>Named</th><th>Walk-in</th><th>First-Time</th><th>Revenue</th><th>Avg Spend</th></tr></thead>
+          <tbody>${days.map(d => `<tr${d.tickets ? '' : ' style="color:var(--text-muted)"'}>
+            <td>${fd(d.day)}</td><td>${wd(d.day)}</td><td class="fw-600">${n1(d.tickets)}</td>
+            <td style="width:22%">${bar(d.tickets, maxD, d.tickets >= m.avg_per_trading_day ? 'var(--success,#16a34a)' : 'var(--accent)')}</td>
+            <td>${n1(d.named_customers)}</td><td>${n1(d.walk_ins)}</td><td>${n1(d.new_customers)}</td>
+            <td>${this.fmt(d.revenue)}</td><td>${d.avg_ticket == null ? '—' : this.fmt(d.avg_ticket)}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+      </div>
+      <p style="font-size:11px;color:var(--text-muted);margin-top:10px">A customer is one completed sale (ticket), walk-ins included; voided sales and held tickets aren't counted. <strong>Named</strong> = different customers on account that day; <strong>Walk-in</strong> = tickets with no customer; <strong>First-Time</strong> = customers whose first ever purchase was that day. Avg / Day counts every day in the period, Avg / Trading Day only days with sales (so closed days don't pull it down). Revenue is before returns, and rental deposits aren't counted as sales. Days on the store clock. A green bar = at or above the trading-day average.</p>`;
+  },
 
   showCustomerRetentionReport() {
     this._showReportModal('New vs. Repeat Customer Rate', this._reportDateRangeFilters('cret-start','cret-end'), 'loadCustomerRetentionReport');

@@ -598,6 +598,89 @@ router.get('/discount-card-utilization', requirePermission('reports'), async (re
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// Customers per day (Marketing): how many customers the store serves a day
+// over a period. A customer = one completed sale ticket (walk-ins with no
+// account included; voided and held tickets aren't); also the distinct
+// named customers, walk-in tickets and first-time buyers (their first ever
+// completed sale) each store day. Averages over every day in the range and
+// over trading days (days with at least one sale), and by weekday. Revenue
+// is net of rental deposits (SALE_TOTAL_SQL), before returns.
+// `start`/`end` store days (default the last 30), `branch_id`.
+router.get('/customers-per-day', requirePermission('reports'), async (req, res) => {
+  try {
+    await refreshStoreTz();
+    const s = req.query.start || storeDay(Date.now() - 29 * 86400000);
+    const e = req.query.end || storeToday();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e) || s > e) return res.status(400).json({ error: 'Choose a valid date range' });
+    const spanDays = Math.round((Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`)) / 864e5) + 1;
+    if (spanDays > 731) return res.status(400).json({ error: 'Choose a range of up to two years' });
+    const branchId = req.query.branch_id ? Number(req.query.branch_id) : null;
+    const bf = branchId ? ' AND t.branch_id = ?' : '';
+    const bp = branchId ? [branchId] : [];
+    const { rows } = await db.execute({
+      sql: `SELECT ${sd('t.created_at')} AS day, COUNT(*) AS tickets,
+              COUNT(DISTINCT t.customer_id) AS named_customers,
+              SUM(CASE WHEN t.customer_id IS NULL THEN 1 ELSE 0 END) AS walk_ins,
+              COALESCE(SUM(${SALE_TOTAL_SQL}), 0) AS revenue
+            FROM transactions t
+            WHERE t.status = 'completed' AND ${sd('t.created_at')} BETWEEN ? AND ?${bf}
+            GROUP BY day`,
+      args: [s, e, ...bp],
+    });
+    // First-time buyers: customers whose first completed sale (anywhere) is that day.
+    const { rows: firsts } = await db.execute({
+      sql: `SELECT first_day AS day, COUNT(*) AS n FROM (
+              SELECT t.customer_id, MIN(${sd('t.created_at')}) AS first_day FROM transactions t
+              WHERE t.status = 'completed' AND t.customer_id IS NOT NULL GROUP BY t.customer_id) f
+            WHERE first_day BETWEEN ? AND ?${branchId ? ` AND EXISTS (SELECT 1 FROM transactions t WHERE t.customer_id = f.customer_id AND t.status = 'completed' AND ${sd('t.created_at')} = f.first_day AND t.branch_id = ?)` : ''}
+            GROUP BY first_day`,
+      args: [s, e, ...bp],
+    });
+    const byDay = new Map(rows.map(r => [r.day, r]));
+    const newByDay = new Map(firsts.map(r => [r.day, Number(r.n)]));
+    const round = (n, p = 2) => Number((n || 0).toFixed(p));
+    const names = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const weekdays = names.map((name, dow) => ({ dow, name, days: 0, trading_days: 0, tickets: 0, named_customers: 0, revenue: 0 }));
+    const days = [];
+    for (let d = new Date(`${s}T00:00:00Z`), last = new Date(`${e}T00:00:00Z`); d <= last; d.setUTCDate(d.getUTCDate() + 1)) {
+      const day = d.toISOString().slice(0, 10), r = byDay.get(day) || {};
+      const row = { day, dow: d.getUTCDay(), tickets: Number(r.tickets || 0), named_customers: Number(r.named_customers || 0), walk_ins: Number(r.walk_ins || 0),
+        new_customers: newByDay.get(day) || 0, revenue: round(r.revenue) };
+      row.avg_ticket = row.tickets ? round(row.revenue / row.tickets) : null;
+      days.push(row);
+      const w = weekdays[row.dow];
+      w.days++; if (row.tickets) w.trading_days++;
+      w.tickets += row.tickets; w.named_customers += row.named_customers; w.revenue += row.revenue;
+    }
+    for (const w of weekdays) {
+      w.avg_tickets = w.days ? round(w.tickets / w.days, 1) : null;
+      w.avg_tickets_trading = w.trading_days ? round(w.tickets / w.trading_days, 1) : null;
+      w.avg_named_customers = w.days ? round(w.named_customers / w.days, 1) : null;
+      w.revenue = round(w.revenue);
+    }
+    const sum = k => days.reduce((t, d) => t + d[k], 0);
+    const trading = days.filter(d => d.tickets);
+    const tickets = sum('tickets'), revenue = round(sum('revenue'));
+    const busiest = trading.reduce((b, d) => !b || d.tickets > b.tickets ? d : b, null);
+    const quietest = trading.reduce((b, d) => !b || d.tickets < b.tickets ? d : b, null);
+    res.json({
+      start: s, end: e, branch_id: branchId,
+      summary: {
+        days: days.length, trading_days: trading.length, tickets, revenue,
+        named_customers: sum('named_customers'), walk_ins: sum('walk_ins'), new_customers: sum('new_customers'),
+        avg_per_day: days.length ? round(tickets / days.length, 1) : 0,
+        avg_per_trading_day: trading.length ? round(tickets / trading.length, 1) : 0,
+        avg_named_per_day: days.length ? round(sum('named_customers') / days.length, 1) : 0,
+        avg_new_per_day: days.length ? round(sum('new_customers') / days.length, 1) : 0,
+        avg_ticket: tickets ? round(revenue / tickets) : null,
+        busiest: busiest && { day: busiest.day, tickets: busiest.tickets },
+        quietest: quietest && { day: quietest.day, tickets: quietest.tickets },
+      },
+      weekdays, days,
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // New vs. repeat customer rate. "New" = a customer's first-ever completed
 // transaction falls inside the selected range; "repeat" = they transacted
 // in-range but their first-ever purchase was earlier.

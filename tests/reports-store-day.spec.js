@@ -10,7 +10,7 @@ const REPORTS = ['sales', 'top-products', 'by-category', 'inventory', 'dashboard
   'lead-source-performance', 'customer-segments', 'loyalty-engagement', 'discount-card-utilization', 'customer-retention',
   'salesperson-leaderboard', 'quote-funnel', 'crm-pipeline', 'rental-utilization', 'cash-variance', 'credit-risk',
   'tax-collected', 'writeoffs', 'gross-margin', 'supplier-item-sales', 'items-sold', 'items-returned', 'zero-negative-stock',
-  'rental-deposits', 'sales-by-department', 'sales-by-promotion', 'online-sales', 'hourly-sales', 'staff-purchases'];
+  'rental-deposits', 'sales-by-department', 'sales-by-promotion', 'online-sales', 'hourly-sales', 'staff-purchases', 'customers-per-day'];
 
 test('every report runs for today on the store day', async ({ page }) => {
   const today = await page.evaluate(() => App._storeDay(new Date()));
