@@ -13,7 +13,7 @@ test('the holiday scene follows the Home Screen Holiday Scene setting', async ({
   }, mode);
   try {
     await show('christmas');
-    await expect(page.locator('.home-land.holiday .hol-scene')).toHaveCount(1);
+    await expect(page.locator('.home-land.holiday .hol-scene')).toHaveCount(2); // the scene + the parked cars in front of the walkers
     await expect(page.locator('.home-land .hol-scene text')).toHaveText('TOTAL TOOLS');
     await expect(page.locator('.home-veh')).toHaveCount(0);
     await expect(page.locator('#home-greet')).toContainText(/greetings|Christmas|New Year/);
