@@ -147,6 +147,32 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// Rentals due back — the staff notice (App._startRentalReturnsInbox, polled
+// every 5 minutes): active, unpaused agreements at the signed-in person's
+// branches (none = every branch) due back tomorrow, today or already overdue,
+// by the store-clock calendar date. Who handles returns (rentals_returns,
+// or full rentals) gets it. No amounts.
+router.get('/agreements/returns-due', requirePermission('rentals_returns'), async (req, res) => {
+  try {
+    const empId = req.employee?.id;
+    const { rows: mine } = empId ? await db.execute({ sql: `SELECT branch_id FROM employee_branches WHERE employee_id = ?
+      UNION SELECT default_branch_id FROM employees WHERE id = ? AND default_branch_id IS NOT NULL`, args: [empId, empId] }) : { rows: [] };
+    const branchIds = mine.map(r => r.branch_id).filter(Boolean);
+    const scope = branchIds.length ? ` AND ra.branch_id IN (${branchIds.map(() => '?').join(',')})` : '';
+    const today = storeTodaySql();
+    const { rows } = await db.execute({ sql: `SELECT ra.id, ra.agreement_number, ra.due_date, ra.branch_id, ra.pickup_required, b.name AS branch_name,
+        TRIM(COALESCE(NULLIF(c.business_name, ''), COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))) AS customer_name, c.phone AS customer_phone,
+        CASE WHEN ra.due_date < ${today} THEN 'overdue' WHEN ra.due_date = ${today} THEN 'today' ELSE 'tomorrow' END AS bucket,
+        CAST(julianday(${today}) - julianday(ra.due_date) AS INTEGER) AS days_overdue,
+        (SELECT GROUP_CONCAT(product_name || ' x' || quantity, ', ') FROM rental_agreement_items WHERE agreement_id = ra.id AND parent_item_id IS NULL) AS item_summary
+      FROM rental_agreements ra LEFT JOIN customers c ON c.id = ra.customer_id LEFT JOIN branches b ON b.id = ra.branch_id
+      WHERE ra.status = 'active' AND COALESCE(ra.is_paused, 0) = 0 AND ra.due_date <= date(${today}, '+1 day')${scope}
+      ORDER BY ra.due_date, ra.id LIMIT 200`, args: branchIds });
+    const count = b => rows.filter(r => r.bucket === b).length;
+    res.json({ overdue: count('overdue'), today: count('today'), tomorrow: count('tomorrow'), rentals: rows });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 // Dispatch's "about to miss a pickup" queue — every active, pickup-required,
 // not-yet-paused agreement whose due date/time (see lib/rentals.js's
 // dueDateTime — the due_date column combined with the checkout time-of-day)

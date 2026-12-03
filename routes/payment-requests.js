@@ -10,6 +10,7 @@ const { resolveApprovalSignature } = require('../lib/signatures');
 const { cloudUpload, cloudDestroy } = require('../lib/cloudinary');
 const { round2, PAID_SQL, createBill, applyPoAdvances } = require('../lib/payables');
 const { resolvePoCurrency } = require('../lib/poLines');
+const { storeToday } = require('../lib/storeTime');
 
 // Vendor payment requests (mounted at /api/payables/payment-requests). A
 // vendor is only ever paid from an approved request:
@@ -414,6 +415,41 @@ router.get('/inbox', canView, async (req, res) => {
       args,
     });
     res.json({ count: rows.length, requests: rows.map(r => ({ ...r, stage: r.status === 'submitted' ? 'approve' : 'pay' })) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Vendor bills coming due — the A/P notice beside the inbox above: open
+// bills with a balance, due within `days` (default 7) or overdue, less
+// what's already on submitted/approved payment requests or contras (a bill
+// covered in full is in hand and left out). For whoever raises requests or
+// pays (payables_requests / payables_payments). Oldest due first.
+router.get('/bills-due', requireAnyPermission('payables_requests', 'payables_payments'), async (req, res) => {
+  try {
+    const days = Math.min(60, Math.max(0, parseInt(req.query.days, 10) || 7));
+    const today = storeToday();
+    const { rows } = await db.execute({
+      sql: `SELECT * FROM (SELECT b.id, b.bill_number, b.vendor_invoice_number, b.due_date, b.currency, b.amount, s.name AS supplier_name,
+              b.amount - ${PAID_SQL} AS balance,
+              (SELECT COALESCE(SUM(l.amount), 0) FROM payment_request_lines l JOIN payment_requests r ON r.id = l.request_id
+               WHERE l.bill_id = b.id AND r.status IN ${ACTIVE})
+              - (SELECT COALESCE(SUM(a.amount), 0) FROM ap_payment_allocations a JOIN ap_payments p ON p.id = a.payment_id AND p.status = 'posted'
+                 JOIN payment_requests r ON r.id = p.payment_request_id WHERE a.bill_id = b.id AND r.status IN ${ACTIVE})
+              + (SELECT COALESCE(SUM(cl.amount), 0) FROM contra_lines cl JOIN contras k ON k.id = cl.contra_id
+                 WHERE cl.side = 'ap' AND cl.bill_id = b.id AND k.status IN ('submitted', 'approved')) AS requested
+            FROM ap_bills b LEFT JOIN suppliers s ON s.id = b.supplier_id
+            WHERE b.status = 'open' AND b.due_date <= date(?, '+' || ? || ' days'))
+          WHERE balance - requested > 0.005
+          ORDER BY due_date, id LIMIT 200`,
+      args: [today, days],
+    });
+    const bills = rows.map(b => {
+      const balance = round2(b.balance), requested = round2(Math.max(0, b.requested));
+      const daysLeft = Math.round((Date.parse(`${b.due_date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 864e5);
+      return { ...b, balance, requested, unrequested: round2(balance - requested), days_left: daysLeft, bucket: daysLeft < 0 ? 'overdue' : daysLeft === 0 ? 'today' : 'soon' };
+    });
+    const count = k => bills.filter(b => b.bucket === k).length;
+    res.json({ days, overdue: count('overdue'), today: count('today'), soon: count('soon'),
+      total: round2(bills.reduce((t, b) => t + b.unrequested, 0)), bills });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

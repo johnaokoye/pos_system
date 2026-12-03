@@ -320,6 +320,7 @@ const App = {
     this._startShopUseInbox();
     this._startCollectionsInbox();
     this._startPayablesInbox();
+    this._startRentalReturnsInbox();
     this._resumeDownloadAfterLogin();
   },
 
@@ -397,12 +398,19 @@ const App = {
   // minute. Each one not seen before (per request + stage) pops a notice
   // that stays until dismissed; the waiting count shows on the Accounts menu
   // item and the Accounts Payable tile. Seen ones are remembered per user in
-  // this browser, like the transfer inbox above.
+  // this browser, like the transfer inbox above. Vendor bills coming due
+  // (GET /payables/payment-requests/bills-due: next 7 days or overdue, not
+  // already covered by a request) go to whoever raises requests or pays —
+  // a notice per bill per stage (due soon → due today → overdue), several at
+  // once as one summary; overdue + due today add to the count.
+  _apWatches() { return this.can('payables_approve') || this.can('payables_payments') || this.can('payables_requests'); },
+
   _startPayablesInbox() {
     clearInterval(this._apInboxTimer);
     this._apInboxCount = 0;
     this._apInboxFirst = true;
-    if (!this.can('payables_approve') && !this.can('payables_payments')) return this._paintPayablesBadges();
+    this._apBillsFirst = true;
+    if (!this._apWatches()) return this._paintPayablesBadges();
     this._pollPayablesInbox();
     this._apInboxTimer = setInterval(() => this._pollPayablesInbox(), 60000);
   },
@@ -411,6 +419,7 @@ const App = {
     clearInterval(this._apInboxTimer);
     this._apInboxTimer = null;
     this._apInboxCount = 0;
+    this._apBillsDue = 0;
     this._paintPayablesBadges();
   },
 
@@ -427,13 +436,18 @@ const App = {
   },
 
   async _pollPayablesInbox() {
-    if (!this.currentUser || (!this.can('payables_approve') && !this.can('payables_payments'))) return;
-    let inbox;
-    try { inbox = await this.api('GET', '/payables/payment-requests/inbox'); } catch { return; }
+    if (!this.currentUser || !this._apWatches()) return;
+    const reqs = this.can('payables_approve') || this.can('payables_payments');
+    let inbox = { count: 0, requests: [] };
+    if (reqs) { try { inbox = await this.api('GET', '/payables/payment-requests/inbox'); } catch { return; } }
     // Customer refund requests (bank transfer deposit refunds) count too.
-    const refunds = await this.api('GET', '/payables/customer-refunds/inbox').catch(() => ({ count: 0, requests: [] }));
+    const refunds = reqs ? await this.api('GET', '/payables/customer-refunds/inbox').catch(() => ({ count: 0, requests: [] })) : { count: 0, requests: [] };
+    const billsDue = this.can('payables_requests') || this.can('payables_payments')
+      ? await this.api('GET', '/payables/payment-requests/bills-due').catch(() => null) : null;
     if (!this.currentUser) return;
-    this._apInboxCount = inbox.count + (refunds.count || 0);
+    this._apBillsDue = billsDue ? billsDue.overdue + billsDue.today : 0;
+    this._apInboxCount = inbox.count + (refunds.count || 0) + this._apBillsDue;
+    if (billsDue) this._notifyBillsDue(billsDue);
     for (const r of refunds.requests || []) {
       const seenKey = `crr:${r.id}:${r.stage}`;
       let seenSet;
@@ -481,6 +495,43 @@ const App = {
     this._apInboxFirst = false;
   },
 
+  _notifyBillsDue(due) {
+    const seenKey = `apBillsSeen:${this.currentUser.id}`;
+    let seen;
+    try { seen = new Set(JSON.parse(localStorage.getItem(seenKey) || '[]')); } catch { seen = new Set(); }
+    const key = b => `${b.id}:${b.bucket}:${b.due_date}`;
+    const fresh = due.bills.filter(b => !seen.has(key(b)));
+    const first = this._apBillsFirst;
+    this._apBillsFirst = false;
+    if (!fresh.length) return;
+    const when = b => b.bucket === 'overdue' ? `${-b.days_left} day${b.days_left === -1 ? '' : 's'} overdue` : b.bucket === 'today' ? 'due today' : b.days_left === 1 ? 'due tomorrow' : `due in ${b.days_left} days`;
+    const color = b => b.bucket === 'overdue' ? 'var(--danger)' : b.bucket === 'today' || b.days_left <= 2 ? 'var(--warning,#b45309)' : 'inherit';
+    const openBills = () => { this._apTab = 'bills'; this._apBillFilter = { ...(this._apBillFilter || {}), status: 'unpaid', supplier_id: '', search: '' }; this.showSection('payables'); };
+    const canBills = this.can('payables');
+    if (fresh.length > 3 || (first && fresh.length > 1)) {
+      const parts = [['overdue', 'overdue'], ['today', 'due today'], ['soon', `due in the next ${due.days} days`]]
+        .map(([k, l]) => [fresh.filter(b => b.bucket === k).length, l]).filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
+      const total = fresh.reduce((t, b) => t + b.unrequested, 0);
+      this._notify({
+        title: `🧾 ${fresh.length} vendor bills coming due`,
+        body: `${parts.join(' · ')} — ${this.fmt(total)} not yet on a payment request`
+          + `<div style="margin-top:6px;font-size:12px">${fresh.slice(0, 6).map(b => `<strong>${this.escapeAttr(b.supplier_name || '')}</strong> · ${this.escapeAttr(b.bill_number)} · ${this.fmt(b.unrequested)} · <span style="color:${color(b)}">${when(b)}</span>`).join('<br>')}${fresh.length > 6 ? `<br>…and ${fresh.length - 6} more` : ''}</div>`,
+        actions: canBills ? [{ label: 'Open Bills', primary: true, run: openBills }] : [],
+      });
+    } else {
+      for (const b of fresh) {
+        this._notify({
+          title: `🧾 Bill ${b.bill_number} ${when(b)}`,
+          body: `<strong>${this.escapeAttr(b.supplier_name || '')}</strong>${b.vendor_invoice_number ? ` · Invoice ${this.escapeAttr(b.vendor_invoice_number)}` : ''}`
+            + `<div>${this.fmt(b.unrequested)} to pay${b.requested > 0 ? ` (${this.fmt(b.requested)} already requested)` : ''} · <span style="color:${color(b)}">due ${this._apDate(b.due_date)}</span></div>`,
+          actions: canBills ? [{ label: 'View Bill', primary: true, run: async () => { await this.showSection('payables'); this.viewBill(b.id); } }] : [],
+        });
+      }
+    }
+    fresh.forEach(b => seen.add(key(b)));
+    try { localStorage.setItem(seenKey, JSON.stringify([...seen].slice(-500))); } catch {}
+  },
+
   async _openPayablesRequests(requestId) {
     this._apTab = 'requests';
     this._prqFilter = { status: 'open', supplier_id: '', q: '' };
@@ -497,7 +548,8 @@ const App = {
       if (!n) { pill?.remove(); continue; }
       if (!pill) { pill = document.createElement('span'); pill.className = 'count-pill ap-inbox'; el.appendChild(pill); }
       pill.textContent = n > 99 ? '99+' : n;
-      pill.title = `${n} payment request${n === 1 ? '' : 's'} waiting on you (to approve or pay)`;
+      const bills = this._apBillsDue || 0, reqs = n - bills;
+      pill.title = [reqs ? `${reqs} payment request${reqs === 1 ? '' : 's'} waiting on you (to approve or pay)` : '', bills ? `${bills} vendor bill${bills === 1 ? '' : 's'} overdue or due today` : ''].filter(Boolean).join(' · ');
     }
   },
 
@@ -793,6 +845,7 @@ const App = {
     this._paintTransferBadges();
     this._paintPayablesBadges();
     this._paintShopUseBadges();
+    this._paintRentalReturnBadges();
 
     if (showReports) this.loadWarehouseHubReports();
   },
@@ -877,6 +930,7 @@ const App = {
     this._stopShopUseInbox();
     this._stopCollectionsInbox();
     this._stopPayablesInbox();
+    this._stopRentalReturnsInbox();
     if (this._loggingOut) return;
     this._loggingOut = true;
     try { await this.api('POST', '/employees/logout'); } catch (e) {} finally { this._loggingOut = false; }
@@ -959,6 +1013,7 @@ const App = {
         this._stopShopUseInbox();
         this._stopCollectionsInbox();
         this._stopPayablesInbox();
+        this._stopRentalReturnsInbox();
         this.currentUser = null;
         this.showLoginScreen();
         if (json.code === 'session_user_mismatch') {

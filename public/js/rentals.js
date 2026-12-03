@@ -15,6 +15,96 @@ Object.assign(App, {
     { key: 'out_of_service', label: 'Out of Service' },
   ],
 
+  // ─── Rentals due back (staff notice) ─────────────────────────────────────
+  // Whoever handles returns (rentals_returns) is told about rentals at their
+  // branches due back tomorrow, today or overdue: GET /rentals/agreements/
+  // returns-due, polled every 5 minutes. Each rental pops one notice per
+  // stage (tomorrow → today → overdue), remembered per user in this browser;
+  // several at once (sign-in, a new day) come as one summary. Overdue + due
+  // today show as a count on the Rentals tile and the Sales menu item.
+  _startRentalReturnsInbox() {
+    clearInterval(this._rrTimer);
+    this._rrCount = 0;
+    this._rrFirst = true;
+    if (!this.can('rentals_returns')) return this._paintRentalReturnBadges();
+    this._pollRentalReturnsInbox();
+    this._rrTimer = setInterval(() => this._pollRentalReturnsInbox(), 5 * 60000);
+  },
+
+  _stopRentalReturnsInbox() {
+    clearInterval(this._rrTimer);
+    this._rrTimer = null;
+    this._rrCount = 0;
+    this._paintRentalReturnBadges();
+  },
+
+  _rrDueLabel(r) {
+    if (r.bucket === 'overdue') return `${r.days_overdue} day${r.days_overdue === 1 ? '' : 's'} overdue`;
+    return r.bucket === 'today' ? 'due back today' : 'due back tomorrow';
+  },
+
+  _openRentalsDue(overdue) {
+    this.rentalTab = overdue ? 'overdue' : 'active';
+    this.showSection('rentals');
+  },
+
+  async _pollRentalReturnsInbox() {
+    if (!this.currentUser || !this.can('rentals_returns')) return;
+    let due;
+    try { due = await this.api('GET', '/rentals/agreements/returns-due'); } catch { return; }
+    if (!this.currentUser) return;
+    this._rrCount = due.overdue + due.today;
+    this._rrSummary = due;
+    this._paintRentalReturnBadges();
+    const seenKey = `rrSeen:${this.currentUser.id}`;
+    let seen;
+    try { seen = new Set(JSON.parse(localStorage.getItem(seenKey) || '[]')); } catch { seen = new Set(); }
+    const key = r => `${r.id}:${r.bucket}:${r.due_date}`;
+    const fresh = due.rentals.filter(r => !seen.has(key(r)));
+    if (fresh.length) {
+      const canView = this.can('rentals_view_agreements');
+      const line = r => `<strong>${this.escapeAttr(r.agreement_number)}</strong> · ${this.escapeAttr(r.customer_name || '')}`
+        + ` · <span style="color:${r.bucket === 'overdue' ? 'var(--danger)' : r.bucket === 'today' ? 'var(--warning,#b45309)' : 'inherit'}">${this._rrDueLabel(r)}</span>`;
+      if (fresh.length > 3 || (this._rrFirst && fresh.length > 1)) {
+        const parts = [['overdue', 'overdue'], ['today', 'due back today'], ['tomorrow', 'due back tomorrow']]
+          .map(([b, l]) => [fresh.filter(r => r.bucket === b).length, l]).filter(([n]) => n).map(([n, l]) => `${n} ${l}`);
+        this._notify({
+          title: `🔁 ${fresh.length} rentals coming back`,
+          body: `${parts.join(' · ')}<div style="margin-top:6px;font-size:12px">${fresh.slice(0, 6).map(line).join('<br>')}${fresh.length > 6 ? `<br>…and ${fresh.length - 6} more` : ''}</div>`,
+          actions: [{ label: 'Open Rentals', primary: true, run: () => this._openRentalsDue(fresh.some(r => r.bucket === 'overdue')) }],
+        });
+      } else {
+        for (const r of fresh) {
+          this._notify({
+            title: `🔁 Rental ${r.agreement_number} ${this._rrDueLabel(r)}`,
+            body: `<strong>${this.escapeAttr(r.customer_name || '')}</strong>${r.customer_phone ? ` · ${this.escapeAttr(r.customer_phone)}` : ''}`
+              + `${r.item_summary ? `<div>${this.escapeAttr(r.item_summary)}</div>` : ''}`
+              + `<div style="color:var(--text-muted)">Due ${this.fmtDate(r.due_date)}${r.branch_name ? ` · ${this.escapeAttr(r.branch_name)}` : ''}${r.pickup_required ? ' · we collect it' : ''}</div>`,
+            actions: [canView
+              ? { label: 'View', primary: true, run: () => this.viewRentalAgreement(r.id) }
+              : { label: 'Open Rentals', primary: true, run: () => this._openRentalsDue(r.bucket === 'overdue') }],
+          });
+        }
+      }
+      fresh.forEach(r => seen.add(key(r)));
+      try { localStorage.setItem(seenKey, JSON.stringify([...seen].slice(-500))); } catch {}
+    }
+    this._rrFirst = false;
+  },
+
+  // Overdue + due today on the Rentals tile and the Sales menu item.
+  _paintRentalReturnBadges() {
+    const n = this._rrCount || 0, d = this._rrSummary || {};
+    for (const el of [document.querySelector('.nav-item[data-section="sales-hub"]'), document.querySelector('.hub-tile[data-section="rentals"]')]) {
+      if (!el) continue;
+      let pill = el.querySelector('.count-pill.rr-due');
+      if (!n) { pill?.remove(); continue; }
+      if (!pill) { pill = document.createElement('span'); pill.className = 'count-pill rr-due'; el.appendChild(pill); }
+      pill.textContent = n > 99 ? '99+' : n;
+      pill.title = `Rentals: ${d.overdue || 0} overdue, ${d.today || 0} due back today${d.tomorrow ? `, ${d.tomorrow} tomorrow` : ''}`;
+    }
+  },
+
   async renderRentals() {
     this.rentalTab = this.rentalTab || 'active';
     document.getElementById('content').innerHTML = `
