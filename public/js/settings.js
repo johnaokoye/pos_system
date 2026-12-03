@@ -27,6 +27,9 @@ Object.assign(App, {
               <p style="font-size:11px;color:var(--text-muted);margin-top:6px">Replaces the RetailPOS wordmark on the login screen and sidebar.</p>
             </div>
             <div class="form-group"><label>Store Name</label><input id="s-name" value="${this.escapeAttr(s.store_name||'')}"></div>
+            <div class="form-group"><label>Home Screen Holiday Scene</label>
+              <select id="s-home-season">${[['auto', 'Automatic: Christmas, 1 Dec to 6 Jan'], ['christmas', 'Christmas scene now'], ['off', 'Off (road and vehicles all year)']].map(([v, l]) => `<option value="${v}" ${(s.home_season_theme || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+              <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0">The store dressed for the season on everyone's Home screen, with the name on its sign taken from the Store Name.</p></div>
             <div class="form-group"><label>Address</label><input id="s-addr" value="${this.escapeAttr(s.store_address||'')}"></div>
             <div class="input-row">
               <div class="form-group"><label>Phone</label><input id="s-phone" value="${this.escapeAttr(s.store_phone||'')}"></div>
@@ -785,6 +788,7 @@ Object.assign(App, {
   async saveSettings() {
     const data = {
       store_name: document.getElementById('s-name').value,
+      ...(document.getElementById('s-home-season') ? { home_season_theme: document.getElementById('s-home-season').value } : {}),
       store_address: document.getElementById('s-addr').value,
       store_phone: document.getElementById('s-phone').value,
       store_email: document.getElementById('s-email').value,

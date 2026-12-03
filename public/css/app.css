@@ -457,6 +457,46 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 @keyframes home-bob { to { transform: translateY(-1.2px); } }
 @keyframes home-dig { 0%, 100% { transform: rotate(4deg); } 50% { transform: rotate(-16deg); } }
 @keyframes home-dust { 0% { opacity: .55; transform: translate(0,0) scale(.6); } 100% { opacity: 0; transform: translate(-18px,-8px) scale(1.6); } }
+/* Seasonal scene (App._homeHolidayScene, public/js/home-season.js): the store in paper cut-outs, relit by the sky phase. */
+.home-sky { --hol-ground: #e9e5dc; --hol-curb: #cfc9bd; --hol-haze: #ffffff; --hol-glow-c: #fff6dc; --hol-room: #f6dfa4; --hol-glass: #1f7a5a; --hol-glass-op: .58; --hol-glint: .16; --hol-bulb-glow: 0px; }
+.home-sky.dawn, .home-sky.dusk { --hol-ground: #b9a9b4; --hol-curb: #a2919f; --hol-haze: #ffd9c2; --hol-glow-c: #ffe2a8; --hol-room: #ffd98a; --hol-glass-op: .38; --hol-glint: .08; --hol-bulb-glow: 3px; }
+.home-sky.night { --hol-ground: #2c3150; --hol-curb: #3b4166; --hol-haze: #4a5290; --hol-glow-c: #ffd27a; --hol-room: #ffcf6e; --hol-glass: #154b3a; --hol-glass-op: .22; --hol-glint: .03; --hol-bulb-glow: 5px; }
+.home-sky.grey { --hol-ground: #d9d8d3; --hol-haze: #eef2f5; --hol-glass-op: .5; --hol-glint: .08; --hol-bulb-glow: 2px; }
+.home-sky.storm { --hol-ground: #5b6270; --hol-curb: #4d5361; --hol-haze: #8b93a3; --hol-room: #ffd98a; --hol-glass-op: .3; --hol-glint: .04; --hol-bulb-glow: 4px; }
+/* The scene sits above the hourly cards (its parking lot and cars stay in view); the cards stand on 80px more ground below it. */
+.home-land.holiday { height: 410px; background: linear-gradient(to top, var(--hol-ground) 80px, transparent 80px); }
+.home-sky:has(.home-land.holiday) .home-hours { padding-top: 250px; }
+.home-sky:has(.home-land.holiday):has(.home-hours:empty) .home-land.holiday { bottom: -80px; }
+.home-land .hol-scene { position: absolute; left: 0; right: 0; top: 0; width: 100%; height: 330px; }
+/* Hourly cards in Christmas red and green, gold-edged, white text. */
+.home-sky:has(.home-land.holiday) .home-hour { background: rgba(183,28,28,.88); border: 1.5px solid rgba(255,213,79,.85); color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.45); backdrop-filter: none; box-shadow: 0 3px 8px rgba(0,0,0,.25); }
+.home-sky:has(.home-land.holiday) .home-hour:nth-child(even) { background: rgba(27,94,32,.9); }
+.home-sky:has(.home-land.holiday) .home-hour.now { background: linear-gradient(160deg, #C62828, #8E0000); border: 2px solid #FFD54F; }
+.home-sky:has(.home-land.holiday) .home-hour b { color: #FFE082; }
+.hol-cut { filter: drop-shadow(0 2px 1.5px rgba(0,0,0,.22)); }
+.hol-room, .hol-door { fill: var(--hol-room); transition: fill 1.5s; }
+.hol-glass { fill: var(--hol-glass); opacity: var(--hol-glass-op); transition: opacity 1.5s; }
+.hol-glint { opacity: var(--hol-glint); }
+.hol-in { opacity: .9; }
+.hol-bulb { animation: hol-twinkle 1.6s ease-in-out infinite alternate; filter: drop-shadow(0 0 var(--hol-bulb-glow) currentColor); }
+@keyframes hol-twinkle { from { opacity: .45; } to { opacity: 1; } }
+.hol-glow { opacity: 0; transition: opacity 1.5s; }
+.home-sky.night .hol-glow, .home-sky.dusk .hol-glow, .home-sky.dawn .hol-glow, .home-sky.storm .hol-glow { opacity: 1; }
+.hol-star { animation: hol-star 2.4s ease-in-out infinite; }
+@keyframes hol-star { 50% { transform: scale(1.25); filter: drop-shadow(0 0 4px #FFD54F); } }
+.hol-sway { animation: hol-sway 5s ease-in-out infinite alternate; }
+@keyframes hol-sway { from { transform: rotate(-2.5deg); } to { transform: rotate(2.5deg); } }
+.hol-walker { position: absolute; width: 22px; height: 42px; left: -40px; animation: hol-walk linear infinite; filter: drop-shadow(0 2px 1.5px rgba(0,0,0,.25)); }
+.hol-walker.left { animation-name: hol-walk-left; }
+.hol-walker.left svg { transform: scaleX(-1); }
+.hol-walker svg { width: 100%; height: 100%; overflow: visible; }
+.hol-walker .l1, .hol-walker .l2 { transform-origin: 17px 40px; animation: hol-step .7s ease-in-out infinite alternate; }
+.hol-walker .l2 { animation-direction: alternate-reverse; }
+@keyframes hol-step { from { transform: rotate(-14deg); } to { transform: rotate(14deg); } }
+@keyframes hol-walk { from { left: -40px; } to { left: 100%; } }
+@keyframes hol-walk-left { from { left: 100%; } to { left: -40px; } }
+.home-sky:has(.home-land.holiday) .home-greet, .home-sky:has(.home-land.holiday) .home-weather-now { text-shadow: 0 1px 6px rgba(0,0,0,.35); }
+@media (prefers-reduced-motion: reduce) { .hol-walker, .hol-bulb, .hol-star, .hol-sway, .hol-walker .l1, .hol-walker .l2 { animation: none; } .hol-walker { display: none; } }
 /* Birds and planes (App._homeSpawnFlyer): far layer behind the clouds, near layer in front. */
 .home-flyers { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .home-flyer { position: absolute; left: 0; will-change: transform; }
