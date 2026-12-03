@@ -16,6 +16,11 @@ test('the holiday scene follows the Home Screen Holiday Scene setting', async ({
     await expect(page.locator('.home-land.holiday .hol-scene')).toHaveCount(2); // the scene + the parked cars in front of the walkers
     await expect(page.locator('.home-land .hol-scene text')).toHaveText('TOTAL TOOLS');
     await expect(page.locator('.home-veh')).toHaveCount(0);
+    // Near-row walkers (lower on the pavement) are drawn over far-row ones, the parked cars over both.
+    const layers = await page.evaluate(() => [...document.querySelectorAll('.hol-walker')].map(w => [parseFloat(w.style.bottom), Number(getComputedStyle(w).zIndex)]));
+    const carsZ = await page.evaluate(() => Number(getComputedStyle(document.querySelector('.hol-cars')).zIndex));
+    for (const [b1, z1] of layers) for (const [b2, z2] of layers) if (b1 < b2) expect(z1).toBeGreaterThan(z2);
+    expect(Math.min(...layers.map(([, z]) => carsZ - z))).toBeGreaterThan(0);
     await expect(page.locator('#home-greet')).toContainText(/greetings|Christmas|New Year/);
 
     await show('off');

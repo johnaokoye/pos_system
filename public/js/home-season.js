@@ -209,6 +209,11 @@ Object.assign(App, {
       [walker('#1565C0', '#212121', '#8D5524', '<rect x="22" y="36" width="11" height="8" rx="1" fill="#E53935"/><path d="M24 36v-3h7v3" fill="none" stroke="#424242" stroke-width="1.5"/>'), -1, 58, -9],
     ];
     const carLayer = `<svg class="hol-scene" viewBox="0 0 1000 330" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">${cars}</svg>`;
-    return `${scene}${walkers.map(([svg, dir, dur, delay], i) => `<div class="hol-walker ${dir < 0 ? 'left' : ''}" style="animation-duration:${dur}s;animation-delay:${delay}s;bottom:${162 + (i % 2) * 6}px">${svg}</div>`).join('')}${carLayer}`;
+    // Two rows on the pavement: the near row (lower down) is drawn over the
+    // far row, which is a little smaller; the parked cars go over both.
+    return `${scene}${walkers.map(([svg, dir, dur, delay], i) => {
+      const far = i % 2;
+      return `<div class="hol-walker ${dir < 0 ? 'left' : ''}" style="animation-duration:${dur}s;animation-delay:${delay}s;bottom:${far ? 170 : 160}px;z-index:${far ? 1 : 2};${far ? 'width:19px;height:37px' : ''}">${svg}</div>`;
+    }).join('')}${carLayer.replace('class="hol-scene"', 'class="hol-scene hol-cars"')}`;
   },
 });
