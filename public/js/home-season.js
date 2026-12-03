@@ -164,13 +164,16 @@ Object.assign(App, {
         <path d="M${(E1 + E2) / 2} ${ET + 14}l-6 -4v8zM${(E1 + E2) / 2} ${ET + 14}l6 -4v8z" fill="#C62828"/><path d="M${(E1 + E2) / 2 - 2} ${ET + 15}l-4 10M${(E1 + E2) / 2 + 2} ${ET + 15}l4 10" stroke="#C62828" stroke-width="2.4"/>
         
       </g>`;
+    const BAY = 96, BAY0 = 4, BAYS = 4; // parking bays: width, first line, count
     // Parking lot: bays with yellow lines, the curb, a few cars.
     const lot = `
       <rect x="0" y="${G}" width="1000" height="${330 - G}" fill="var(--hol-ground)"/>
       <rect x="0" y="${G}" width="1000" height="5" fill="var(--hol-curb)"/>
-      ${Array.from({ length: 12 }, (_, i) => `<path d="M${20 + i * 40} ${G + 14}l-14 34" stroke="#F4C20D" stroke-width="3.5" opacity=".85"/>`).join('')}
+      ${Array.from({ length: BAYS + 1 }, (_, i) => `<path d="M${BAY0 + i * BAY} ${G + 10}l-8 40" stroke="#F4C20D" stroke-width="3.5" opacity=".85"/>`).join('')}
       <path d="M0 ${G + 66}H1000" stroke="#F4C20D" stroke-width="3" stroke-dasharray="40 24" opacity=".7"/>`;
-    const cars = [car(30, G + 36, '#B0BEC5'), car(112, G + 36, '#ECEFF1', 84), car(236, G + 36, '#C62828', 80), car(336, G + 36, '#B0BEC5', 76)].join('');
+    // One car per bay, centred between its lines (bay 2 left free); drawn
+    // on their own layer in front of the walkers, so people pass behind them.
+    const cars = [[0, '#ECEFF1'], [1, '#C62828'], [3, '#B0BEC5']].map(([b, c]) => car(BAY0 + b * BAY + (BAY - 78) / 2 - 4, G + 44, c)).join('');
 
     const scene = `
       <svg class="hol-scene" viewBox="0 0 1000 330" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">
@@ -184,7 +187,6 @@ Object.assign(App, {
         <rect x="0" y="80" width="1000" height="${G - 80}" fill="url(#hol-haze)"/>
         ${lot}
         <ellipse cx="${(L + R) / 2 - 40}" cy="${G + 4}" rx="290" ry="26" fill="url(#hol-floorglow)"/>
-        ${cars}
         ${palm(440, G + 2, 118, -1)}
         ${building}
         ${entrance}
@@ -206,6 +208,7 @@ Object.assign(App, {
       [walker('#F9A825', '#455A64', '#5D4037', '<path d="M24 6l-6 52M30 8l-6 52M23 16h6M22 26h6M21 36h6M20 46h6" stroke="#B0BEC5" stroke-width="2"/>'), 1, 70, -40],
       [walker('#1565C0', '#212121', '#8D5524', '<rect x="22" y="36" width="11" height="8" rx="1" fill="#E53935"/><path d="M24 36v-3h7v3" fill="none" stroke="#424242" stroke-width="1.5"/>'), -1, 58, -9],
     ];
-    return `${scene}${walkers.map(([svg, dir, dur, delay], i) => `<div class="hol-walker ${dir < 0 ? 'left' : ''}" style="animation-duration:${dur}s;animation-delay:${delay}s;bottom:${162 + (i % 2) * 6}px">${svg}</div>`).join('')}`;
+    const carLayer = `<svg class="hol-scene" viewBox="0 0 1000 330" preserveAspectRatio="xMaxYMax slice" aria-hidden="true">${cars}</svg>`;
+    return `${scene}${walkers.map(([svg, dir, dur, delay], i) => `<div class="hol-walker ${dir < 0 ? 'left' : ''}" style="animation-duration:${dur}s;animation-delay:${delay}s;bottom:${162 + (i % 2) * 6}px">${svg}</div>`).join('')}${carLayer}`;
   },
 });
