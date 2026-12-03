@@ -1,8 +1,24 @@
-// Home seasonal scene: the store dressed for Christmas (paper-cut style) in place of the road and vehicles.
+// Home scenes: the road and vehicles, or the store (paper-cut style), dressed for Christmas in season.
 Object.assign(App, {
   // Which seasonal scene Home shows, if any. Settings → Store → Home screen
   // holiday scene (`home_season_theme`): auto = Christmas from 1 December to
   // 6 January on the store clock, christmas = always, off = never.
+  // The scene Home draws: 'christmas' while the holiday scene is on, else
+  // the everyday scene from Settings → Home Screen Scene (`home_scene`):
+  // 'store' (the store, undecorated) or 'road' (the road and vehicles, the
+  // default).
+  _homeScene() {
+    if (this._homeSeason()) return 'christmas';
+    return this.settings?.home_scene === 'store' ? 'store' : 'road';
+  },
+
+  // home-land classes: store-scene lays out any store scene, holiday adds
+  // the Christmas colours.
+  _homeLandClass() {
+    const sc = this._homeScene();
+    return `home-land${sc === 'road' ? '' : ' store-scene'}${sc === 'christmas' ? ' holiday' : ''}`;
+  },
+
   _homeSeason() {
     const mode = this.settings?.home_season_theme || 'auto';
     if (mode === 'off') return null;
@@ -34,16 +50,18 @@ Object.assign(App, {
 
   // The store as in the photo — green glass curtain wall in a charcoal frame,
   // a yellow side wing carrying the name, a boxed glass entrance, palms and a
-  // parking lot — cut out of paper and dressed for Christmas: garlands with
-  // twinkling bulbs, a wreath over the door, a tree, poinsettias, lamp posts,
-  // shoppers inside and out. Drawn 1000×330 and anchored bottom-right, so a
+  // parking lot — cut out of paper, with shoppers inside and out. festive
+  // dresses it for Christmas: garlands with twinkling bulbs, a wreath over
+  // the door, a tree, poinsettias, lit palms, ribboned lamp posts, a Santa
+  // hat; without it the planters hold plain shrubs. Drawn 1000×330 and anchored bottom-right, so a
   // narrow card keeps the building and drops the lot on the left. The sky
   // phase (day/dusk/night…) relights the windows and bulbs through CSS.
-  _homeHolidayScene() {
+  _homeStoreScene(festive) {
     const BULBS = ['#E53935', '#FFD54F', '#43A047', '#1E88E5', '#FB8C00', '#F06292'];
     // A sagging garland from (x1,y) to (x2,y) with a bulb at each dip.
     // (y2: the far end's height, for the sloping wing.)
     const garland = (x1, x2, y, swag = 7, span = 26, y2 = y) => {
+      if (!festive) return '';
       const n = Math.max(1, Math.round((x2 - x1) / span)), w = (x2 - x1) / n;
       const at = x => y + (y2 - y) * (x - x1) / (x2 - x1);
       let d = `M${x1} ${y}`, bulbs = '';
@@ -67,7 +85,7 @@ Object.assign(App, {
       const trunk = `M${x - 4} ${base}Q${x - 2 + lean * .3} ${base - h * .5} ${x + lean - 2} ${top}L${x + lean + 3} ${top}Q${x + 4 + lean * .3} ${base - h * .5} ${x + 4} ${base}Z`;
       const fx = x + lean, fy = top;
       const frond = (ang, len, c) => `<path d="M${fx} ${fy}q${len * .45} ${-len * .35} ${len} ${len * .12}q${-len * .5} ${-len * .12} ${-len} ${-len * .12}z" fill="${c}" transform="rotate(${ang} ${fx} ${fy})"/>`;
-      const lights = Array.from({ length: Math.floor(h / 11) }, (_, i) => {
+      const lights = !festive ? '' : Array.from({ length: Math.floor(h / 11) }, (_, i) => {
         const t = (i + .5) / Math.floor(h / 11), yy = base - t * h, xx = x + (lean * .3 + 0) * t * 1.4 * (t < .5 ? t * 2 : 1) * .9 + (i % 2 ? 3 : -3);
         return `<circle class="hol-bulb" cx="${xx.toFixed(1)}" cy="${yy.toFixed(1)}" r="2" fill="${BULBS[i % BULBS.length]}" style="animation-delay:${(i * .29 % 1.6).toFixed(2)}s"/>`;
       }).join('');
@@ -77,17 +95,19 @@ Object.assign(App, {
     };
     const lamp = (x, base) => `<g class="hol-cut"><circle class="hol-glow" cx="${x}" cy="${base - 62}" r="20" fill="url(#hol-lampglow)"/>
       <rect x="${x - 1.6}" y="${base - 58}" width="3.2" height="58" fill="#37474F"/><rect x="${x - 4}" y="${base - 4}" width="8" height="4" fill="#263238"/>
-      ${[0, 1, 2, 3, 4].map(i => `<path d="M${x - 1.6} ${base - 52 + i * 10}l3.2 -4" stroke="#E53935" stroke-width="2"/>`).join('')}
+      ${festive ? [0, 1, 2, 3, 4].map(i => `<path d="M${x - 1.6} ${base - 52 + i * 10}l3.2 -4" stroke="#E53935" stroke-width="2"/>`).join('') : ''}
       <path d="M${x - 6} ${base - 58}h12l-2 -10h-8z" fill="#37474F"/><rect class="hol-lamp" x="${x - 4}" y="${base - 67}" width="8" height="8" fill="#FFE082"/><path d="M${x - 7} ${base - 67}h14l-7 -6z" fill="#263238"/>
-      <circle cx="${x}" cy="${base - 40}" r="5" fill="none" stroke="#2E7D32" stroke-width="3"/><path d="M${x - 3} ${base - 35}l3 -3l3 3" fill="#E53935"/></g>`;
+      ${festive ? `<circle cx="${x}" cy="${base - 40}" r="5" fill="none" stroke="#2E7D32" stroke-width="3"/><path d="M${x - 3} ${base - 35}l3 -3l3 3" fill="#E53935"/>` : ''}</g>`;
     const car = (x, base, body, w = 78) => `<g class="hol-cut"><path d="M${x} ${base - 8}v-10q0 -5 6 -6l12 -2l12 -11q3 -2 8 -2h18q6 0 9 4l8 9l8 2q5 1 5 6v10z" transform="scale(${w / 78} 1) translate(${x * (78 / w - 1)} 0)" fill="${body}"/>
       <path d="M${x + 22} ${base - 27}l9 -9h15v9z M${x + 49} ${base - 36}h7l7 9h-14z" fill="#90CAF9" opacity=".85" transform="scale(${w / 78} 1) translate(${x * (78 / w - 1)} 0)"/>
       <circle cx="${x + w * .2}" cy="${base - 7}" r="7" fill="#263238"/><circle cx="${x + w * .2}" cy="${base - 7}" r="3" fill="#B0BEC5"/>
       <circle cx="${x + w * .8}" cy="${base - 7}" r="7" fill="#263238"/><circle cx="${x + w * .8}" cy="${base - 7}" r="3" fill="#B0BEC5"/></g>`;
-    const poinsettia = (x, y) => `<g>${[0, 72, 144, 216, 288].map(a => `<path d="M${x} ${y}l2 -7l-2 -3l-2 3z" fill="#D32F2F" transform="rotate(${a} ${x} ${y})"/>`).join('')}<circle cx="${x}" cy="${y}" r="1.4" fill="#FFD54F"/></g>`;
+    const poinsettia = (x, y) => festive
+      ? `<g>${[0, 72, 144, 216, 288].map(a => `<path d="M${x} ${y}l2 -7l-2 -3l-2 3z" fill="#D32F2F" transform="rotate(${a} ${x} ${y})"/>`).join('')}<circle cx="${x}" cy="${y}" r="1.4" fill="#FFD54F"/></g>`
+      : `<circle cx="${x}" cy="${y}" r="5" fill="#388E3C"/><circle cx="${x + 1}" cy="${y - 2}" r="1.3" fill="#FFD54F"/>`;
     const planter = (x, base, w) => `<g class="hol-cut"><rect x="${x}" y="${base - 12}" width="${w}" height="12" fill="#BDBDBD"/><rect x="${x - 2}" y="${base - 14}" width="${w + 4}" height="3" fill="#9E9E9E"/>
       <path d="M${x + 2} ${base - 13}q${w / 4} -10 ${w / 2} -4q${w / 4} -8 ${w / 2 - 4} 4z" fill="#2E7D32"/>${Array.from({ length: Math.max(2, Math.round(w / 12)) }, (_, i) => poinsettia(x + 6 + i * ((w - 12) / Math.max(1, Math.round(w / 12) - 1)), base - 17 - (i % 2) * 3)).join('')}</g>`;
-    const tree = (x, base) => `<g class="hol-cut"><rect x="${x - 3}" y="${base - 10}" width="6" height="10" fill="#6D4C41"/><rect x="${x - 9}" y="${base - 6}" width="18" height="6" fill="#C62828"/>
+    const tree = (x, base) => !festive ? '' : `<g class="hol-cut"><rect x="${x - 3}" y="${base - 10}" width="6" height="10" fill="#6D4C41"/><rect x="${x - 9}" y="${base - 6}" width="18" height="6" fill="#C62828"/>
       <path d="M${x} ${base - 62}l15 22h-6l12 18h-7l13 14h-54l13 -14h-7l12 -18h-6z" fill="#2E7D32"/>
       <path d="M${x - 13} ${base - 30}q13 6 27 -2M${x - 19} ${base - 15}q19 7 38 -2" fill="none" stroke="#FFD54F" stroke-width="1.6"/>
       ${[[-6, -44], [5, -36], [-10, -24], [9, -22], [-15, -12], [0, -16], [14, -11]].map(([dx, dy], i) => `<circle class="hol-bulb" cx="${x + dx}" cy="${base + dy}" r="2.4" fill="${BULBS[i % BULBS.length]}" style="animation-delay:${(i * .41 % 1.6).toFixed(2)}s"/>`).join('')}
@@ -149,7 +169,7 @@ Object.assign(App, {
         ${garland(L, R, T + 28, 6, 30)}
         ${garland(L, R, rows[0][1] + 6, 6, 30)}
       </g>`;
-    // Entrance box (dark grey, glass doors) with a wreath.
+    // Entrance box (dark grey, glass doors), with a wreath at Christmas.
     const E1 = 700, E2 = 790, ET = 176;
     const entrance = `<g class="hol-cut">
         <rect x="${E1 - 6}" y="${ET}" width="${E2 - E1 + 12}" height="${G - ET}" fill="#3B4147"/>
@@ -158,11 +178,10 @@ Object.assign(App, {
         <path d="M${(E1 + E2) / 2} ${ET + 14}V${G}" stroke="#2B3035" stroke-width="2.5"/>
         ${shopper((E1 + E2) / 2 - 14, G - 2, '#00838F', 30)}
         <rect class="hol-glass" x="${E1 + 6}" y="${ET + 14}" width="${E2 - E1 - 12}" height="${G - ET - 14}" style="opacity:.25"/>
-        <circle cx="${(E1 + E2) / 2}" cy="${ET + 4}" r="11" fill="none" stroke="#2E7D32" stroke-width="6"/>
+        ${festive ? `<circle cx="${(E1 + E2) / 2}" cy="${ET + 4}" r="11" fill="none" stroke="#2E7D32" stroke-width="6"/>
         <circle cx="${(E1 + E2) / 2}" cy="${ET + 4}" r="11" fill="none" stroke="#1B5E20" stroke-width="2" stroke-dasharray="2 4"/>
         ${[0, 60, 120, 180, 240, 300].map((a, i) => `<circle class="hol-bulb" cx="${((E1 + E2) / 2 + 11 * Math.cos(a * Math.PI / 180)).toFixed(1)}" cy="${(ET + 4 + 11 * Math.sin(a * Math.PI / 180)).toFixed(1)}" r="1.8" fill="${BULBS[i]}" style="animation-delay:${i * .3}s"/>`).join('')}
-        <path d="M${(E1 + E2) / 2} ${ET + 14}l-6 -4v8zM${(E1 + E2) / 2} ${ET + 14}l6 -4v8z" fill="#C62828"/><path d="M${(E1 + E2) / 2 - 2} ${ET + 15}l-4 10M${(E1 + E2) / 2 + 2} ${ET + 15}l4 10" stroke="#C62828" stroke-width="2.4"/>
-        
+        <path d="M${(E1 + E2) / 2} ${ET + 14}l-6 -4v8zM${(E1 + E2) / 2} ${ET + 14}l6 -4v8z" fill="#C62828"/><path d="M${(E1 + E2) / 2 - 2} ${ET + 15}l-4 10M${(E1 + E2) / 2 + 2} ${ET + 15}l4 10" stroke="#C62828" stroke-width="2.4"/>` : ''}
       </g>`;
     const BAY = 96, BAY0 = 4, BAYS = 4; // parking bays: width, first line, count
     // Parking lot: bays with yellow lines, the curb, a few cars.
@@ -204,7 +223,7 @@ Object.assign(App, {
     const santa = `<path d="M10.5 8q6.5 -9 13 0z" fill="#D32F2F"/><circle cx="25" cy="5" r="2" fill="#fff"/><rect x="10" y="7" width="14" height="2.6" rx="1.3" fill="#fff"/>`;
     const walkers = [
       [walker('#2E7D32', '#283593', '#8D5524', bag('#C62828') + '<path d="M10 22h14" stroke="#FDD835" stroke-width="3"/>'), 1, 54, 0],
-      [walker('#C62828', '#37474F', '#C68642', bag('#2E7D32', 1), santa), -1, 62, -21],
+      [walker('#C62828', '#37474F', '#C68642', bag('#2E7D32', 1), festive ? santa : ''), -1, 62, -21],
       [walker('#F9A825', '#455A64', '#5D4037', '<path d="M24 6l-6 52M30 8l-6 52M23 16h6M22 26h6M21 36h6M20 46h6" stroke="#B0BEC5" stroke-width="2"/>'), 1, 70, -40],
       [walker('#1565C0', '#212121', '#8D5524', '<rect x="22" y="36" width="11" height="8" rx="1" fill="#E53935"/><path d="M24 36v-3h7v3" fill="none" stroke="#424242" stroke-width="1.5"/>'), -1, 58, -9],
     ];

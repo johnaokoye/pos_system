@@ -171,7 +171,7 @@ Object.assign(App, {
           <div class="home-flyers" id="home-flyers-far"></div>
           <div class="home-clouds" id="home-clouds"></div>
           <div class="home-flyers" id="home-flyers-near"></div>
-          <div class="home-land${this._homeSeason() ? ' holiday' : ''}">${this._homeLandscape()}</div>
+          <div class="${this._homeLandClass()}">${this._homeLandscape()}</div>
           <div class="home-precip" id="home-precip"></div>
           <div class="home-greet" id="home-greet"></div>
           <div class="home-clock-row">
@@ -243,12 +243,12 @@ Object.assign(App, {
     this._homeStartFlyers();
     // Home is drawn straight after sign-in, often before GET /settings is
     // back: once it is, redraw the vehicles if the logo (or name) arrived.
-    const drawnKey = () => `${this.settings?.company_logo_url || ''}|${this.settings?.store_name || ''}|${this._homeSeason() || ''}`;
+    const drawnKey = () => `${this.settings?.company_logo_url || ''}|${this.settings?.store_name || ''}|${this._homeScene()}`;
     const drawnWith = drawnKey();
     Promise.resolve(this._settingsReady).then(() => {
       const land = document.querySelector('#home-sky .home-land');
       if (this.section === 'home' && land && drawnKey() !== drawnWith) {
-        land.className = `home-land${this._homeSeason() ? ' holiday' : ''}`;
+        land.className = this._homeLandClass();
         land.innerHTML = this._homeLandscape();
       }
     });
@@ -329,7 +329,8 @@ Object.assign(App, {
   // tracks turn, the excavator digs, the mixer drum spins; headlights come on
   // at night (CSS). Drawn facing right; the far lane is mirrored.
   _homeLandscape() {
-    if (this._homeSeason()) return this._homeHolidayScene();
+    const scene = this._homeScene();
+    if (scene !== 'road') return this._homeStoreScene(scene === 'christmas');
     const wheel = (cx, cy, r) => `<g class="wh" style="transform-origin:${cx}px ${cy}px"><circle cx="${cx}" cy="${cy}" r="${r}" fill="#212121"/><circle cx="${cx}" cy="${cy}" r="${r * .5}" fill="#9E9E9E"/><path d="M${cx - r * .5} ${cy}h${r}M${cx} ${cy - r * .5}v${r}" stroke="#616161" stroke-width="1.6"/></g>`;
     const track = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${h / 2}" fill="#263238"/><rect class="trk" x="${x + 1.5}" y="${y + 1.5}" width="${w - 3}" height="${h - 3}" rx="${(h - 3) / 2}" fill="none" stroke="#78909C" stroke-width="2.5" stroke-dasharray="4 4"/>${[0, 1, 2, 3].map(i => `<circle cx="${x + h / 2 + i * (w - h) / 3}" cy="${y + h / 2}" r="${h * .28}" fill="#546E7A"/>`).join('')}`;
     const dust = (x, y) => `<g class="dust">${[0, .35, .7].map(d => `<circle cx="${x}" cy="${y}" r="5" fill="rgba(210,190,160,.8)" style="animation-delay:${d}s"/>`).join('')}</g>`;

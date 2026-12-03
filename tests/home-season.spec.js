@@ -1,16 +1,17 @@
 import { test, expect } from './fixtures.js';
 
-// Home's seasonal scene (public/js/home-season.js): Settings → Home Screen
-// Holiday Scene. "christmas" shows the store dressed for Christmas, with the
-// store name on its sign, in place of the road and vehicles; "off" brings
-// the vehicles back; "auto" follows the store-clock date (1 Dec – 6 Jan).
-test('the holiday scene follows the Home Screen Holiday Scene setting', async ({ page }) => {
+// Home's scenes (public/js/home-season.js): Settings → Home Screen Scene
+// (road and vehicles, or the store) for ordinary days, and Home Screen
+// Holiday Scene: "christmas" shows the store dressed for Christmas, with the
+// store name on its sign; "off" leaves the everyday scene; "auto" follows the
+// store-clock date (1 Dec – 6 Jan).
+test('the scene follows the Home Screen Scene and Holiday Scene settings', async ({ page }) => {
   const before = await page.evaluate(() => App.api('GET', '/settings'));
-  const show = async mode => page.evaluate(async m => {
-    await App.api('PUT', '/settings', { home_season_theme: m, store_name: 'Total Tools Rental and Electrical Supplies LTD' });
+  const show = async (mode, scene = 'road') => page.evaluate(async ([m, sc]) => {
+    await App.api('PUT', '/settings', { home_season_theme: m, home_scene: sc, store_name: 'Total Tools Rental and Electrical Supplies LTD' });
     await App.loadSettings();
     App.showSection('home');
-  }, mode);
+  }, [mode, scene]);
   try {
     await show('christmas');
     await expect(page.locator('.home-land.holiday .hol-scene')).toHaveCount(2); // the scene + the parked cars in front of the walkers
@@ -27,6 +28,17 @@ test('the holiday scene follows the Home Screen Holiday Scene setting', async ({
     await expect(page.locator('.home-land.holiday')).toHaveCount(0);
     await expect(page.locator('.home-veh')).toHaveCount(5);
 
+    // Everyday scene "Our store": the store, undecorated, no vehicles.
+    await show('off', 'store');
+    await expect(page.locator('.home-land.store-scene .hol-scene text')).toHaveText('TOTAL TOOLS');
+    await expect(page.locator('.home-land.holiday')).toHaveCount(0);
+    await expect(page.locator('.home-land .hol-bulb, .home-land .hol-star')).toHaveCount(0);
+    await expect(page.locator('.home-veh')).toHaveCount(0);
+    await expect(page.locator('#home-greet')).not.toContainText(/greetings|Christmas|New Year/);
+    // The holiday scene still takes over in season.
+    await show('christmas', 'store');
+    await expect(page.locator('.home-land.store-scene.holiday .hol-star')).toHaveCount(1);
+
     // auto: on in December, off in July.
     expect(await page.evaluate(() => { const real = App._homeSeasonDay; App.settings.home_season_theme = 'auto';
       App._homeSeasonDay = () => '12-10'; const dec = App._homeSeason();
@@ -34,6 +46,6 @@ test('the holiday scene follows the Home Screen Holiday Scene setting', async ({
       App._homeSeasonDay = () => '01-06'; const jan = App._homeSeason();
       App._homeSeasonDay = real; return [dec, jul, jan]; })).toEqual(['christmas', null, 'christmas']);
   } finally {
-    await page.evaluate(v => App.api('PUT', '/settings', { home_season_theme: v.season || 'auto', store_name: v.name || '' }), { season: before.home_season_theme, name: before.store_name });
+    await page.evaluate(v => App.api('PUT', '/settings', { home_season_theme: v.season || 'auto', home_scene: v.scene || 'road', store_name: v.name || '' }), { season: before.home_season_theme, scene: before.home_scene, name: before.store_name });
   }
 });
