@@ -47,11 +47,17 @@ router.post('/', requirePermission('branches'), async (req, res) => {
 });
 
 router.put('/:id', requirePermission('branches'), async (req, res) => {
-  const { name, address, city, state, zip, phone, email, manager, active, currency, is_warehouse, price_tier_percent, closed_day_grace } = req.body;
-  // The Branch Management form doesn't send is_warehouse (it's toggled from
-  // Warehouse > Locations), so an omitted value keeps the current flag.
+  const { name, address, city, state, zip, phone, email, manager, active, currency, is_warehouse, is_rental_yard, price_tier_percent, closed_day_grace } = req.body;
+  // The Branch Management form doesn't send is_warehouse / is_rental_yard
+  // (they're toggled from Warehouse > Locations), so an omitted value keeps
+  // the current flag. A location is a warehouse or a rental yard, not both.
   try {
-    await db.execute({ sql: 'UPDATE branches SET name=?,address=?,city=?,state=?,zip=?,phone=?,email=?,manager=?,active=?,currency=?,is_warehouse=COALESCE(?, is_warehouse),price_tier_percent=?,closed_day_grace=COALESCE(?, closed_day_grace) WHERE id=?', args: [name, address||null, city||null, state||null, zip||null, phone||null, email||null, manager||null, active??1, currency||null, is_warehouse === undefined ? null : (is_warehouse?1:0), parseFloat(price_tier_percent) || 0, closed_day_grace === undefined ? null : (closed_day_grace ? 1 : 0), req.params.id] });
+    const { rows: [cur] } = await db.execute({ sql: 'SELECT is_warehouse, is_rental_yard FROM branches WHERE id = ?', args: [req.params.id] });
+    if (!cur) return res.status(404).json({ error: 'Not found' });
+    const wh = is_warehouse === undefined ? Number(cur.is_warehouse || 0) : (is_warehouse ? 1 : 0);
+    const yard = is_rental_yard === undefined ? Number(cur.is_rental_yard || 0) : (is_rental_yard ? 1 : 0);
+    if (wh && yard) return res.status(400).json({ error: 'A location can be a warehouse or a rental yard, not both — remove the other mark first' });
+    await db.execute({ sql: 'UPDATE branches SET name=?,address=?,city=?,state=?,zip=?,phone=?,email=?,manager=?,active=?,currency=?,is_warehouse=?,is_rental_yard=?,price_tier_percent=?,closed_day_grace=COALESCE(?, closed_day_grace) WHERE id=?', args: [name, address||null, city||null, state||null, zip||null, phone||null, email||null, manager||null, active??1, currency||null, wh, yard, parseFloat(price_tier_percent) || 0, closed_day_grace === undefined ? null : (closed_day_grace ? 1 : 0), req.params.id] });
     const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM branches WHERE id = ?', args: [req.params.id] });
     res.json(row);
   } catch(e) {

@@ -1,7 +1,9 @@
 // POS screen: ticket, cart, Receive Payment, tax exemption, bundle upsell, checkout, receipts.
 Object.assign(App, {
   // ─── POS ──────────────────────────────────────────────────
-  // Branches the till can sell at: never a warehouse (branches.is_warehouse) —
+  // Branches the till can sell at: never a warehouse (branches.is_warehouse) or
+  // the rental yard (branches.is_rental_yard: its rentals are sold and paid at
+  // the salesperson's own location) —
   // warehouse stock is sold from a store with Get from here, which raises a
   // transfer. POST /transactions, /hold and /layaway/plans refuse a warehouse too.
   // Sales are made at the person's default branch only, even with
@@ -10,7 +12,7 @@ Object.assign(App, {
   // set keeps the full list.
   _posBranches() {
     const home = this._homeBranch();
-    return (home ? [home] : (this.currentUser?.branches || [])).filter(b => !Number(b.is_warehouse));
+    return (home ? [home] : (this.currentUser?.branches || [])).filter(b => !Number(b.is_warehouse) && !Number(b.is_rental_yard));
   },
 
   // The signed-in person's default branch (null when none is set).

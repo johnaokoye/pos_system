@@ -56,6 +56,7 @@ Object.assign(App, {
     const whCount = branches.filter(b => b.is_warehouse).length;
     el.innerHTML = `
       <p style="color:var(--text-muted);font-size:13px;margin-bottom:12px">Any active location — store or warehouse — can have zones (e.g. aisles) and bins (e.g. shelves) set up in the Zones and Bins tabs. Marking a branch as a "Warehouse" below only affects sales reporting (it's excluded from Dashboard/Reports sales figures), not bin management.</p>
+      <p style="color:var(--text-muted);font-size:13px;margin-bottom:12px">A <strong>Rental Yard</strong> holds rental equipment and issues, receives, dispatches and services it, but never sells: nothing is rung up there, and a rental of its equipment is credited to and paid at the salesperson's own location.</p>
       ${whCount > 0
         ? `<div style="margin-bottom:12px;padding:8px 14px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:13px;color:#3b82f6">
             🏭 ${whCount} warehouse location${whCount>1?'s':''} excluded from sales reporting.
@@ -69,11 +70,14 @@ Object.assign(App, {
             <td><strong>${b.name}</strong>${b.is_warehouse?' <span title="Warehouse branch" style="margin-left:4px">🏭</span>':''}</td>
             <td style="color:var(--text-muted)">${[b.city,b.state].filter(Boolean).join(', ')||'—'}</td>
             <td>${b.manager||'—'}</td>
-            <td><span class="badge ${b.is_warehouse?'badge-info':'badge-secondary'}">${b.is_warehouse?'✓ Warehouse':'Retail'}</span></td>
-            <td style="text-align:right">
-              <button class="btn btn-sm ${b.is_warehouse?'btn-danger':'btn-primary'}" onclick="App.toggleWarehouse(${b.id},${b.is_warehouse?0:1})">
+            <td><span class="badge ${b.is_warehouse||b.is_rental_yard?'badge-info':'badge-secondary'}">${b.is_warehouse?'✓ Warehouse':b.is_rental_yard?'✓ Rental Yard':'Retail'}</span></td>
+            <td style="text-align:right;white-space:nowrap">
+              ${b.is_rental_yard ? '' : `<button class="btn btn-sm ${b.is_warehouse?'btn-danger':'btn-primary'}" onclick="App.toggleWarehouse(${b.id},${b.is_warehouse?0:1})">
                 ${b.is_warehouse?'Remove Warehouse':'Mark as Warehouse'}
-              </button>
+              </button>`}
+              ${b.is_warehouse ? '' : `<button class="btn btn-sm ${b.is_rental_yard?'btn-danger':'btn-outline'}" onclick="App.toggleRentalYard(${b.id},${b.is_rental_yard?0:1})">
+                ${b.is_rental_yard?'Remove Rental Yard':'Mark as Rental Yard'}
+              </button>`}
             </td>
           </tr>`).join('')}
         </tbody>
@@ -85,6 +89,17 @@ Object.assign(App, {
     try {
       await this.api('PUT', `/branches/${id}`, { ...branch, is_warehouse: val });
       this.alert(val ? `"${branch.name}" marked as warehouse` : `Warehouse flag removed from "${branch.name}"`);
+      this.renderWhTab();
+    } catch(e) { this.alert(e.message, 'error'); }
+  },
+
+  // Branches.is_rental_yard: see the note above the Locations table.
+  async toggleRentalYard(id, val) {
+    const branch = await this.api('GET', `/branches/${id}`);
+    if (val && !confirm(`Mark "${branch.name}" as the rental yard? Nothing can be sold or paid for there; rentals of its equipment are credited to and paid at the salesperson's own location.`)) return;
+    try {
+      await this.api('PUT', `/branches/${id}`, { ...branch, is_rental_yard: val });
+      this.alert(val ? `"${branch.name}" marked as rental yard` : `Rental yard mark removed from "${branch.name}"`);
       this.renderWhTab();
     } catch(e) { this.alert(e.message, 'error'); }
   },

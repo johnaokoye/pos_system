@@ -1,5 +1,5 @@
 const express = require('express');
-const { homeBranchError } = require('../lib/branchStock');
+const { homeBranchError, rentalSalesBranch } = require('../lib/branchStock');
 const router = express.Router();
 const { db } = require('../database');
 const { requirePermission, requireAnyPermission, can } = require('../lib/permissions');
@@ -597,10 +597,11 @@ async function holdSpecialProjectRentals(tx, quote, employeeId) {
     let lines;
     try { lines = await revalidateQuoteLines(tx, { branch_id: quote.branch_id, quotationItems: group }); }
     catch(e) { throw new Error(`Can't hold the rental item on this project: ${e.message}`); }
+    const sales_branch_id = await rentalSalesBranch(tx, quote.branch_id, quote.branch_id);
     const agreement_number = await nextNumber(tx, 'rental_agreements', 'agreement_number', 'RA-', 6);
     const agreementId = await insertPendingAgreement(tx, {
       agreement_number, customer_id: quote.customer_id, employee_id: employeeId || quote.employee_id || null,
-      branch_id: quote.branch_id, due_date: parent.rental_end,
+      branch_id: quote.branch_id, sales_branch_id, due_date: parent.rental_end,
       notes: `Special Project ${quote.quote_number} — rental ${parent.rental_start} to ${parent.rental_end}`, lines,
       rate_plan: parent.rate_plan || null,
     });
@@ -1174,6 +1175,11 @@ router.post('/:id/convert', async (req, res) => {
       // Stock may have shifted since the quote was drafted — re-check now.
       // Unlike retail, rentals have no PR/purchase fallback for an
       // uncoverable shortfall, so a stock conflict here is a hard failure.
+      // Equipment at the rental yard: the sale stays with the quote's location.
+      let salesBranchId;
+      try { salesBranchId = await rentalSalesBranch(db, targetBranchId, quote.branch_id || (req.employee && req.employee.default_branch_id)); }
+      catch(e) { return res.status(400).json({ error: e.message, code: 'rental_sales_branch' }); }
+
       let lines;
       try {
         lines = await revalidateQuoteLines(db, { branch_id: targetBranchId, quotationItems: items });
@@ -1185,7 +1191,7 @@ router.post('/:id/convert', async (req, res) => {
       try {
         const agreementId = await insertPendingAgreement(tx, {
           agreement_number, customer_id: quote.customer_id, employee_id: employee_id || quote.employee_id || null,
-          branch_id: targetBranchId, due_date: quote.due_date,
+          branch_id: targetBranchId, sales_branch_id: salesBranchId, due_date: quote.due_date,
           notes: `Converted from quotation ${quote.quote_number}`, lines,
           delivery_required: quote.delivery_required, delivery_cost: quote.delivery_cost, delivery_address: quote.delivery_address,
           pickup_required: quote.pickup_required, pickup_cost: quote.pickup_cost, pickup_address: quote.pickup_address,

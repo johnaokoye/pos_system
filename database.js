@@ -4116,6 +4116,12 @@ async function _init() {
     'ALTER TABLE rental_agreements ADD COLUMN return_checkin_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE rental_agreements ADD COLUMN return_checkin_signature TEXT',
     'ALTER TABLE rental_agreements ADD COLUMN return_checkin_items TEXT',
+    // Rental yard (owner's rule, 2026-12-04): a location that holds rental
+    // equipment and issues/receives/services it but never sells. A rental of
+    // its equipment is credited and paid at the booker's own location —
+    // rental_agreements.sales_branch_id (NULL = branch_id, every older one).
+    'ALTER TABLE branches ADD COLUMN is_rental_yard INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE rental_agreements ADD COLUMN sales_branch_id INTEGER REFERENCES branches(id)',
     // Which item a handover photo shows; SKU/name snapshotted so a later swap doesn't relabel it.
     'ALTER TABLE rental_agreement_photos ADD COLUMN item_id INTEGER REFERENCES rental_agreement_items(id)',
     'ALTER TABLE rental_agreement_photos ADD COLUMN item_sku TEXT',

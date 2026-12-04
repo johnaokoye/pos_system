@@ -24,6 +24,24 @@ const fs = require('fs');
 const multer = require('multer');
 const { cloudUpload } = require('../lib/cloudinary');
 const { loadClosedDaySettings, closedDayGrace, zonedTimeToUtc } = require('../lib/closedDays');
+const { rentalSalesBranch } = require('../lib/branchStock');
+
+// Where a rental's sales are recorded and paid: its sales location, which
+// differs from branch_id only for equipment at the rental yard (owner's rule,
+// 2026-12-04 — rentalSalesBranch in lib/branchStock.js).
+const salesBranchOf = agreement => agreement.sales_branch_id || agreement.branch_id || null;
+
+// A yard rental is paid at a till at its sales location: refuses a drawer
+// session anywhere else. Nothing to check for a store rental or no till.
+async function billingDrawerError(agreement, drawerSessionId) {
+  const salesBranch = salesBranchOf(agreement);
+  if (!drawerSessionId || !salesBranch || Number(salesBranch) === Number(agreement.branch_id)) return null;
+  const { rows: [ds] } = await db.execute({ sql: `SELECT COALESCE(ds.branch_id, cd.branch_id) AS branch_id, b.name AS branch_name
+    FROM drawer_sessions ds LEFT JOIN cash_drawers cd ON cd.id = ds.drawer_id LEFT JOIN branches b ON b.id = COALESCE(ds.branch_id, cd.branch_id) WHERE ds.id = ?`, args: [drawerSessionId] });
+  if (!ds || !ds.branch_id || Number(ds.branch_id) === Number(salesBranch)) return null;
+  const { rows: [sb] } = await db.execute({ sql: 'SELECT name FROM branches WHERE id = ?', args: [salesBranch] });
+  return `${agreement.agreement_number} is billed at ${sb ? sb.name : 'its sales location'} — take the payment at a till there, not ${ds.branch_name || 'this one'}.`;
+}
 
 const localPoAttachmentDir = path.join(__dirname, '../uploads/rental-po-attachments');
 
@@ -92,7 +110,8 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       c.address as customer_address, c.city as customer_city, c.state as customer_state, c.zip as customer_zip,
       b.name as branch_name, b.address as branch_address, b.city as branch_city, b.state as branch_state, b.zip as branch_zip,
       e.first_name || ' ' || e.last_name as employee_name,
-      q.quote_number as source_quote_number, spq.quote_number as special_project_number, b.closed_day_grace as branch_closed_day_grace,
+      q.quote_number as source_quote_number, spq.quote_number as special_project_number, b.closed_day_grace as branch_closed_day_grace, COALESCE(b.is_rental_yard, 0) as branch_is_rental_yard,
+      COALESCE(ra.sales_branch_id, ra.branch_id) as billing_branch_id, sb.name as sales_branch_name, sb.address as sales_branch_address, sb.city as sales_branch_city, sb.state as sales_branch_state, sb.zip as sales_branch_zip, sb.phone as sales_branch_phone,
       co.payment_method as checkout_payment_method, co.created_at as checkout_transaction_created_at,
       se.total as settlement_total, ${checkoutCashOnlySql('co')} as checkout_cash_only, ${REFUND_REQUEST_COLS},
       dd.first_name || ' ' || dd.last_name as delivery_driver_name,
@@ -113,6 +132,7 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       FROM rental_agreements ra
       LEFT JOIN customers c ON ra.customer_id = c.id
       LEFT JOIN branches b ON ra.branch_id = b.id
+      LEFT JOIN branches sb ON sb.id = COALESCE(ra.sales_branch_id, ra.branch_id)
       LEFT JOIN employees e ON ra.employee_id = e.id
       LEFT JOIN quotations q ON q.converted_to_agreement_id = ra.id
       LEFT JOIN quotations spq ON ra.quotation_id = spq.id
@@ -128,7 +148,9 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       WHERE 1=1`;
     const params = [];
     if (customer_id) { sql += ' AND ra.customer_id = ?'; params.push(customer_id); }
-    if (branch_id) { sql += ' AND ra.branch_id = ?'; params.push(branch_id); }
+    // A location sees the rentals its equipment is on and the ones it sold
+    // (a store's rentals of rental-yard equipment).
+    if (branch_id) { sql += ' AND (ra.branch_id = ? OR ra.sales_branch_id = ?)'; params.push(branch_id, branch_id); }
     if (view === 'overdue') { sql += " AND ra.status = 'active' AND ra.due_date < " + storeTodaySql(); }
     else if (view === 'active') { sql += " AND ra.status = 'active'"; }
     // Physically returned (item's back in stock) but the balance owed on a
@@ -285,7 +307,8 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       se.transaction_number as settlement_transaction_number, se.total as settlement_total, ${checkoutCashOnlySql('co')} as checkout_cash_only, ${REFUND_REQUEST_COLS},
       se.subtotal as settlement_subtotal, se.tax_amount as settlement_tax_amount, se.payment_method as settlement_payment_method, se.amount_tendered as settlement_amount_tendered, se.change_amount as settlement_change_amount, se.created_at as settlement_created_at,
       q.id as source_quote_id, q.quote_number as source_quote_number, qe.first_name || ' ' || qe.last_name as quote_created_by,
-      spq.quote_number as special_project_number, b.closed_day_grace as branch_closed_day_grace,
+      spq.quote_number as special_project_number, b.closed_day_grace as branch_closed_day_grace, COALESCE(b.is_rental_yard, 0) as branch_is_rental_yard,
+      COALESCE(ra.sales_branch_id, ra.branch_id) as billing_branch_id, sb.name as sales_branch_name, sb.address as sales_branch_address, sb.city as sales_branch_city, sb.state as sales_branch_state, sb.zip as sales_branch_zip, sb.phone as sales_branch_phone,
       dd.first_name || ' ' || dd.last_name as delivery_driver_name,
       pd.first_name || ' ' || pd.last_name as pickup_driver_name,
       op.first_name || ' ' || op.last_name as operator_name,
@@ -300,6 +323,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       FROM rental_agreements ra
       LEFT JOIN customers c ON ra.customer_id = c.id
       LEFT JOIN branches b ON ra.branch_id = b.id
+      LEFT JOIN branches sb ON sb.id = COALESCE(ra.sales_branch_id, ra.branch_id)
       LEFT JOIN employees e ON ra.employee_id = e.id
       LEFT JOIN transactions co ON ra.checkout_transaction_id = co.id
       LEFT JOIN transactions se ON ra.settlement_transaction_id = se.id
@@ -489,6 +513,11 @@ router.post('/agreements', requirePermission('rentals_checkout'), async (req, re
       await assertNoUnpaidRentalReturns(db, customer);
     } catch(e) { return res.status(400).json({ error: e.message }); }
 
+    // Renting from the rental yard: the sale is the booker's location's.
+    let sales_branch_id;
+    try { sales_branch_id = await rentalSalesBranch(db, branch_id, req.employee ? req.employee.default_branch_id : null); }
+    catch(e) { return res.status(400).json({ error: e.message, code: 'rental_sales_branch' }); }
+
     let lines;
     try {
       lines = await buildRentalLines(db, { branch_id, items });
@@ -512,7 +541,7 @@ router.post('/agreements', requirePermission('rentals_checkout'), async (req, re
       // cashier charges for them at checkout) — only WHO does the delivery/
       // operating (driver_id/operator_id) is deferred, to issue/return time.
       const agreementId = await insertPendingAgreement(tx, {
-        agreement_number, customer_id, employee_id, branch_id, due_date, notes, lines,
+        agreement_number, customer_id, employee_id, branch_id, sales_branch_id, due_date, notes, lines,
         delivery_required: delivery_required ? 1 : 0, delivery_cost: delivery_required ? parseFloat(delivery_cost || 0) : 0,
         delivery_address: delivery_required ? (delivery_address || null) : null,
         pickup_required: pickup_required ? 1 : 0, pickup_cost: pickup_required ? parseFloat(pickup_cost || 0) : 0,
@@ -555,6 +584,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     if (!agreement) return res.status(404).json({ error: 'Not found' });
     if (agreement.status !== 'pending') return res.status(400).json({ error: `This agreement is ${agreement.status}, not awaiting checkout` });
+    { const drawerErr = await billingDrawerError(agreement, drawer_session_id); if (drawerErr) return res.status(400).json({ error: drawerErr, code: 'billing_location' }); }
     if (agreement.quotation_id) {
       const { rows: [sp] } = await db.execute({ sql: 'SELECT quote_number FROM quotations WHERE id = ?', args: [agreement.quotation_id] });
       return res.status(400).json({ error: `This rental is billed on Special Project ${sp ? sp.quote_number : ''} — it's paid with the project invoice at the POS, not on its own.` });
@@ -697,7 +727,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
     const tx = await db.transaction('write');
     let committed = false;
     try {
-      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,discount_pre_tax,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,1,?)`, args: [transaction_number, agreement.customer_id, finalizeEmployeeId || null, agreement.customer_id, agreement.branch_id, drawer_session_id || null, rentalSubtotal + depositTotal + serviceFeesTotal, taxAmount, discountAmount, total, method, tendered, changeAmt, `Rental checkout ${agreement.agreement_number}`, 'pos', approvalCode, depositTotal] });
+      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,discount_pre_tax,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,1,?)`, args: [transaction_number, agreement.customer_id, finalizeEmployeeId || null, agreement.customer_id, salesBranchOf(agreement), drawer_session_id || null, rentalSubtotal + depositTotal + serviceFeesTotal, taxAmount, discountAmount, total, method, tendered, changeAmt, `Rental checkout ${agreement.agreement_number}`, 'pos', approvalCode, depositTotal] });
       const checkoutTxId = Number(txResult.lastInsertRowid);
       // Per-leg rows are what drawer reconciliation and the tender reports
       // sum for a split sale (single-method checkouts fall back to
@@ -2225,6 +2255,7 @@ router.patch('/agreements/:id/cancel', requirePermission('rentals_returns'), asy
       FROM rental_agreements ra
       LEFT JOIN customers c ON ra.customer_id = c.id
       LEFT JOIN branches b ON ra.branch_id = b.id
+      LEFT JOIN branches sb ON sb.id = COALESCE(ra.sales_branch_id, ra.branch_id)
       LEFT JOIN employees e ON ra.employee_id = e.id
       LEFT JOIN employees ce ON ra.cancelled_by = ce.id
       LEFT JOIN transactions co ON ra.checkout_transaction_id = co.id
@@ -2304,6 +2335,9 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
     if (!agreement) return res.status(404).json({ error: 'Not found' });
     if (agreement.status !== 'active') return res.status(400).json({ error: `Cannot return items on a ${agreement.status} agreement` });
     if (agreement.is_paused) return res.status(400).json({ error: 'This rental is currently paused — resume it before processing a return' });
+    // A yard rental's settlement belongs to its sales location's till: a
+    // drawer open anywhere else (the yard has none) isn't put on it.
+    const settleDrawerId = (await billingDrawerError(agreement, drawer_session_id)) ? null : (drawer_session_id || null);
 
     // The security guard's sign-in is a chain-of-custody check applied to
     // every return, regardless of pickup. The driver select/signature, on
@@ -2524,7 +2558,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       if (!needsCashierHold) {
         const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
         const method = checkoutIsCredit ? 'credit' : (settlementAmount >= 0 ? (payment_method || 'cash') : 'refund');
-        const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, agreement.branch_id, drawer_session_id || null, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0)] });
+        const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, salesBranchOf(agreement), settleDrawerId, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0)] });
         settlementTxId = Number(settleResult.lastInsertRowid);
 
         if (durationAdjustmentTotal !== 0) {
@@ -2614,6 +2648,7 @@ router.patch('/agreements/:id/collect-balance', (req, res, next) => {
 
     const balance = parseFloat((agreement.damage_fee_total + agreement.duration_adjustment_total - agreement.deposit_total + agreement.tax_adjustment_total + (agreement.service_adjustment_total || 0)).toFixed(2));
     if (balance <= 0) return res.status(400).json({ error: 'No balance is due on this rental' });
+    { const drawerErr = await billingDrawerError(agreement, drawer_session_id); if (drawerErr) return res.status(400).json({ error: drawerErr, code: 'billing_location' }); }
 
     // Split tender — same leg shape and Charge Account exclusion as checkout
     // above. The balance is fixed at return time, so no drift to allow for.
@@ -2634,7 +2669,7 @@ router.patch('/agreements/:id/collect-balance', (req, res, next) => {
       const changeAmt = tenderLegs ? 0 : Math.max(0, parseFloat((tendered - balance).toFixed(2)));
       const approvalCode = tenderLegs && tenderLegs.length === 1 ? tenderLegs[0].approval_code : null;
       const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
-      const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, employee_id || agreement.employee_id, agreement.customer_id, branch_id || agreement.branch_id, drawer_session_id || null, parseFloat((balance - agreement.tax_adjustment_total).toFixed(2)), agreement.tax_adjustment_total, balance, method, tendered, changeAmt, `Rental settlement ${agreement.agreement_number}`, 'pos', approvalCode, -(agreement.deposit_total || 0)] });
+      const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, employee_id || agreement.employee_id, agreement.customer_id, agreement.sales_branch_id && Number(agreement.sales_branch_id) !== Number(agreement.branch_id) ? agreement.sales_branch_id : (branch_id || agreement.branch_id), drawer_session_id || null, parseFloat((balance - agreement.tax_adjustment_total).toFixed(2)), agreement.tax_adjustment_total, balance, method, tendered, changeAmt, `Rental settlement ${agreement.agreement_number}`, 'pos', approvalCode, -(agreement.deposit_total || 0)] });
       settlementTxId = Number(settleResult.lastInsertRowid);
       if (tenderLegs) {
         for (const leg of tenderLegs) {

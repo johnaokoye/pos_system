@@ -8,7 +8,7 @@ Object.assign(App, {
   _reportBranchOptions(branches, selected) {
     const list = (branches || []).filter(b => b.active);
     const sorted = [...list.filter(b => !Number(b.is_warehouse)), ...list.filter(b => Number(b.is_warehouse))];
-    return sorted.map(b => `<option value="${b.id}"${String(selected ?? '') === String(b.id) ? ' selected' : ''}>${this.escapeAttr(b.name)}${Number(b.is_warehouse) ? ' (Warehouse)' : ''}</option>`).join('');
+    return sorted.map(b => `<option value="${b.id}"${String(selected ?? '') === String(b.id) ? ' selected' : ''}>${this.escapeAttr(b.name)}${Number(b.is_warehouse) ? ' (Warehouse)' : ''}${Number(b.is_rental_yard) ? ' (Rental Yard)' : ''}</option>`).join('');
   },
   // ─── Reports hub: Marketing / Sales / Accounts ─────────────────────────
   // The Sales and Accounts categories currently just point at the existing

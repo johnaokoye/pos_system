@@ -1531,9 +1531,7 @@ Object.assign(App, {
     catch(e) { win.close(); this.alert(e.message, 'error'); return; }
 
     const storeName = this.settings.store_name || 'My Store';
-    const addressLine = a.branch_address || this.settings.store_address || '';
-    const cityLine = a.branch_address ? `${a.branch_city ? ', ' + a.branch_city : ''}${a.branch_state ? ' ' + a.branch_state : ''}${a.branch_zip ? ' ' + a.branch_zip : ''}` : '';
-    const phoneLine = a.branch_phone || this.settings.store_phone || '';
+    const { name: hdrName, addressLine, cityLine, phoneLine, equipmentLine } = this._rentalPrintHeader(a);
     const footer = this._receiptFooterHtml('Thank you for your business!');
     const isReturned = a.status === 'returned';
 
@@ -1634,9 +1632,10 @@ Object.assign(App, {
     <div class="header">
       <div class="store">
         ${this._printLogoTag(50)}
-        ${a.branch_name ? `<h1>${a.branch_name}</h1>` : ''}
+        ${hdrName ? `<h1>${hdrName}</h1>` : ''}
         ${addressLine ? `<div>${addressLine}${cityLine}</div>` : ''}
         ${phoneLine ? `<div>${phoneLine}</div>` : ''}
+        ${equipmentLine ? `<div style="margin-top:2px">${equipmentLine}</div>` : ''}
       </div>
       <div class="doc-title">RENTAL TAX INVOICE</div>
     </div>
@@ -1706,7 +1705,8 @@ Object.assign(App, {
           </div>
           <div class="input-row" style="margin-bottom:10px">
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Customer</label><div>${a.customer_name||'—'}</div></div>
-            <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Branch</label><div>${a.branch_name||'—'}</div></div>
+            <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">${this._rentalBilledElsewhere(a) ? 'Equipment At' : 'Branch'}</label><div>${a.branch_name||'—'}</div></div>
+            ${this._rentalBilledElsewhere(a) ? `<div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Billed At</label><div>${this.escapeAttr(a.sales_branch_name || '—')}</div></div>` : ''}
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Checkout Date</label><div>${notYetIssued ? `<span style="color:var(--text-muted)">${a.status==='pending'?'Awaiting checkout':'Awaiting issue'}</span>` : this.fmtDate(a.checkout_date)}</div></div>
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Due Date</label><div>${this.fmtDate(a.due_date)}${a.closed_day_grace ? `<div style="font-size:11px;color:var(--primary)">${this._closedDayGraceNote(a)}</div>` : ''}</div></div>
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Duration</label><div>${notYetIssued ? `<span style="color:var(--text-muted)">${a.status==='pending'?'TBD at checkout':'Clock starts on issue'}</span>` : this.rentalDurationLabel(a.checkout_date, a.due_date, a.returned_at)}</div></div>
@@ -2327,9 +2327,7 @@ Object.assign(App, {
   async printRentalDeliveryNote(id) {
     const a = await this.api('GET', `/rentals/agreements/${id}`);
     const storeName = this.settings.store_name || 'My Store';
-    const addressLine = a.branch_address || this.settings.store_address || '';
-    const cityLine = a.branch_address ? `${a.branch_city ? ', ' + a.branch_city : ''}${a.branch_state ? ' ' + a.branch_state : ''}${a.branch_zip ? ' ' + a.branch_zip : ''}` : '';
-    const phoneLine = a.branch_phone || this.settings.store_phone || '';
+    const { name: hdrName, addressLine, cityLine, phoneLine, equipmentLine } = this._rentalPrintHeader(a);
 
     const custAddressParts = [a.customer_address, [a.customer_city, a.customer_state, a.customer_zip].filter(Boolean).join(' ')].filter(Boolean);
     const deliverTo = a.delivery_address || custAddressParts.join(', ') || '—';
@@ -2367,9 +2365,10 @@ Object.assign(App, {
     <div class="header">
       <div class="store">
         ${this._printLogoTag(50)}
-        ${a.branch_name ? `<h1>${a.branch_name}</h1>` : ''}
+        ${hdrName ? `<h1>${hdrName}</h1>` : ''}
         ${addressLine ? `<div>${addressLine}${cityLine}</div>` : ''}
         ${phoneLine ? `<div>${phoneLine}</div>` : ''}
+        ${equipmentLine ? `<div style="margin-top:2px">${equipmentLine}</div>` : ''}
       </div>
       <div class="doc-title">DELIVERY NOTE</div>
     </div>
@@ -2538,6 +2537,7 @@ Object.assign(App, {
           <div id="rc-customer-info"></div>
           <div id="rc-unpaid-warning" style="display:none;margin-top:6px"></div>
           <p style="font-size:11px;color:var(--text-muted);margin-top:-6px">Item availability below reflects stock at the selected location.</p>
+          <div id="rc-yard-note">${this._rentalYardNoteHtml(defaultBranch?.id)}</div>
           <div class="form-group"><label>Due Date *</label>
             <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
               <input type="date" id="rc-duedate" value="${tomorrow}" oninput="App._onRentalDueDateChange()" style="flex:1;min-width:150px">
@@ -3133,8 +3133,47 @@ Object.assign(App, {
   // every existing line's availability numbers in place (keeping whatever
   // item/qty the user already picked). A line's item is cleared if it isn't
   // available at the newly-selected branch.
+  // Renting from the rental yard (branches.is_rental_yard): the equipment is
+  // issued, returned and serviced there, but the sale is credited to and paid
+  // at the booker's default location — refused when that's the yard itself
+  // (rentalSalesBranch in lib/branchStock.js).
+  _rentalYardNoteHtml(branchId) {
+    const branches = this.currentUser?.branches || [];
+    const b = branches.find(x => String(x.id) === String(branchId));
+    if (!b || !Number(b.is_rental_yard)) return '';
+    const home = this._homeBranch();
+    if (!home || Number(home.is_rental_yard) || Number(home.is_warehouse)) {
+      return `<div style="font-size:12px;margin:6px 0;padding:8px 12px;background:rgba(245,158,11,0.08);border-left:3px solid #d97706;border-radius:4px;color:#b45309">Rentals from ${this.escapeAttr(b.name)} are booked by a salesperson at one of the stores and credited to their location. ${home ? `Your default location is ${this.escapeAttr(home.name)}, so you can't book one.` : 'Set a default branch first.'}</div>`;
+    }
+    return `<div style="font-size:12px;margin:6px 0;padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px">Equipment from <strong>${this.escapeAttr(b.name)}</strong>: it's issued, returned and serviced there. The sale is credited to <strong>${this.escapeAttr(home.name)}</strong>, and the customer pays at a till there.</div>`;
+  },
+
+  // The printed agreement/invoice header: the location that bills it (a
+  // rental-yard rental's sales location) with a line naming where the
+  // equipment is issued and returned.
+  _rentalPrintHeader(a) {
+    const yard = this._rentalBilledElsewhere(a);
+    const p = yard ? 'sales_branch_' : 'branch_';
+    const addr = a[p + 'address'];
+    return {
+      name: yard ? a.sales_branch_name : a.branch_name,
+      addressLine: addr || this.settings.store_address || '',
+      cityLine: addr ? `${a[p + 'city'] ? ', ' + a[p + 'city'] : ''}${a[p + 'state'] ? ' ' + a[p + 'state'] : ''}${a[p + 'zip'] ? ' ' + a[p + 'zip'] : ''}` : '',
+      phoneLine: a[p + 'phone'] || this.settings.store_phone || '',
+      equipmentLine: yard ? `Equipment issued &amp; returned at ${this.escapeAttr(a.branch_name || '')}${a.branch_address ? `, ${this.escapeAttr(a.branch_address)}${a.branch_city ? ', ' + this.escapeAttr(a.branch_city) : ''}` : ''}` : '',
+    };
+  },
+
+  // An agreement whose equipment is at the rental yard and whose sale belongs
+  // to another location (rental_agreements.sales_branch_id).
+  _rentalBilledElsewhere(a) {
+    return !!(a && a.billing_branch_id && a.branch_id && String(a.billing_branch_id) !== String(a.branch_id));
+  },
+
   async _refreshRentalCheckoutBranch() {
     const branchId = document.getElementById('rc-branch')?.value;
+    const yardNote = document.getElementById('rc-yard-note');
+    if (yardNote) yardNote.innerHTML = this._rentalYardNoteHtml(branchId);
     const all = branchId ? await this.api('GET', `/products?is_rental=1&active=1&branch_id=${branchId}`) : [];
     this._rentalProducts = all.filter(p => (p.stock_qty - (p.rental_outstanding_qty||0)) > 0);
     if (!document.getElementById('rc-branch')) return;

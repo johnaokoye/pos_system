@@ -29,7 +29,7 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
     const { rows: byDay } = await db.execute({ sql: `SELECT ${sd('created_at')} as date, COUNT(*) as transactions, SUM(${sale}) as sales FROM transactions WHERE status='completed' AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf} GROUP BY ${sd('created_at')} ORDER BY date`, args: [s, e, ...bp] });
     // Deposits on their own: taken at checkout, released at return (part
     // applied to charges, the rest owed back) and refunds paid out.
-    const rbf = branch_id ? ' AND ra.branch_id = ?' : '';
+    const rbf = branch_id ? ' AND COALESCE(ra.sales_branch_id, ra.branch_id) = ?' : '';
     const { rows: [dep] } = await db.execute({ sql: `SELECT
         COALESCE(SUM(CASE WHEN rental_deposit > 0 THEN rental_deposit END), 0) as taken,
         COALESCE(SUM(CASE WHEN rental_deposit < 0 THEN -rental_deposit END), 0) as released,
@@ -1623,11 +1623,13 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
     const s = start || storeDay(Date.now() - 30 * 86400000);
     const e = end || storeToday();
     const dateExpr = basis === 'settled' ? 'ra.returned_at' : 'COALESCE(co.created_at, ra.created_at)';
-    const bf = branch_id ? ' AND ra.branch_id = ?' : '';
+    // Deposits are money: by the location the rental was billed at (a
+    // rental-yard rental's sales location), not where the equipment is.
+    const bf = branch_id ? ' AND COALESCE(ra.sales_branch_id, ra.branch_id) = ?' : '';
     const bp = branch_id ? [branch_id] : [];
 
     const { rows } = await db.execute({
-      sql: `SELECT ra.id, ra.agreement_number, ra.status, ra.branch_id, b.name as branch_name,
+      sql: `SELECT ra.id, ra.agreement_number, ra.status, COALESCE(ra.sales_branch_id, ra.branch_id) as branch_id, b.name as branch_name,
               c.first_name || ' ' || c.last_name as customer_name, c.customer_number,
               ra.deposit_total, ra.credit_note_amount, ra.deposit_return_method, ra.deposit_return_reference,
               ra.settlement_transaction_id, ra.returned_at, ra.damage_fee_total,
@@ -1637,7 +1639,7 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
             LEFT JOIN transactions co ON ra.checkout_transaction_id = co.id
             LEFT JOIN transactions se ON ra.settlement_transaction_id = se.id
             LEFT JOIN customers c ON ra.customer_id = c.id
-            LEFT JOIN branches b ON ra.branch_id = b.id
+            LEFT JOIN branches b ON b.id = COALESCE(ra.sales_branch_id, ra.branch_id)
             WHERE ra.status IN ('awaiting_issue', 'active', 'returned') AND ra.deposit_total > 0
               AND date(${dateExpr}) BETWEEN date(?) AND date(?)${bf}
             ORDER BY ${dateExpr} DESC`,
