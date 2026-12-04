@@ -2410,7 +2410,7 @@ Object.assign(App, {
         <div class="stats-grid" style="padding:10px">
           <div class="stat-card"><div class="stat-label">Deposits Taken</div><div class="stat-value">${this.fmt(sales.deposits.taken)}</div></div>
           <div class="stat-card"><div class="stat-label">Applied to Charges</div><div class="stat-value">${this.fmt(sales.deposits.applied_to_charges)}</div><div class="stat-sub">extra time, damage, pickup — counted as sales</div></div>
-          <div class="stat-card"><div class="stat-label">Refund Due at Return</div><div class="stat-value">${this.fmt(sales.deposits.refund_due)}</div></div>
+          <div class="stat-card"><div class="stat-label">Refund Due at Return</div><div class="stat-value">${this.fmt(sales.deposits.refund_due)}</div>${sales.deposits.fee_refund > 0 ? `<div class="stat-sub">incl. ${this.fmt(sales.deposits.fee_refund)} rental fee credited back (returned early)</div>` : ''}</div>
           <div class="stat-card"><div class="stat-label">Refunds Paid Out</div><div class="stat-value">${this.fmt(sales.deposits.refunded)}</div><div class="stat-sub">${sales.deposits.refunds} refund${sales.deposits.refunds === 1 ? '' : 's'}</div></div>
         </div>
       </div>` : ''}

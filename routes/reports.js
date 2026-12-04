@@ -33,7 +33,8 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
     const { rows: [dep] } = await db.execute({ sql: `SELECT
         COALESCE(SUM(CASE WHEN rental_deposit > 0 THEN rental_deposit END), 0) as taken,
         COALESCE(SUM(CASE WHEN rental_deposit < 0 THEN -rental_deposit END), 0) as released,
-        COALESCE(SUM(CASE WHEN rental_deposit < 0 AND total < 0 THEN -total END), 0) as refund_due
+        COALESCE(SUM(CASE WHEN rental_deposit < 0 AND total < 0 THEN -total END), 0) as refund_due,
+        COALESCE(SUM(CASE WHEN rental_deposit < 0 AND total < 0 THEN MIN(-total, -rental_deposit) END), 0) as deposit_back
       FROM transactions WHERE status='completed' AND rental_deposit != 0 AND ${sd('created_at')} BETWEEN date(?) AND date(?)${bf}`, args: [s, e, ...bp] });
     // Refunds paid out: money (cash / bank transfer) by when it was paid, plus
     // store credit by when the credit note was issued — a refund can be split.
@@ -44,7 +45,7 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
         SELECT ra.credit_note_amount FROM rental_agreements ra WHERE ra.credit_note_amount > 0
           AND ${sd('ra.credit_note_issued_at')} BETWEEN date(?) AND date(?)${rbf})`, args: [s, e, ...bp, s, e, ...bp] });
     const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
-    const deposits = { taken: r2(dep.taken), released: r2(dep.released), applied_to_charges: r2(dep.released - dep.refund_due), refund_due: r2(dep.refund_due), refunded: r2(paid.refunded), refunds: Number(paid.refunds) || 0 };
+    const deposits = { taken: r2(dep.taken), released: r2(dep.released), applied_to_charges: r2(dep.released - dep.deposit_back), refund_due: r2(dep.refund_due), fee_refund: r2(dep.refund_due - dep.deposit_back), refunded: r2(paid.refunded), refunds: Number(paid.refunds) || 0 };
     // Sums per-leg amounts from transaction_payments (so a split-tender
     // sale's cash portion and card portion land in separate buckets),
     // falling back to the whole transaction total for any transaction with

@@ -1270,11 +1270,14 @@ Object.assign(App, {
       this.api('GET', '/rentals/agreements?view=returned'),
       this.api('GET', '/rentals/deposits/summary').catch(() => null),
     ]);
-    // Held first, then partially applied, fully applied, fully refunded
-    // (no-deposit rentals last); newest first within each.
+    // Held first, then returned rentals with a refund still to pay (whatever
+    // their deposit status — an early return's refund can exceed the
+    // deposit, which reads Fully Refunded), then partially applied, fully
+    // applied, fully refunded (no-deposit rentals last); newest first within each.
     const order = Object.keys(this._depositStateLabels);
+    const rank = a => a.status !== 'returned' ? 0 : a.deposit_refund_remaining > 0 ? 1 : 2 + order.indexOf(this._depositState(a));
     const agreements = [...awaitingIssue, ...active, ...returned].sort((a, b) =>
-      (order.indexOf(this._depositState(a)) - order.indexOf(this._depositState(b))) || (new Date(b.created_at) - new Date(a.created_at)));
+      (rank(a) - rank(b)) || (new Date(b.created_at) - new Date(a.created_at)));
     this._rentalDepositsAll = agreements;
     if (!document.getElementById('rental-deposits-content')) return;
 
