@@ -1138,6 +1138,19 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       if (limitError) return res.status(400).json({ error: limitError });
     }
 
+    // A discounted sale can't be paid by credit card, alone or as a split leg
+    // (owner's rule, 2026-12-05). Every discount counts — line discounts and
+    // the ticket discount (cashier, promotion, discount card / customer
+    // category, staff, a quote's) — but not an exchange's return credit, which
+    // is money already paid. Website orders (API key) are paid online.
+    if (!req.apiKey) {
+      const discounted = processedItems.some(p => p.discount > 0) || (!source_return_id && disc > 0.004);
+      const methods = tenderLegs ? tenderLegs.map(l => l.payment_method) : [method];
+      if (discounted && methods.includes('credit_card')) {
+        return res.status(400).json({ code: 'discount_no_credit_card', error: "A discounted sale can't be paid by credit card. Take another payment method, or remove the discount." });
+      }
+    }
+
     // Staff purchases: cash only, never rung up by the employee themselves,
     // staff discount only, and within their limit for the period.
     if (staff) {

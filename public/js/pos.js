@@ -638,7 +638,9 @@ Object.assign(App, {
         <div class="modal-body">
           <div class="payment-btns" style="grid-template-columns:1fr 1fr 1fr;">
             <button class="pay-btn pay-cash" onclick="App.closeModal();App.processPayment('cash')"><span>💵</span> Cash<span>Exact / Change</span></button>
-            <button class="pay-btn pay-credit-card" onclick="App.closeModal();App.processPayment('credit_card')"><span>💳</span> Credit Card<span>Credit</span></button>
+            ${this._posTicketDiscounted()
+              ? `<button class="pay-btn pay-credit-card" disabled style="opacity:.45;cursor:not-allowed" title="A discounted sale can't be paid by credit card"><span>💳</span> Credit Card<span>Not on a discount</span></button>`
+              : `<button class="pay-btn pay-credit-card" onclick="App.closeModal();App.processPayment('credit_card')"><span>💳</span> Credit Card<span>Credit</span></button>`}
             <button class="pay-btn pay-debit-card" onclick="App.closeModal();App.processPayment('debit_card')"><span>🏧</span> Debit Card<span>Debit</span></button>
             <button class="pay-btn pay-check" onclick="App.closeModal();App.processPayment('check')"><span>🏦</span> Check<span>Personal / Business</span></button>
             <button class="pay-btn" style="background:#9C27B0;color:#fff;" onclick="App.closeModal();App.processPayment('credit')"><span>🧾</span> Credit<span>Charge Account</span></button>
@@ -2275,6 +2277,21 @@ Object.assign(App, {
     return true;
   },
 
+  // A discounted sale can't be paid by credit card, alone or as a split leg
+  // (owner's rule, 2026-12-05; POST /transactions refuses it too). Every
+  // discount counts — line discounts and the ticket discount (cashier,
+  // promotion, discount card / customer category, staff, a quote's) — but not
+  // an exchange's return credit.
+  _posTicketDiscounted() {
+    if (this.cart.some(i => i.discountPercent > 0 || i.discountFixed > 0)) return true;
+    if (this._returnCredit) return false;
+    return this.getCartTotals().discount > 0.004;
+  },
+
+  _discountNoCreditCardText() {
+    return "A discounted sale can't be paid by credit card. Take another payment method, or remove the discount.";
+  },
+
   async processPayment(method) {
     // One sale at a time — a second click while the first is still saving
     // would charge the ticket twice.
@@ -2287,6 +2304,7 @@ Object.assign(App, {
       const minErr = this._discountMinPurchaseError();
       if (minErr) { this.alert(`${minErr} Remove the discount or add to the ticket.`, 'error'); return; }
     }
+    if (method === 'credit_card' && this._posTicketDiscounted()) { this.alert(this._discountNoCreditCardText(), 'error'); return; }
     if (!await this._staffPurchaseCheck(method)) return;
     if (!await this._salespersonReminder()) return;
     if (!await this._ticketDiscountApproved()) return;
@@ -2346,7 +2364,7 @@ Object.assign(App, {
       giftMe = await this.showGiftMeModal(total);
       if (!giftMe) return;
       if (total - giftMe.amount > 0.005) {
-        const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true, rows: [{ method: 'gift_me', amount: giftMe.amount, card_number: giftMe.card_number, reference: giftMe.reference }] });
+        const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [], rows: [{ method: 'gift_me', amount: giftMe.amount, card_number: giftMe.card_number, reference: giftMe.reference }] });
         if (!splitResult) return;
         splitTenders = splitResult.tenders;
         splitForeignCash = splitResult.foreignCash;
@@ -2354,7 +2372,7 @@ Object.assign(App, {
         method = 'split';
       }
     } else if (method === 'split') {
-      const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true });
+      const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [] });
       if (!splitResult) return;
       splitTenders = splitResult.tenders;
       splitForeignCash = splitResult.foreignCash;

@@ -62,10 +62,12 @@ test('staff purchases: 15% off, cash or card, not your own, within the limit', a
   const after = (await api(page, 'GET', `/customers/${custId}`)).staff_purchase;
   expect(after.used).toBe(85);
   expect(after.remaining).toBe(115);
-  // A card payment is fine.
-  const s2 = await sell(1, { payment_method: 'credit_card', approval_code: '4321', amount_tendered: undefined });
+  // A debit card is fine; a credit card isn't, because the staff discount is a
+  // discount (owner's rule: no credit card on a discounted sale).
+  expect(await attempt(page, 'POST', '/transactions', { customer_id: custId, items: [{ product_id: p.id, quantity: 1 }], branch_id: 1, employee_id: 1, payment_method: 'credit_card', approval_code: '4321' })).toContain("can't be paid by credit card");
+  const s2 = await sell(1, { payment_method: 'debit_card', approval_code: '4321', amount_tendered: undefined });
   expect(s2.total).toBe(85);
-  expect(s2.payment_method).toBe('credit_card');
+  expect(s2.payment_method).toBe('debit_card');
 
   // The employee can't ring up their own staff purchase.
   const ctx = await request.newContext({ baseURL: process.env.POS_TEST_URL });
