@@ -43,6 +43,7 @@ Object.assign(App, {
       <div class="section-header"><h2>Sales Reports</h2></div>
       ${this._reportButtonCard('Sales by Branch &amp; Department', 'Total sales per branch, broken down into Retail, Rental, Work Orders, and Special Projects.', 'App.showSalesByDepartmentReport()')}
       ${this._reportButtonCard('Hourly Sales by Day', 'For each day of the week, sales and tickets in every hour of the day, with average revenue per ticket — to see when the store is busiest.', 'App.showHourlySalesReport()')}
+      ${this._reportButtonCard('Discounts as a % of Sales', 'How much of sales is given away in discounts — overall and by kind (cashier line and ticket discounts, promotions, discount cards, staff, quotes), over time, by location, cashier and category, with the largest discounts.', 'App.showDiscountsReport()')}
       ${this._reportButtonCard('Staff Purchases', 'Everything employees bought on their staff accounts — by employee (with where each stands on their limit), payment, branch, cashier and day, top items, every transaction and the returns on them.', 'App.showStaffSalesReport()')}
       ${this._reportButtonCard('Online Sales', 'Orders from the website and WooCommerce — by channel, branch, fulfillment status and day, with top-selling products.', 'App.showOnlineSalesReport()')}
       ${this._reportButtonCard('Salesperson Leaderboard', 'Quotes created/converted, win rate, and total credited sales per salesperson.', 'App.showSalesLeaderboardReport()')}
@@ -2308,6 +2309,97 @@ Object.assign(App, {
         </table></div>
       </div>
       <p style="font-size:11px;color:var(--text-muted);margin-top:10px">A customer is one completed sale (ticket), walk-ins included; voided sales and held tickets aren't counted. <strong>Named</strong> = different customers on account that day; <strong>Walk-in</strong> = tickets with no customer; <strong>First-Time</strong> = customers whose first ever purchase was that day. Avg / Day counts every day in the period, Avg / Trading Day only days with sales (so closed days don't pull it down). Revenue is before returns, and rental deposits aren't counted as sales. Days on the store clock. A green bar = at or above the trading-day average.</p>`;
+  },
+
+  // ─── Discounts as a % of Sales ──────────────────────────────────────────
+  // GET /reports/discounts — gross sales before discounts vs the discounts
+  // given (line + ticket; an exchange's return credit isn't one).
+
+  async showDiscountsReport() {
+    const branches = await this.api('GET', '/branches').catch(() => []);
+    const filters = `
+      <select id="dsr-range" onchange="App._applyDiscountsRange()" style="width:150px">
+        <option value="this_month">This month</option><option value="last_month">Last month</option><option value="this_week">This week</option>
+        <option value="last_3_months">Last 3 months</option><option value="this_quarter">This quarter</option>
+        <option value="last_12_months">Last 12 months</option><option value="this_year">This year</option><option value="last_year">Last year</option>
+        <option value="custom">Custom</option>
+      </select>
+      <input type="date" id="dsr-start" style="width:145px" onchange="document.getElementById('dsr-range').value='custom'">
+      <span>to</span>
+      <input type="date" id="dsr-end" style="width:145px" onchange="document.getElementById('dsr-range').value='custom'">
+      <select id="dsr-branch" style="width:170px"><option value="">All Locations</option>${this._reportBranchOptions(branches)}</select>
+      <select id="dsr-period" style="width:140px" title="Group the trend by"><option value="">Auto</option><option value="day">By day</option><option value="week">By week</option><option value="month">By month</option></select>`;
+    this._showReportModal('Discounts as a % of Sales', filters, 'loadDiscountsReport');
+    const modal = document.querySelector('#rpt-modal-content')?.closest('.modal');
+    if (modal) { modal.style.setProperty('max-width', 'min(1300px, 96vw)'); modal.style.setProperty('width', '96vw'); modal.querySelector('.modal-body')?.style.setProperty('max-height', '82vh'); }
+  },
+
+  _applyDiscountsRange() {
+    const r = this._supplierSalesRanges()[document.getElementById('dsr-range')?.value];
+    if (!r) return;
+    document.getElementById('dsr-start').value = r[0];
+    document.getElementById('dsr-end').value = r[1];
+  },
+
+  async loadDiscountsReport() {
+    const startEl = document.getElementById('dsr-start');
+    if (!startEl) return;
+    if (!startEl.value) this._applyDiscountsRange();
+    const params = new URLSearchParams({ start: startEl.value, end: document.getElementById('dsr-end').value });
+    const branch = document.getElementById('dsr-branch');
+    if (branch.value) params.set('branch_id', branch.value);
+    const period = document.getElementById('dsr-period').value;
+    if (period) params.set('period', period);
+    const content = document.getElementById('rpt-modal-content');
+    content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
+    let data;
+    try { data = await this.api('GET', `/reports/discounts?${params}`); }
+    catch (e) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(e.message)}</p></div>`; return; }
+    if (!document.getElementById('rpt-modal-content')) return;
+    const m = data.summary;
+    const fd = d => this.fmtDate(d);
+    const p = v => v == null ? '—' : `${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+    const n0 = v => Number(v || 0).toLocaleString('en-US');
+    const maxPct = Math.max(0.01, ...data.periods.map(r => r.discount_pct || 0), ...data.by_branch.map(r => r.discount_pct || 0), ...data.by_cashier.map(r => r.discount_pct || 0), ...data.by_category.map(r => r.discount_pct || 0));
+    const bar = v => `<div style="background:var(--bg-secondary,#eee);border-radius:4px;height:8px;min-width:80px;overflow:hidden"><div style="background:${(v || 0) > (m.discount_pct || 0) ? 'var(--warning,#d97706)' : 'var(--accent)'};height:100%;width:${Math.round((v || 0) / maxPct * 100)}%"></div></div>`;
+    const periodLabel = k => data.period === 'month'
+      ? new Date(`${k}-15T12:00:00Z`).toLocaleDateString('en-US', { month: 'short', year: 'numeric', timeZone: 'UTC' })
+      : data.period === 'week' ? `Week of ${fd(k)}` : `${new Date(`${k}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' })} ${fd(k)}`;
+    const head = first => `<thead><tr><th>${first}</th><th>Tickets</th><th>Discounted</th><th>Gross Sales</th><th>Line Disc.</th><th>Ticket Disc.</th><th>Total Discounts</th><th>Net Sales</th><th>Discount %</th><th></th></tr></thead>`;
+    const row = (label, r, muted) => `<tr${muted ? ' style="color:var(--text-muted)"' : ''}>
+      <td class="fw-600">${label}</td><td>${n0(r.tickets)}</td><td>${n0(r.discounted)}${r.discounted_pct != null ? ` <span style="color:var(--text-muted);font-size:11px">(${r.discounted_pct}%)</span>` : ''}</td>
+      <td>${this.fmt(r.gross)}</td><td>${this.fmt(r.line_disc)}</td><td>${this.fmt(r.ticket_disc)}</td><td class="fw-600">${this.fmt(r.discount)}</td><td>${this.fmt(r.net)}</td>
+      <td class="fw-600">${p(r.discount_pct)}</td><td style="width:14%">${bar(r.discount_pct)}</td></tr>`;
+    const card = (title, inner, note = '') => `<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">${title}</span>${note ? `<span style="font-size:11px;color:var(--text-muted)">${note}</span>` : ''}</div><div class="table-wrap"><table>${inner}</table></div></div>`;
+    const top = data.by_type[0];
+    content.innerHTML = `
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${fd(data.start)} – ${fd(data.end)} · ${branch.value ? this.escapeAttr(branch.options[branch.selectedIndex].text) : 'All locations'} · completed sales</div>
+      <div class="stats-grid" style="grid-template-columns:repeat(4,1fr);margin-bottom:12px">
+        <div class="stat-card orange"><div class="stat-label">Discounts as % of Sales</div><div class="stat-value">${p(m.discount_pct)}</div><div class="stat-sub">of gross sales before discounts</div></div>
+        <div class="stat-card purple"><div class="stat-label">Discounts Given</div><div class="stat-value">${this.fmt(m.discount)}</div><div class="stat-sub">${this.fmt(m.line_disc)} line · ${this.fmt(m.ticket_disc)} ticket</div></div>
+        <div class="stat-card blue"><div class="stat-label">Gross Sales</div><div class="stat-value">${this.fmt(m.gross)}</div><div class="stat-sub">${this.fmt(m.net)} after discounts, before tax</div></div>
+        <div class="stat-card green"><div class="stat-label">Tickets Discounted</div><div class="stat-value">${p(m.discounted_pct)}</div><div class="stat-sub">${n0(m.discounted)} of ${n0(m.tickets)} tickets${m.overridden ? ` · ${n0(m.overridden)} over the limit (manager approved)` : ''}</div></div>
+      </div>
+      ${!m.tickets ? '<div class="empty-state"><p>No completed sales in this range.</p></div>' : `
+      ${top ? `<div style="font-size:13px;margin-bottom:14px">Largest source: <strong>${this.escapeAttr(top.label)}</strong> — ${this.fmt(top.amount)}, ${p(top.share_of_discounts)} of all discounts.</div>` : ''}
+      ${card('By Kind of Discount', `<thead><tr><th>Kind</th><th>Tickets</th><th>Amount</th><th>% of Sales</th><th>Share of Discounts</th><th></th></tr></thead>
+        <tbody>${data.by_type.length ? data.by_type.map(t => `<tr><td class="fw-600">${this.escapeAttr(t.label)}</td><td>${n0(t.tickets)}</td><td>${this.fmt(t.amount)}</td><td class="fw-600">${p(t.pct_of_sales)}</td><td>${p(t.share_of_discounts)}</td>
+          <td style="width:22%"><div style="background:var(--bg-secondary,#eee);border-radius:4px;height:8px;overflow:hidden"><div style="background:var(--accent);height:100%;width:${Math.round(t.share_of_discounts || 0)}%"></div></div></td></tr>`).join('') : '<tr><td colspan="6" style="color:var(--text-muted)">No discounts given in this range.</td></tr>'}</tbody>
+        <tfoot><tr><td class="fw-600">Total</td><td></td><td class="fw-600">${this.fmt(m.discount)}</td><td class="fw-600">${p(m.discount_pct)}</td><td>100%</td><td></td></tr></tfoot>`, 'a ticket can have both line and ticket discounts')}
+      ${card(`Over Time (${data.period === 'month' ? 'by month' : data.period === 'week' ? 'by week' : 'by day'})`, `${head(data.period === 'month' ? 'Month' : data.period === 'week' ? 'Week' : 'Day')}<tbody>${data.periods.map(r => row(periodLabel(r.period), r, !r.tickets)).join('')}</tbody>`, 'an amber bar = above the period\'s overall %')}
+      ${card('By Location', `${head('Location')}<tbody>${data.by_branch.map(r => row(this.escapeAttr(r.name), r)).join('')}</tbody>`)}
+      ${card('By Cashier', `${head('Cashier')}<tbody>${data.by_cashier.map(r => row(this.escapeAttr(r.name), r)).join('')}</tbody>`, 'who rang up the sale')}
+      ${card('By Category', `<thead><tr><th>Category</th><th>Gross Sales</th><th>Line Disc.</th><th>Ticket Disc.</th><th>Total Discounts</th><th>Net Sales</th><th>Discount %</th><th></th></tr></thead>
+        <tbody>${data.by_category.map(r => `<tr><td class="fw-600">${this.escapeAttr(r.name)}</td><td>${this.fmt(r.gross)}</td><td>${this.fmt(r.line_disc)}</td><td>${this.fmt(r.ticket_disc)}</td><td class="fw-600">${this.fmt(r.discount)}</td><td>${this.fmt(r.net)}</td><td class="fw-600">${p(r.discount_pct)}</td><td style="width:14%">${bar(r.discount_pct)}</td></tr>`).join('')}</tbody>`, 'ticket discounts shared across each sale\'s lines')}
+      ${card('Largest Discounts', `<thead><tr><th>Sale #</th><th>Date</th><th>Location</th><th>Cashier</th><th>Customer</th><th>Gross</th><th>Line Disc.</th><th>Ticket Disc.</th><th>Kind</th><th>Discount</th><th>%</th></tr></thead>
+        <tbody>${data.largest.map(t => `<tr>
+          <td class="fw-600" style="white-space:nowrap">${this.escapeAttr(t.transaction_number || '')}</td><td style="white-space:nowrap">${this.fmtDate(t.created_at)}</td><td>${this.escapeAttr(t.branch_name || '—')}</td>
+          <td>${this.escapeAttr(t.cashier_name || '—')}</td><td>${this.escapeAttr(t.customer_name || 'Walk-in')}</td><td>${this.fmt(t.gross)}</td>
+          <td>${t.line_disc ? this.fmt(t.line_disc) : '—'}</td><td>${t.ticket_disc ? this.fmt(t.ticket_disc) : '—'}</td>
+          <td>${t.ticket_disc ? this.escapeAttr(t.type_label + (t.promotion_name ? ` — ${t.promotion_name}` : '')) : 'Line discounts'}${t.overridden ? ' <span class="badge-pill badge-warning" style="font-size:10px">Mgr approved</span>' : ''}</td>
+          <td class="fw-600">${this.fmt(t.discount)}</td><td>${p(t.discount_pct)}</td></tr>`).join('')}</tbody>`, 'top 50 by amount')}
+      `}
+      <p style="font-size:11px;color:var(--text-muted);margin-top:10px"><strong>Discount %</strong> = discounts ÷ gross sales. <strong>Gross sales</strong> = goods at full price before any discount and before tax, on completed sales; rental deposits aren't sales and aren't counted. <strong>Discounts</strong> = line discounts plus the ticket discount (cashier Ticket Discount, promotion, discount card / customer category, staff discount, a quote's discount, online coupons). An exchange's return credit isn't a discount and isn't counted. Figures are before returns. Days on the store clock.</p>`;
   },
 
   showCustomerRetentionReport() {

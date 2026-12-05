@@ -1950,6 +1950,164 @@ router.get('/hourly-sales', requirePermission('reports'), async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// Discounts as a % of Sales (Reports → Sales). Completed sales by store day
+// `start`/`end` (≤ 2 years), `branch_id`, `employee_id` (cashier), `period`
+// day|week|month. Gross sales = goods before any discount, before tax:
+// subtotal (after line discounts) + line discounts − rental deposits
+// (deposits are held money, lib/rentalDeposits.js). Discounts = line
+// discounts + the ticket discount — not an exchange's return credit, which
+// rides in discount_amount but is money already paid (lib/ticketDiscount.js).
+// Same arithmetic as the Transactions screen's Discount % column. Before
+// returns. The ticket discount's kind comes from the sale: Staff Discount →
+// staff, a promo code or a promotion's name → promotion, another name →
+// discount card / customer category, an online order → online, a sale from a
+// quote → quote, else manual (the cashier's Ticket Discount).
+const DISCOUNT_TYPE_LABELS = {
+  line: 'Line discounts (cashier)', manual: 'Ticket discounts (cashier)', promotion: 'Promotions',
+  card: 'Discount cards / customer category', staff: 'Staff discount', quote: 'Quote discounts', online: 'Online coupons',
+};
+router.get('/discounts', requirePermission('reports'), async (req, res) => {
+  try {
+    await refreshStoreTz();
+    const s = req.query.start || `${storeToday().slice(0, 7)}-01`;
+    const e = req.query.end || storeToday();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !/^\d{4}-\d{2}-\d{2}$/.test(e) || s > e) return res.status(400).json({ error: 'Choose a valid date range' });
+    const spanDays = Math.round((Date.parse(`${e}T00:00:00Z`) - Date.parse(`${s}T00:00:00Z`)) / 864e5) + 1;
+    if (spanDays > 731) return res.status(400).json({ error: 'Choose a range of up to two years' });
+    const period = ['day', 'week', 'month'].includes(req.query.period) ? req.query.period : (spanDays > 92 ? 'month' : spanDays > 31 ? 'week' : 'day');
+    const branchId = req.query.branch_id ? Number(req.query.branch_id) : null;
+    const employeeId = req.query.employee_id ? Number(req.query.employee_id) : null;
+    const where = [`t.status = 'completed'`, `${sd('t.created_at')} BETWEEN ? AND ?`];
+    const args = [s, e];
+    if (branchId) { where.push('t.branch_id = ?'); args.push(branchId); }
+    if (employeeId) { where.push('t.employee_id = ?'); args.push(employeeId); }
+
+    // One row per ticket: its gross, line and ticket discounts, the kind of
+    // ticket discount, and whether a manager approved a discount past the limit.
+    const base = `WITH lines AS (
+        SELECT ti.transaction_id, COALESCE(SUM(ti.discount_amount), 0) AS line_disc,
+               MAX(CASE WHEN ti.discount_override_by IS NOT NULL THEN 1 ELSE 0 END) AS line_override
+        FROM transaction_items ti JOIN transactions t ON t.id = ti.transaction_id
+        WHERE ${where.join(' AND ')} GROUP BY ti.transaction_id),
+      quoted AS (SELECT DISTINCT converted_to_tx AS id FROM quotations WHERE converted_to_tx IS NOT NULL),
+      tk AS (
+        SELECT t.id, t.transaction_number, t.created_at, ${sd('t.created_at')} AS day, t.branch_id, t.employee_id, t.customer_id,
+          t.promotion_name, t.promotion_code,
+          COALESCE(t.subtotal, 0) + COALESCE(l.line_disc, 0) - COALESCE(t.rental_deposit, 0) AS gross,
+          COALESCE(l.line_disc, 0) AS line_disc,
+          CASE WHEN t.source_return_id IS NULL AND t.discount_amount > 0 THEN t.discount_amount ELSE 0 END AS ticket_disc,
+          CASE WHEN t.source_return_id IS NOT NULL OR COALESCE(t.discount_amount, 0) <= 0 THEN NULL
+            WHEN t.promotion_name = 'Staff Discount' THEN 'staff'
+            WHEN t.promotion_code IS NOT NULL THEN 'promotion'
+            WHEN t.promotion_name IS NOT NULL AND EXISTS (SELECT 1 FROM promotions p WHERE p.name = t.promotion_name) THEN 'promotion'
+            WHEN t.promotion_name IS NOT NULL THEN 'card'
+            WHEN t.source IN ('online', 'woocommerce') THEN 'online'
+            WHEN q.id IS NOT NULL THEN 'quote'
+            ELSE 'manual' END AS ticket_type,
+          CASE WHEN t.discount_override_by IS NOT NULL OR COALESCE(l.line_override, 0) = 1 THEN 1 ELSE 0 END AS overridden
+        FROM transactions t
+        LEFT JOIN lines l ON l.transaction_id = t.id
+        LEFT JOIN quoted q ON q.id = t.id
+        WHERE ${where.join(' AND ')})`;
+    const { rows: groups } = await db.execute({
+      sql: `${base}
+        SELECT tk.day, tk.branch_id, tk.employee_id, tk.ticket_type,
+          COUNT(*) AS tickets, SUM(tk.gross) AS gross, SUM(tk.line_disc) AS line_disc, SUM(tk.ticket_disc) AS ticket_disc,
+          SUM(CASE WHEN tk.line_disc > 0 THEN 1 ELSE 0 END) AS line_tickets,
+          SUM(CASE WHEN tk.line_disc > 0 OR tk.ticket_disc > 0 THEN 1 ELSE 0 END) AS discounted, SUM(tk.overridden) AS overridden
+        FROM tk GROUP BY tk.day, tk.branch_id, tk.employee_id, tk.ticket_type`,
+      args: [...args, ...args],
+    });
+    const { rows: largest } = await db.execute({
+      sql: `${base}
+        SELECT tk.id, tk.transaction_number, tk.created_at, tk.gross, tk.line_disc, tk.ticket_disc, tk.ticket_type, tk.promotion_name, tk.overridden,
+          b.name AS branch_name, TRIM(COALESCE(em.first_name, '') || ' ' || COALESCE(em.last_name, '')) AS cashier_name,
+          TRIM(COALESCE(NULLIF(c.business_name, ''), COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))) AS customer_name
+        FROM tk LEFT JOIN branches b ON b.id = tk.branch_id LEFT JOIN employees em ON em.id = tk.employee_id LEFT JOIN customers c ON c.id = tk.customer_id
+        WHERE tk.line_disc + tk.ticket_disc > 0
+        ORDER BY tk.line_disc + tk.ticket_disc DESC LIMIT 50`,
+      args: [...args, ...args],
+    });
+    // By category: each line's gross, its line discount and its share of the
+    // ticket discount (ti.ticket_discount; older sales, which didn't keep the
+    // share, are spread by line value). Rental deposit lines aren't sales.
+    const { rows: byCategory } = await db.execute({
+      sql: `SELECT p.category_id, COALESCE(cat.name, 'Uncategorized') AS name,
+          SUM(ti.total + COALESCE(ti.discount_amount, 0)) AS gross, SUM(COALESCE(ti.discount_amount, 0)) AS line_disc,
+          SUM(CASE WHEN t.source_return_id IS NOT NULL OR COALESCE(t.discount_amount, 0) <= 0 THEN 0
+                   WHEN ti.ticket_discount IS NOT NULL THEN ti.ticket_discount
+                   WHEN t.subtotal > 0 THEN t.discount_amount * ti.total / t.subtotal ELSE 0 END) AS ticket_disc
+        FROM transaction_items ti JOIN transactions t ON t.id = ti.transaction_id
+        LEFT JOIN products p ON p.id = ti.product_id LEFT JOIN categories cat ON cat.id = p.category_id
+        WHERE ${where.join(' AND ')} AND COALESCE(ti.sku, '') != 'DEPOSIT' AND COALESCE(ti.is_comment, 0) = 0
+        GROUP BY p.category_id`,
+      args,
+    });
+
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const pct = (d, g) => g > 0 ? Math.round(d / g * 10000) / 100 : null;
+    const blank = () => ({ tickets: 0, discounted: 0, overridden: 0, gross: 0, line_disc: 0, ticket_disc: 0 });
+    const add = (o, r) => { o.tickets += Number(r.tickets) || 0; o.discounted += Number(r.discounted) || 0; o.overridden += Number(r.overridden) || 0; o.gross += Number(r.gross) || 0; o.line_disc += Number(r.line_disc) || 0; o.ticket_disc += Number(r.ticket_disc) || 0; return o; };
+    const finish = o => {
+      const discount = o.line_disc + o.ticket_disc;
+      return { ...o, gross: r2(o.gross), line_disc: r2(o.line_disc), ticket_disc: r2(o.ticket_disc), discount: r2(discount), net: r2(o.gross - discount),
+        discount_pct: pct(discount, o.gross), discounted_pct: o.tickets ? Math.round(o.discounted / o.tickets * 1000) / 10 : null };
+    };
+    // Monday-start weeks and calendar months, on store days.
+    const periodKey = day => {
+      if (period === 'month') return day.slice(0, 7);
+      if (period === 'week') { const d = new Date(`${day}T00:00:00Z`); d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); return d.toISOString().slice(0, 10); }
+      return day;
+    };
+
+    const total = blank();
+    const byPeriod = new Map(), byBranch = new Map(), byCashier = new Map();
+    const types = Object.fromEntries(Object.keys(DISCOUNT_TYPE_LABELS).map(k => [k, { amount: 0, tickets: 0 }]));
+    for (const r of groups) {
+      add(total, r);
+      const pk = periodKey(r.day);
+      add(byPeriod.get(pk) || byPeriod.set(pk, blank()).get(pk), r);
+      add(byBranch.get(r.branch_id) || byBranch.set(r.branch_id, blank()).get(r.branch_id), r);
+      add(byCashier.get(r.employee_id) || byCashier.set(r.employee_id, blank()).get(r.employee_id), r);
+      types.line.amount += Number(r.line_disc) || 0; types.line.tickets += Number(r.line_tickets) || 0;
+      if (r.ticket_type) { types[r.ticket_type].amount += Number(r.ticket_disc) || 0; types[r.ticket_type].tickets += Number(r.tickets) || 0; }
+    }
+    const summary = finish(total);
+
+    // Every period in the range, empty ones too, so a trend has no gaps.
+    const periods = [];
+    for (let d = new Date(`${s}T00:00:00Z`), last = new Date(`${e}T00:00:00Z`); d <= last; d.setUTCDate(d.getUTCDate() + 1)) {
+      const k = periodKey(d.toISOString().slice(0, 10));
+      if (!periods.length || periods.at(-1).period !== k) periods.push({ period: k, ...finish(byPeriod.get(k) || blank()) });
+    }
+    const names = async (table, ids, expr) => {
+      const list = [...ids].filter(id => id != null);
+      if (!list.length) return new Map();
+      const { rows } = await db.execute({ sql: `SELECT id, ${expr} AS name FROM ${table} WHERE id IN (${list.map(() => '?').join(',')})`, args: list });
+      return new Map(rows.map(r => [r.id, r.name]));
+    };
+    const branchNames = await names('branches', byBranch.keys(), 'name');
+    const cashierNames = await names('employees', byCashier.keys(), "TRIM(COALESCE(first_name, '') || ' ' || COALESCE(last_name, ''))");
+    const byDiscount = (a, b) => b.discount - a.discount;
+
+    res.json({
+      start: s, end: e, period, branch_id: branchId, employee_id: employeeId,
+      summary,
+      by_type: Object.entries(types).filter(([, t]) => t.amount > 0.004).map(([type, t]) => ({
+        type, label: DISCOUNT_TYPE_LABELS[type], tickets: t.tickets, amount: r2(t.amount),
+        pct_of_sales: pct(t.amount, total.gross), share_of_discounts: pct(t.amount, summary.discount),
+      })).sort((a, b) => b.amount - a.amount),
+      periods,
+      by_branch: [...byBranch].map(([id, o]) => ({ branch_id: id, name: id == null ? 'No location' : (branchNames.get(id) || `#${id}`), ...finish(o) })).sort(byDiscount),
+      by_cashier: [...byCashier].map(([id, o]) => ({ employee_id: id, name: (id != null && cashierNames.get(id)) || 'Unknown', ...finish(o) })).sort(byDiscount),
+      by_category: byCategory.map(c => ({ category_id: c.category_id, name: c.name, ...finish({ tickets: 0, discounted: 0, overridden: 0, gross: c.gross, line_disc: c.line_disc, ticket_disc: c.ticket_disc }) }))
+        .filter(c => c.gross > 0 || c.discount > 0).sort(byDiscount),
+      largest: largest.map(t => ({ ...t, gross: r2(t.gross), line_disc: r2(t.line_disc), ticket_disc: r2(t.ticket_disc), discount: r2(t.line_disc + t.ticket_disc),
+        discount_pct: pct(t.line_disc + t.ticket_disc, t.gross), type_label: t.ticket_type ? DISCOUNT_TYPE_LABELS[t.ticket_type] : DISCOUNT_TYPE_LABELS.line })),
+    });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 // Staff Purchases (Reports → Sales) — every sale on a staff account
 // (customers.staff_employee_id, lib/staffPurchases.js) in a store-clock date
 // range: totals, by employee (with where they stand on their limit in the
