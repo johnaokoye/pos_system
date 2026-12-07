@@ -1825,10 +1825,10 @@ Object.assign(App, {
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
               <span style="font-weight:700;font-size:14px">Payment Requests</span>
             </div>
-            ${payReqs.room ? `<div style="font-size:13px;margin-bottom:8px">Paid so far: <strong>${this.fmt(payReqs.room.paid)}</strong>${payReqs.room.requested > 0 ? ` &nbsp;·&nbsp; Requested, not yet paid: <strong>${this.fmt(payReqs.room.requested)}</strong>` : ''} &nbsp;·&nbsp; Left to request: <strong>${this.fmt(payReqs.room.available)}</strong></div>` : ''}
+            ${payReqs.room ? `<div style="font-size:13px;margin-bottom:8px">Paid so far: <strong>${this._fmtPOBase(payReqs.room.paid, po)}</strong>${payReqs.room.requested > 0 ? ` &nbsp;·&nbsp; Requested, not yet paid: <strong>${this._fmtPOBase(payReqs.room.requested, po)}</strong>` : ''} &nbsp;·&nbsp; Left to request: <strong>${this._fmtPOBase(payReqs.room.available, po)}</strong></div>` : ''}
             ${payReqs.requests.map(r => `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--border);border-radius:6px;margin-bottom:6px;font-size:13px;${canOpenPrq ? 'cursor:pointer' : ''};${r.status === 'cancelled' ? 'opacity:.6' : ''}" ${canOpenPrq ? `onclick="App.viewPaymentRequest(${r.id})"` : ''}>
               <span><strong>${r.request_number}</strong> · ${this.escapeAttr(r.summary || this._prqTypeLabel[r.request_type])}${r.required_date && !['paid','cancelled'].includes(r.status) ? ` · ${this._prqPayByHtml(r.required_date, { label: 'Requested for ' })}` : ''}${r.scheduled_date && !['paid','cancelled'].includes(r.status) ? ` · ${this._prqPayByHtml(r.scheduled_date, { label: 'Scheduled for ' })}` : ''}${r.requested_by_name ? `<span style="color:var(--text-muted)"> · ${this.escapeAttr(r.requested_by_name)}</span>` : ''}</span>
-              <span style="white-space:nowrap">${this.fmt(r.amount)} <span class="badge-pill ${this._prqStatusBadge[r.status] || ''}" style="margin-left:6px">${this._prqStatusLabel[r.status] || r.status}</span></span>
+              <span style="white-space:nowrap">${this._prqAmountHtml(r)} <span class="badge-pill ${this._prqStatusBadge[r.status] || ''}" style="margin-left:6px">${this._prqStatusLabel[r.status] || r.status}</span></span>
             </div>`).join('') || '<div style="font-size:13px;color:var(--text-muted)">No payment requested yet. If the supplier needs a deposit or advance before supplying, use <strong>💵 Request Payment</strong> below — Accounts Payable is notified.</div>'}
           </div>` : ''}
           ${po.status==='approved' ? `<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:14px;font-size:13px">
@@ -2180,22 +2180,28 @@ Object.assign(App, {
     const room = info.room || { available: 0, paid: 0, requested: 0, total_base: 0 };
     if (room.missing_rate) return this.alert(`${po.po_number} has no exchange rate — set one on the PO first`, 'error');
     if (!(room.available > 0)) return this.alert(`Nothing is left to request on ${po.po_number} — it's fully paid or already requested`, 'warning');
-    const pct = p => Math.min(room.available, Math.round(room.total_base * p) / 100);
+    // A foreign-currency PO's advance is requested in its currency (the server
+    // books it at the PO's rate).
+    const cur = room.currency && room.available_fx != null ? room.currency : null;
+    const avail = cur ? room.available_fx : room.available;
+    const total = cur ? room.total_fx : room.total_base;
+    const money = v => cur ? this._fmtPO(v, { currency: cur }) : this.fmt(v);
+    const pct = p => Math.min(avail, Math.round(total * p) / 100);
     this.showModal(`
       <div class="modal" style="max-width:560px">
         <div class="modal-header"><span class="modal-title">Request Payment — ${po.po_number}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
           <div style="font-size:13px;margin-bottom:12px;padding:10px 12px;background:var(--bg-secondary,#f8f9fa);border:1px solid var(--border);border-radius:6px">
             <strong>${this.escapeAttr(po.supplier_name || '')}</strong><br>
-            PO total ${this.fmt(room.total_base)}${po.currency ? ` <span style="color:var(--text-muted)">(${this._fmtPO(po.total, po)})</span>` : ''} · paid ${this.fmt(room.paid)}${room.requested > 0 ? ` · ${this.fmt(room.requested)} already requested` : ''} · <strong>${this.fmt(room.available)} left to request</strong>
+            PO total ${money(total)} · paid ${money(cur ? room.paid_fx : room.paid)}${room.requested > 0 ? ` · ${money(cur ? room.requested_fx : room.requested)} already requested` : ''} · <strong>${money(avail)} left to request</strong>${cur ? `<div style="font-size:12px;color:var(--text-muted);margin-top:4px">Requested in ${cur}, at the PO's rate of ${this._n2(room.exchange_rate)} ${this._baseCurrency()} per ${cur} (≈ ${this.fmt(room.available)} left)</div>` : ''}
           </div>
           <div class="input-row">
-            <div class="form-group"><label>Amount *</label><input id="popr-amount" type="number" step="0.01" min="0" max="${room.available}" placeholder="0.00"></div>
+            <div class="form-group"><label>Amount${cur ? ` (${cur})` : ''} *</label><input id="popr-amount" type="number" step="0.01" min="0" max="${avail}" placeholder="0.00" data-currency="${cur || ''}"></div>
             <div class="form-group"><label>Requested Payment Date *</label><input id="popr-date" type="date" min="${this._storeDay(new Date())}"><div style="font-size:11px;color:var(--text-muted);margin-top:3px">When the supplier needs to be paid — the approver sets the scheduled date</div></div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin:-6px 0 12px">
-            ${[25, 50, 100].map(p => `<button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('popr-amount').value='${pct(p).toFixed(2)}'">${p}% (${this.fmt(pct(p))})</button>`).join('')}
-            <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('popr-amount').value='${room.available.toFixed(2)}'">All that's left</button>
+            ${[25, 50, 100].map(p => `<button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('popr-amount').value='${pct(p).toFixed(2)}'">${p}% (${money(pct(p))})</button>`).join('')}
+            <button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('popr-amount').value='${avail.toFixed(2)}'">All that's left</button>
           </div>
           <div class="form-group"><label>Description</label><input id="popr-desc" placeholder="e.g. 50% deposit to start production" value="Advance payment on ${po.po_number}"></div>
           <div class="form-group"><label>Notes for Accounts Payable</label><textarea id="popr-notes" rows="2" style="width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;resize:vertical" placeholder="Why it's needed, supplier's payment terms, bank details reference..."></textarea></div>
@@ -2213,10 +2219,13 @@ Object.assign(App, {
   },
 
   async submitPoPaymentRequest(poId) {
-    const amount = parseFloat(document.getElementById('popr-amount').value);
+    const amtInput = document.getElementById('popr-amount');
+    const amount = parseFloat(amtInput.value);
     if (!(amount > 0)) return this.alert('Enter the amount to pay', 'error');
+    const currency = amtInput.dataset.currency || null;
     const data = {
       amount,
+      ...(currency ? { currency, amount_fx: amount } : {}),
       required_date: document.getElementById('popr-date').value || null,
       description: document.getElementById('popr-desc').value.trim(),
       notes: document.getElementById('popr-notes').value.trim(),

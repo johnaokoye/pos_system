@@ -358,13 +358,20 @@ router.get('/for-po/:poId', requireAnyPermission('purchasing', 'payables', 'paya
   try {
     const { rows } = await db.execute({ sql: `${REQ_SELECT} WHERE r.po_id = ? ORDER BY r.id DESC`, args: [req.params.poId] });
     const room = await poAdvanceRoom(db, req.params.poId);
-    res.json({ requests: rows, room: room ? { total_base: room.total_base, paid: room.paid, requested: room.requested, available: room.available, missing_rate: room.missing_rate } : null });
+    // A foreign-currency PO's figures in its own currency too (at the PO rate).
+    const rate = room && room.currency ? Number(room.exchange_rate) || 0 : 0;
+    const fx = v => (rate ? round2(v / rate) : null);
+    res.json({ requests: rows, room: room ? {
+      total_base: room.total_base, paid: room.paid, requested: room.requested, available: room.available, missing_rate: room.missing_rate,
+      currency: room.currency || null, exchange_rate: rate || null,
+      total_fx: fx(room.total_base), paid_fx: fx(room.paid), requested_fx: fx(room.requested), available_fx: room.available_fx,
+    } : null });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 router.post('/from-po/:poId', canRequestFromPo, async (req, res) => {
   try {
-    const { rows: [po] } = await db.execute({ sql: 'SELECT id, po_number, supplier_id, status FROM purchase_orders WHERE id = ?', args: [req.params.poId] });
+    const { rows: [po] } = await db.execute({ sql: 'SELECT id, po_number, supplier_id, status, currency, exchange_rate FROM purchase_orders WHERE id = ?', args: [req.params.poId] });
     if (!po) return res.status(404).json({ error: 'Purchase order not found' });
     if (!['approved', 'partial'].includes(po.status)) {
       return res.status(400).json({ error: `A payment can only be requested on an approved purchase order (${po.po_number} is ${po.status})` });
@@ -372,7 +379,11 @@ router.post('/from-po/:poId', canRequestFromPo, async (req, res) => {
     const v = await validateRequest({
       supplier_id: po.supplier_id, request_type: 'advance', po_id: po.id,
       amount: req.body.amount, amount_fx: req.body.amount_fx, description: req.body.description, notes: req.body.notes, required_date: req.body.required_date,
-      currency: req.body.currency, exchange_rate: req.body.exchange_rate,
+      // Requested in the PO's currency unless the body names another: a USD
+      // PO's advance is a USD payment (booked at the PO's rate).
+      currency: req.body.currency !== undefined ? req.body.currency : po.currency,
+      exchange_rate: req.body.exchange_rate
+        || (String(req.body.currency ?? po.currency ?? '').toUpperCase() === String(po.currency || '').toUpperCase() ? po.exchange_rate : undefined),
     });
     if (v.error) return res.status(400).json({ error: v.error });
     if (!v.required_date) return res.status(400).json({ error: NEED_REQUESTED_DATE });

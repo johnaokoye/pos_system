@@ -161,3 +161,33 @@ test('a COD payment on a PO waits on the vendor account and is applied when the 
   const billDetail = await api(page, 'GET', `/payables/bills/${bill.id}`);
   expect(billDetail.payments[0]).toMatchObject({ posting_mode: 'payment', books_bank_account_id: bank.books_id });
 });
+
+test('Request Payment on a foreign-currency PO asks in that currency at the PO rate, and the form shows it', async ({ page }) => {
+  const { approver, supplier } = await setup(page);
+  const product = (await api(page, 'GET', '/products')).find(p => !p.is_rental && !p.has_variations && p.price > 0);
+  const po = await api(page, 'POST', '/purchase-orders', { supplier_id: supplier.id, branch_id: 1, currency: 'GBP', exchange_rate: 1.25, items: [{ product_id: product.id, quantity: 100, unit_cost: 40.5 }] });
+  await api(page, 'PATCH', `/purchase-orders/${po.id}/status`, { status: 'sent' });
+  await login(page, approver);
+  await api(page, 'PATCH', `/purchase-orders/${po.id}/approve`, { signature: SIG });
+  await login(page, 'admin');
+
+  const info = await api(page, 'GET', `/payables/payment-requests/for-po/${po.id}`);
+  expect(info.room).toMatchObject({ currency: 'GBP', exchange_rate: 1.25, total_fx: 4050, available_fx: 4050, available: 5062.5 });
+
+  // The form: amounts in GBP, sent as GBP.
+  await page.evaluate(id => App.showPoPaymentRequestForm(id), po.id);
+  await expect(page.locator('.modal')).toContainText(/GBP\s4,050\.00 left to request/);
+  await page.locator('.modal button', { hasText: '50%' }).click();
+  await expect(page.locator('#popr-amount')).toHaveValue('2025.00');
+  await page.fill('#popr-date', '2026-12-30');
+  await page.locator('.modal button', { hasText: 'Send to Accounts Payable' }).click();
+  await expect(page.locator('.alert-success', { hasText: 'sent to Accounts Payable' }).last()).toBeVisible();
+  const [req] = (await api(page, 'GET', `/payables/payment-requests/for-po/${po.id}`)).requests;
+  expect(req).toMatchObject({ currency: 'GBP', exchange_rate: 1.25, amount_fx: 2025, amount: 2531.25 });
+
+  // Straight through the API with no currency: the PO's.
+  const req2 = await api(page, 'POST', `/payables/payment-requests/from-po/${po.id}`, { amount: 2025, required_date: '2026-12-30' });
+  expect(req2).toMatchObject({ currency: 'GBP', amount_fx: 2025, amount: 2531.25 });
+  // Nothing left now.
+  expect((await api(page, 'GET', `/payables/payment-requests/for-po/${po.id}`)).room).toMatchObject({ available: 0, available_fx: 0 });
+});
