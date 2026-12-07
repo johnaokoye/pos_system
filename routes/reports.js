@@ -231,12 +231,16 @@ router.get('/dashboard', requireAuth, async (req, res) => {
     const locArgs = [storeOffset, storeDayToday, storeOffset, storeDayToday];
     let byLocation = [];
     if (!mine) {
-      byLocation = (await db.execute({ sql: `SELECT b.id, b.name, b.city, b.state, ${locSums}
+      // A rental yard never sells (its rentals are credited to the booker's
+      // location), so it gets no card — unless it has sales this month from
+      // before it was marked a yard.
+      byLocation = (await db.execute({ sql: `SELECT b.id, b.name, b.city, b.state, COALESCE(b.is_rental_yard, 0) AS is_rental_yard, ${locSums}
       FROM branches b
       LEFT JOIN transactions t ON t.branch_id = b.id AND t.status = 'completed' AND date(t.created_at, ?) >= date(?)
       WHERE b.active = 1 AND b.is_warehouse = 0
       GROUP BY b.id
-      ORDER BY b.name`, args: [...locArgs, storeOffset, monthStartDay] })).rows;
+      ORDER BY b.name`, args: [...locArgs, storeOffset, monthStartDay] })).rows
+        .filter(l => !Number(l.is_rental_yard) || Number(l.month_transactions) > 0);
       const { rows: [other] } = await db.execute({ sql: `SELECT ${locSums} FROM transactions t
         WHERE t.status = 'completed' AND date(t.created_at, ?) >= date(?)
           AND (t.branch_id IS NULL OR t.branch_id IN (SELECT id FROM branches WHERE active = 0 AND is_warehouse = 0))`, args: [...locArgs, storeOffset, monthStartDay] });
