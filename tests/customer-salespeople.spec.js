@@ -243,7 +243,7 @@ test.describe('Assign Salespeople', () => {
     await theirs.fill('#login-pass', 'pw-123456');
     await theirs.click('button.login-btn');
     await theirs.waitForFunction(() => App.currentUser);
-    expect(await theirs.evaluate(() => App.can('sales_manager'))).toBe(false);
+    expect(await theirs.evaluate(() => App.can('customers_assign_salesperson'))).toBe(false);
     await theirs.evaluate(() => App.showSection('customers'));
     await expect(theirs.locator('#cust-salesperson-filter option[value="me"]')).toHaveCount(1);
     await theirs.selectOption('#cust-salesperson-filter', 'me');
@@ -257,9 +257,36 @@ test.describe('Assign Salespeople', () => {
 
     for (const [m, u, d] of [['POST', '/customer-salespeople/preview', { customer_ids: [rows[1].id], salesperson_id: rep.id }], ['POST', '/customer-salespeople/apply', { customer_ids: [rows[1].id], salesperson_id: rep.id }], ['GET', '/customer-salespeople/export']]) {
       const r = await theirs.evaluate(([m, u, d]) => App.api(m, u, d).then(() => 'allowed', e => e.message), [m, u, d]);
-      expect(r).toContain('sales_manager');
+      expect(r).toContain('customers_assign_salesperson');
     }
     expect(await owner(page, rows[1].id)).toBeNull();
+    await context.close();
+  });
+
+  test('Assign Salespeople to Customers works on its own, without Sales Manager (e.g. Accounts Receivable)', async ({ page, browser }) => {
+    const rep = await createSalesperson(page, 'Ar');
+    const { rows } = await createCustomers(page, 2);
+    const s = stamp();
+    const group = await api(page, 'POST', '/security-groups', { name: `AR assign ${s}`, description: '', permissions: { customers: true, customers_assign_salesperson: true } });
+    const username = `ar${s}`;
+    await api(page, 'POST', '/employees', { first_name: 'Ar', last_name: `Clerk${s}`, username, pin: s.slice(-6), password: 'pw-123456', must_change_password: 0, security_group_id: group.id, active: 1 });
+
+    const context = await browser.newContext();
+    const theirs = await context.newPage();
+    await theirs.goto('/');
+    await theirs.fill('#login-user', username);
+    await theirs.fill('#login-pass', 'pw-123456');
+    await theirs.click('button.login-btn');
+    await theirs.waitForFunction(() => App.currentUser);
+    expect(await theirs.evaluate(() => [App.can('sales_manager'), App.can('customers_assign_salesperson')])).toEqual([false, true]);
+    await theirs.evaluate(() => App.showSection('customers'));
+    await expect(theirs.locator('button', { hasText: 'Assign Salespeople' })).toHaveCount(1);
+    await theirs.evaluate(id => App.showCustomerForm(id), rows[0].id);
+    await expect(theirs.locator('#cf-salesperson')).toBeEnabled();
+
+    const r = await theirs.evaluate(([ids, sp]) => App.api('POST', '/customer-salespeople/apply', { customer_ids: ids, salesperson_id: sp }).then(() => 'allowed', e => e.message), [[rows[1].id], rep.id]);
+    expect(r).toBe('allowed');
+    expect(await owner(page, rows[1].id)).toBe(rep.id);
     await context.close();
   });
 });

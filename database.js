@@ -4946,6 +4946,14 @@ async function _init() {
         perms.customers_discount_category = /^administrator$/i.test(String(g.name || '').trim());
         changed = true;
       }
+      // Assigning customers to salespeople (2026-12-07, owner: Accounts
+      // Receivable needs it too) — split out of sales_manager as a standalone
+      // key; starts on every group that has Sales Manager, and on Accounts
+      // Receivable.
+      if (!('customers_assign_salesperson' in perms)) {
+        perms.customers_assign_salesperson = perms.sales_manager === true || /^accounts? receivables?$/i.test(String(g.name || '').trim());
+        changed = true;
+      }
       if (!('customers_credit_block' in perms)) {
         perms.customers_credit_block = /^(administrator|manager|accounts? receivables?)$/i.test(String(g.name || '').trim());
         changed = true;

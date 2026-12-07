@@ -483,7 +483,7 @@ async function discountCategoryError(req, newId, oldId) {
 }
 
 const CREDIT_PERMISSION_ERROR = 'Changing a customer between Cash and Credit, or a credit limit or terms, needs the Manage Credit Limits permission';
-// customers.salesperson_id on create/edit: only sales_manager can change it,
+// customers.salesperson_id on create/edit: only customers_assign_salesperson can change it,
 // because it moves targets and commission. Returns { unchanged: true } when the
 // request doesn't change it, { id } to set it, or { error, status }.
 async function resolveCustomerSalesperson(req, customerId) {
@@ -495,7 +495,7 @@ async function resolveCustomerSalesperson(req, customerId) {
     current = row?.salesperson_id ?? null;
   }
   if (id === current) return { unchanged: true };
-  if (!req.apiKey && !can(req.employee?.permissions, 'sales_manager')) return { error: 'Missing permission: sales_manager (assign a salesperson)', status: 403 };
+  if (!req.apiKey && !can(req.employee?.permissions, 'customers_assign_salesperson')) return { error: 'Missing permission: Assign Salespeople to Customers', status: 403 };
   if (id) {
     const { rows: [sp] } = await db.execute({ sql: 'SELECT id FROM employees WHERE id = ? AND active = 1 AND is_salesperson = 1', args: [id] });
     if (!sp) return { error: 'The selected salesperson is not an active Salesperson', status: 400 };

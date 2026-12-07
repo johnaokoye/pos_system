@@ -6,7 +6,7 @@ const { requirePermission } = require('../lib/permissions');
 const { csvEscape } = require('../lib/productIssues');
 const { customerFilterWhere, buildPlan, planSummary, applyPlan, undoBatch } = require('../lib/customerSalespeople');
 
-router.use(requirePermission('sales_manager'));
+router.use(requirePermission('customers_assign_salesperson'));
 
 const fail = (res, e) => res.status(e.status || 500).json({ error: e.message });
 

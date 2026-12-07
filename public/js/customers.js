@@ -200,7 +200,7 @@ Object.assign(App, {
           ${this.can('customers_missing_rental_info') ? `<button class="btn btn-secondary btn-sm" style="white-space:nowrap" onclick="App.showRentalIncompleteReport()" title="Rental customers missing the ID/reference/document info required to create a rental">🔑 Missing Rental Info</button>` : ''}
           ${this.can('customers_rental_review') ? `<button class="btn btn-secondary btn-sm" style="white-space:nowrap" onclick="App.showRentalApplications()" title="Rental approval applications submitted from the website, waiting for review">🌐 Rental Applications<span id="cust-rental-apps-count"></span></button>` : ''}
           ${this.can('customers_merge') ? `<button class="btn btn-secondary btn-sm" style="white-space:nowrap" onclick="App.renderCustomerDuplicates()" title="Customers sharing a phone number or email — review and merge">Find Duplicates</button>` : ''}
-          ${this.can('sales_manager') ? `<button class="btn btn-secondary btn-sm" style="white-space:nowrap" onclick="App.renderCustomerAssign()" title="Assign many customers to salespeople at once">Assign Salespeople</button>` : ''}
+          ${this.can('customers_assign_salesperson') ? `<button class="btn btn-secondary btn-sm" style="white-space:nowrap" onclick="App.renderCustomerAssign()" title="Assign many customers to salespeople at once">Assign Salespeople</button>` : ''}
           ${this.can('customers_add') ? `<button class="btn btn-primary" style="white-space:nowrap" onclick="App.showCustomerForm()">+ Add Customer</button>` : ''}
         </div>
       </div>
@@ -397,7 +397,7 @@ Object.assign(App, {
             <button type="button" class="btn btn-secondary btn-sm" onclick="App._addCustomerContactRow()">+ Add Contact</button>
           </div>
           <div class="form-group"><label>Salesperson</label>
-            <select id="cf-salesperson" data-current="${c.salesperson_id||''}" ${this.can('sales_manager') ? '' : 'disabled'} title="Owns this customer's transactions: they count toward this person's sales targets and commission"><option value="">None</option></select>
+            <select id="cf-salesperson" data-current="${c.salesperson_id||''}" ${this.can('customers_assign_salesperson') ? '' : 'disabled'} title="Owns this customer's transactions: they count toward this person's sales targets and commission"><option value="">None</option></select>
           </div>
           <div class="form-group"><label>Notes</label><textarea id="cf-notes" rows="2">${c.notes||''}</textarea></div>
           <div class="form-group">
@@ -793,7 +793,7 @@ Object.assign(App, {
       cash_back_card_number: document.getElementById('cf-cash-back-card-number')?.value.trim() || null,
       customer_category_id: document.getElementById('cf-category')?.value || null,
       home_branch_id: document.getElementById('cf-home-branch')?.value || null,
-      ...(this.can('sales_manager') ? { salesperson_id: document.getElementById('cf-salesperson')?.value || null } : {}),
+      ...(this.can('customers_assign_salesperson') ? { salesperson_id: document.getElementById('cf-salesperson')?.value || null } : {}),
     };
     if (customerKind === 'business' && !data.business_name) { this.alert('Business name is required', 'error'); return; }
     if (customerKind === 'individual' && (!data.first_name || !data.last_name)) { this.alert('First and last name required', 'error'); return; }
