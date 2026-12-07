@@ -200,7 +200,7 @@ Object.assign(App, {
         <div class="pos-bottom-bar" id="cart-totals"></div>
         <div class="pos-status-line">
           <span id="pos-kiosk-clock"></span>
-          <span>Cashier: ${cashierName}</span>
+          <span>${cashierName}</span>
         </div>
       </div>`;
 
