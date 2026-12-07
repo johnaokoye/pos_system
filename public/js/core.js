@@ -238,7 +238,6 @@ const App = {
             <span style="color:var(--text-muted)">Name</span><strong>${this.escapeAttr(`${u.first_name || ''} ${u.last_name || ''}`)}</strong>
             <span style="color:var(--text-muted)">Username</span><span>${this.escapeAttr(u.username || '—')}</span>
             ${u.employee_number ? `<span style="color:var(--text-muted)">Employee #</span><span>${this.escapeAttr(u.employee_number)}</span>` : ''}
-            <span style="color:var(--text-muted)">Security group</span><span>${this.escapeAttr(u.security_group_name || '—')}</span>
             ${branches ? `<span style="color:var(--text-muted)">Branches</span><span>${branches}</span>` : ''}
           </div>
           ${sigSection}
@@ -303,7 +302,6 @@ const App = {
     const defaultBranch = (this.currentUser.branches || []).find(b => b.is_default) || (this.currentUser.branches || [])[0];
     this.activeCurrency = defaultBranch?.currency || null;
     document.getElementById('cashier-name').textContent = name;
-    document.getElementById('cashier-role').textContent = this.currentUser.security_group_name || 'No Group';
     document.getElementById('topbar-user').textContent = name;
     this.bindNav();
     this.applyNavPermissions();
