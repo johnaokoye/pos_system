@@ -3829,6 +3829,16 @@ async function _init() {
     'ALTER TABLE crm_leads ADD COLUMN request_json TEXT',
     // The CRM lead a quote was made from (Create Quote on the lead).
     'ALTER TABLE quotations ADD COLUMN lead_id INTEGER REFERENCES crm_leads(id)',
+    // CRM follow-up prompts (2026-12-07, lib/crmFollowUps.js): when a lead
+    // was last assigned and by whom, and when its salesperson first opened it
+    // or logged an activity on it (NULL = the "assigned to you" notice is
+    // still up). Leads assigned before this count as seen.
+    'ALTER TABLE crm_leads ADD COLUMN assigned_at DATETIME',
+    'ALTER TABLE crm_leads ADD COLUMN assigned_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE crm_leads ADD COLUMN assignment_seen_at DATETIME',
+    "UPDATE crm_leads SET assigned_at = created_at, assignment_seen_at = COALESCE(updated_at, created_at) WHERE assigned_to IS NOT NULL AND assigned_at IS NULL",
+    // An employee's work email — the CRM's "lead assigned to you" email.
+    'ALTER TABLE employees ADD COLUMN email TEXT',
     // A quote for a blocked credit customer can be made, but not turned into
     // an invoice (Convert, or sold at the POS) until the account is cleared or
     // someone with customers_credit_block releases that one quote

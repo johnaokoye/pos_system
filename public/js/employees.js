@@ -123,6 +123,7 @@ Object.assign(App, {
             <div class="form-group"><label>First Name *</label><input id="ef-first" value="${this.escapeAttr(emp.first_name)}"></div>
             <div class="form-group"><label>Last Name *</label><input id="ef-last" value="${this.escapeAttr(emp.last_name)}"></div>
           </div>
+          <div class="form-group"><label>Work Email</label><input id="ef-email" type="email" value="${this.escapeAttr(emp.email || '')}" placeholder="name@company.com"><div style="font-size:11px;color:var(--text-muted);margin-top:3px">Used to email a salesperson when a CRM lead is assigned to them.</div></div>
           <div class="input-row">
             <div class="form-group"><label>Username *</label><input id="ef-user" value="${this.escapeAttr(emp.username)}"></div>
             <div class="form-group"><label>PIN *</label><input type="password" id="ef-pin" placeholder="${id ? 'Leave blank to keep' : 'Enter PIN'}" maxlength="6"></div>
@@ -243,6 +244,7 @@ Object.assign(App, {
       first_name: document.getElementById('ef-first').value.trim(),
       last_name: document.getElementById('ef-last').value.trim(),
       username: document.getElementById('ef-user').value.trim(),
+      email: document.getElementById('ef-email').value.trim(),
       pin: document.getElementById('ef-pin').value || undefined,
       password: password || undefined,
       must_change_password: document.getElementById('ef-must-change').checked ? 1 : 0,

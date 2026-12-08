@@ -3776,6 +3776,40 @@ async function sendRentalReminderEmail({ agreement: a, items, kind, daysOverdue 
   });
 }
 
+// CRM: a lead was assigned to a salesperson (lib/crmFollowUps.js). `lead`
+// carries the salesperson's sp_first/sp_email and assigned_by_name.
+async function sendLeadAssignedEmail(lead) {
+  if (!lead.sp_email) throw new Error('The salesperson has no email address on file');
+  const s = await getSettings();
+  await refreshStoreTz();
+  const transporter = createTransporter(s);
+  const store = s.store_name || 'Our Store';
+  const name = `${lead.first_name || ''} ${lead.last_name || ''}`.trim();
+  const sourceLabel = { website: 'Website', referral: 'Referral', cold_call: 'Cold call', trade_show: 'Trade show', social_media: 'Social media', email_campaign: 'Email campaign', walk_in: 'Walk-in', bid: 'Bid', other: 'Other' }[lead.source] || lead.source || '';
+  const row = (k, v) => v ? `<tr><td style="padding:4px 12px 4px 0;color:#777;vertical-align:top">${k}</td><td style="padding:4px 0">${v}</td></tr>` : '';
+  const amount = Number(lead.estimated_value) > 0 ? fmt(lead.estimated_value) : '';
+  const notes = lead.notes ? esc(String(lead.notes).slice(0, 1500)).replace(/\n/g, '<br>') : '';
+  await transporter.sendMail({
+    from: `"${s.email_from_name || store}" <${s.email_smtp_user || s.store_email || ''}>`,
+    to: lead.sp_email,
+    subject: `New lead assigned to you: ${lead.lead_number} ${name}${lead.company ? ` (${lead.company})` : ''}`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;color:#1a1a1a;font-size:14px;line-height:1.5">
+      <div style="background:#7e57c2;color:#fff;padding:16px 20px;font-weight:900;font-size:16px">${esc(store)} — CRM</div>
+      <div style="padding:20px">
+        <p>Hi ${esc(lead.sp_first || 'there')},</p>
+        <p>${lead.assigned_by_name ? `${esc(lead.assigned_by_name)} assigned` : 'You have been assigned'} a new lead${lead.assigned_by_name ? ' to you' : ''}: <strong>${esc(lead.lead_number)} — ${esc(name)}</strong>.</p>
+        <table style="border-collapse:collapse;font-size:14px;margin:8px 0 12px">
+          ${row('Company', esc(lead.company || ''))}${row('Phone', esc(lead.phone || ''))}${row('Email', esc(lead.email || ''))}
+          ${row('Source', esc(sourceLabel))}${row('Est. value', amount)}${row('Received', esc(fmtDateTime(lead.created_at)))}
+        </table>
+        ${notes ? `<div style="background:#f6f6f6;padding:10px 12px;border-radius:6px;font-size:13px">${notes}</div>` : ''}
+        <p>Please contact them and log the call on the lead in <strong>CRM / Sales</strong>. A lead still at New with nothing logged is flagged to the Sales Manager.</p>
+      </div>
+    </div>`,
+  });
+}
+
 module.exports = router;
 module.exports.sendRentalApplicationEmail = sendRentalApplicationEmail;
 module.exports.sendRentalReminderEmail = sendRentalReminderEmail;
+module.exports.sendLeadAssignedEmail = sendLeadAssignedEmail;

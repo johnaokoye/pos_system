@@ -90,6 +90,15 @@ Object.assign(App, {
             <button class="btn btn-primary" onclick="App.saveSettings()">Save Settings</button>
           </div>
           <div class="card" style="margin-bottom:16px">
+            <div class="card-header"><span class="card-title">CRM Follow-Ups</span></div>
+            <div class="input-row">
+              <div class="form-group"><label>Flag a lead with no follow-up after (days)</label><input type="number" id="s-crm-stale-days" value="${s.crm_lead_stale_days || 2}" min="0.5" step="0.5"></div>
+              <div class="form-group" style="display:flex;align-items:flex-end"><label style="display:flex;align-items:center;gap:8px;font-weight:normal;cursor:pointer"><input type="checkbox" id="s-crm-assign-email" ${s.crm_lead_assign_email === '0' ? '' : 'checked'}> Email a salesperson when a lead is assigned to them</label></div>
+            </div>
+            <p style="font-size:11px;color:var(--text-muted);margin:0 0 8px">A lead still at <strong>New</strong> with nothing logged this many days after it came in is flagged to its salesperson and to Sales Managers. Salespeople also get a notice when a lead is assigned to them and when a follow-up is due; Sales Managers get one for every lead with no salesperson. The email goes to the Work Email on the employee's record.</p>
+            <button class="btn btn-primary" onclick="App.saveSettings()">Save Settings</button>
+          </div>
+          <div class="card" style="margin-bottom:16px">
             <div class="card-header"><span class="card-title">Rental Returns — Closed Days</span></div>
             <p style="font-size:12px;color:var(--text-muted);margin:0 0 12px">At branches marked <strong>Closed on Sundays &amp; public holidays</strong> (Branch Management), a rental due back on a Sunday or one of the holidays below can be returned by the return-by time on the next open day with no late charge.</p>
             <div class="input-row">
@@ -814,6 +823,8 @@ Object.assign(App, {
       layaway_auto_eligible: document.getElementById('s-layaway-auto').checked ? '1' : '0',
       discount_min_purchase: String(Math.max(0, parseFloat(document.getElementById('s-discount-min-purchase').value) || 0)),
       transfer_not_received_days: String(Math.max(0.5, parseFloat(document.getElementById('s-trf-late-days').value) || 2)),
+      crm_lead_stale_days: String(Math.max(0.5, parseFloat(document.getElementById('s-crm-stale-days').value) || 2)),
+      crm_lead_assign_email: document.getElementById('s-crm-assign-email').checked ? '1' : '0',
       layaway_markup_percent: document.getElementById('s-layaway-markup').value,
       closed_day_return_by: document.getElementById('s-closed-return-by').value || '08:00',
       store_timezone: document.getElementById('s-store-tz').value.trim(),

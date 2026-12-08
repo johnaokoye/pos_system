@@ -8,6 +8,7 @@ const { findDuplicateCustomers, isHardDuplicate, hardDuplicateError } = require(
 const { requirePermission, can } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 const { liveCustomer, leadCustomerId } = require('../lib/crmLeads');
+const crmFollowUps = require('../lib/crmFollowUps');
 
 // Thin insert wrapper other modules can call directly (not an HTTP route,
 // so it isn't gated by the router.use(requirePermission('crm')) below) —
@@ -65,6 +66,17 @@ router.get('/dashboard', async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// ── Follow-up prompts ──────────────────────────────────────
+// What's waiting on the signed-in person (lib/crmFollowUps.js): leads newly
+// assigned to them, their follow-ups due, untouched leads, and — for Sales
+// Managers — unassigned ones. Polled by public/js/crm-followups.js.
+router.get('/inbox', async (req, res) => {
+  try {
+    if (!req.employee) return res.json({ count: 0, assigned: [], due: [], stale: [], unassigned: [], summary: {} });
+    res.json(await crmFollowUps.inbox(req.employee));
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 // ── Leads ──────────────────────────────────────────────────
 router.get('/leads', async (req, res) => {
   try {
@@ -77,6 +89,7 @@ router.get('/leads', async (req, res) => {
     // A salesperson's own leads always win over whatever assigned_to the
     // client asked for — see is_salesperson migration note in database.js.
     if (req.employee?.is_salesperson) { sql += ' AND l.assigned_to = ?'; params.push(req.employee.id); }
+    else if (assigned_to === 'none') sql += ' AND l.assigned_to IS NULL';
     else if (assigned_to) { sql += ' AND l.assigned_to = ?'; params.push(assigned_to); }
     if (search) {
       sql += ' AND (l.first_name LIKE ? OR l.last_name LIKE ? OR l.company LIKE ? OR l.email LIKE ? OR l.phone LIKE ?)';
@@ -95,6 +108,11 @@ router.get('/leads/:id', async (req, res) => {
     const { rows: [lead] } = await db.execute({ sql: `${LEAD_SELECT} WHERE l.id = ?`, args: [req.params.id] });
     if (!lead) return res.status(404).json({ error: 'Not found' });
     if (req.employee?.is_salesperson && lead.assigned_to !== req.employee.id) return res.status(403).json({ error: 'Not assigned to you' });
+    // Opening it answers the "assigned to you" notice.
+    if (req.employee && lead.assigned_to === req.employee.id && !lead.assignment_seen_at) {
+      await crmFollowUps.markSeen(lead.id, req.employee.id);
+      lead.assignment_seen_at = new Date().toISOString();
+    }
     const { rows: activities } = await db.execute({ sql: `SELECT a.*, e.first_name || ' ' || e.last_name as employee_name FROM crm_activities a LEFT JOIN employees e ON a.employee_id = e.id WHERE a.lead_id = ? ORDER BY a.due_date DESC, a.created_at DESC`, args: [lead.id] });
     const { rows: opportunities } = await db.execute({ sql: `SELECT o.*, e.first_name || ' ' || e.last_name as employee_name FROM crm_opportunities o LEFT JOIN employees e ON o.employee_id = e.id WHERE o.lead_id = ? ORDER BY o.created_at DESC`, args: [lead.id] });
     lead.activities = activities;
@@ -119,7 +137,9 @@ router.post('/leads', async (req, res) => {
     const custId = await leadCustomerId({ customer_id, email, phone });
     const requestJson = request && typeof request === 'object' ? JSON.stringify(request).slice(0, 20000) : null;
     const result = await db.execute({ sql: `INSERT INTO crm_leads (lead_number,first_name,last_name,company,email,phone,source,status,estimated_value,assigned_to,notes,customer_id,request_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [lead_number, first_name, last_name, company||null, email||null, phone||null, source||'other', status||'new', parseFloat(estimated_value||0), assigned_to||null, notes||null, custId, requestJson] });
-    const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM crm_leads WHERE id = ?', args: [Number(result.lastInsertRowid)] });
+    const newId = Number(result.lastInsertRowid);
+    await crmFollowUps.noteAssignment(newId, null, assigned_to, req.employee?.id || null);
+    const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM crm_leads WHERE id = ?', args: [newId] });
     res.status(201).json(parseRequest(row));
   } catch(e) { res.status(400).json({ error: e.message }); }
 });
@@ -130,6 +150,7 @@ router.put('/leads/:id', async (req, res) => {
     if (!lead) return res.status(404).json({ error: 'Not found' });
     const { first_name, last_name, company, email, phone, source, status, estimated_value, assigned_to, notes } = req.body;
     await db.execute({ sql: `UPDATE crm_leads SET first_name=?,last_name=?,company=?,email=?,phone=?,source=?,status=?,estimated_value=?,assigned_to=?,notes=?,updated_at=datetime('now') WHERE id=?`, args: [first_name||lead.first_name, last_name||lead.last_name, company||null, email||null, phone||null, source||lead.source, status||lead.status, parseFloat(estimated_value||0), assigned_to||null, notes||null, req.params.id] });
+    await crmFollowUps.noteAssignment(lead.id, lead.assigned_to, assigned_to, req.employee?.id || null);
     const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM crm_leads WHERE id = ?', args: [req.params.id] });
     res.json(row);
   } catch(e) { res.status(500).json({ error: e.message }); }
@@ -384,6 +405,8 @@ router.post('/activities', async (req, res) => {
   if (!subject) return res.status(400).json({ error: 'Subject required' });
   try {
     const result = await db.execute({ sql: `INSERT INTO crm_activities (lead_id,opportunity_id,customer_id,employee_id,type,subject,description,due_date) VALUES (?,?,?,?,?,?,?,?)`, args: [lead_id||null, opportunity_id||null, customer_id||null, employee_id||null, type||'task', subject, description||null, due_date||null] });
+    // The salesperson logging an activity on their lead has picked it up.
+    if (lead_id && req.employee) await crmFollowUps.markSeen(lead_id, req.employee.id);
     const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM crm_activities WHERE id = ?', args: [Number(result.lastInsertRowid)] });
     res.status(201).json(row);
   } catch(e) { res.status(400).json({ error: e.message }); }

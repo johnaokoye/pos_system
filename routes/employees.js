@@ -47,7 +47,7 @@ async function attachBranches(emp) {
 // every one of those pickers for roles that don't manage employees.
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const { rows: employees } = await db.execute({ sql: `SELECT e.id, e.employee_number, e.first_name, e.last_name, e.username, e.role, e.active, e.created_at, e.security_group_id, e.default_branch_id, e.must_change_password, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, sg.name as security_group_name, b.name as default_branch_name
+    const { rows: employees } = await db.execute({ sql: `SELECT e.id, e.employee_number, e.first_name, e.last_name, e.username, e.role, e.active, e.created_at, e.security_group_id, e.default_branch_id, e.must_change_password, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, e.email, sg.name as security_group_name, b.name as default_branch_name
       FROM employees e
       LEFT JOIN security_groups sg ON e.security_group_id = sg.id
       LEFT JOIN branches b ON e.default_branch_id = b.id
@@ -196,14 +196,26 @@ router.put('/:id/staff-purchase', requirePermission('employees_staff_accounts'),
 // (the tree defines employees_add/_edit/_delete but the UI never checks
 // them individually), so enforcing a sub-key here would 403 users the UI
 // itself let through.
+// An employee's work email (CRM lead-assigned emails); only saved when the
+// body carries `email`. Returns an error message, or null.
+function employeeEmailError(body) {
+  const email = String(body.email || '').trim();
+  return 'email' in body && email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? 'Enter a valid email address for the employee' : null;
+}
+async function saveEmployeeEmail(id, value) {
+  await db.execute({ sql: 'UPDATE employees SET email = ? WHERE id = ?', args: [String(value || '').trim() || null, id] });
+}
+
 router.post('/', requirePermission('employees'), async (req, res) => {
   const { first_name, last_name, username, pin, password, must_change_password, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids, copy_from_id, copy_options } = req.body;
   if (!first_name || !last_name || !username || !pin) return res.status(400).json({ error: 'Required fields missing' });
+  if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
   try {
     const employee_number = await nextNumber(db, 'employees', 'employee_number', 'EMP-', 4);
     const passwordHash = password ? await bcrypt.hash(password, 10) : null;
     const result = await db.execute({ sql: 'INSERT INTO employees (employee_number,first_name,last_name,username,pin,password,must_change_password,security_group_id,default_branch_id,is_driver,is_operator,is_security,is_salesperson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', args: [employee_number, first_name, last_name, username, pin, passwordHash, must_change_password ? 1 : 0, security_group_id || null, default_branch_id || null, is_driver ? 1 : 0, is_operator ? 1 : 0, is_security ? 1 : 0, is_salesperson ? 1 : 0] });
     const newId = Number(result.lastInsertRowid);
+    if ('email' in req.body) await saveEmployeeEmail(newId, req.body.email);
     if (default_branch_id) {
       await db.execute({ sql: 'INSERT OR IGNORE INTO employee_branches (employee_id, branch_id, is_default) VALUES (?,?,1)', args: [newId, default_branch_id] });
     }
@@ -213,7 +225,7 @@ router.post('/', requirePermission('employees'), async (req, res) => {
       }
     }
     if (copy_from_id) await copyEmployeeAssociations(Number(copy_from_id), newId, copy_options || {});
-    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [newId] });
+    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [newId] });
     res.status(201).json(emp);
   } catch (e) {
     res.status(400).json({ error: e.message });
@@ -241,6 +253,7 @@ router.put('/:id/change-password', requireAuth, async (req, res) => {
 // Same reasoning as POST / above — matches the "Edit" button's actual gate.
 router.put('/:id', requirePermission('employees'), async (req, res) => {
   const { first_name, last_name, username, pin, password, must_change_password, active, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids } = req.body;
+  if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
   try {
     // The edit form omits `password` entirely when left blank ("leave blank
     // to keep") — preserve the existing (already-hashed) value in that case
@@ -257,6 +270,7 @@ router.put('/:id', requirePermission('employees'), async (req, res) => {
     } else {
       await db.execute({ sql: 'UPDATE employees SET first_name=?,last_name=?,username=?,password=?,must_change_password=?,active=?,security_group_id=?,default_branch_id=?,is_driver=?,is_operator=?,is_security=?,is_salesperson=? WHERE id=?', args: [first_name, last_name, username, passwordToStore, must_change_password?1:0, active??1, security_group_id||null, default_branch_id||null, is_driver?1:0, is_operator?1:0, is_security?1:0, is_salesperson?1:0, req.params.id] });
     }
+    if ('email' in req.body) await saveEmployeeEmail(req.params.id, req.body.email);
     if (default_branch_id) {
       await db.execute({ sql: 'INSERT OR IGNORE INTO employee_branches (employee_id, branch_id, is_default) VALUES (?,?,1)', args: [req.params.id, default_branch_id] });
       await db.execute({ sql: 'UPDATE employee_branches SET is_default = CASE WHEN branch_id = ? THEN 1 ELSE 0 END WHERE employee_id = ?', args: [default_branch_id, req.params.id] });
@@ -267,7 +281,7 @@ router.put('/:id', requirePermission('employees'), async (req, res) => {
         await db.execute({ sql: 'INSERT OR IGNORE INTO employee_skills (employee_id, skill_id) VALUES (?,?)', args: [req.params.id, skillId] });
       }
     }
-    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [req.params.id] });
+    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [req.params.id] });
     res.json(emp);
   } catch (e) {
     res.status(400).json({ error: e.message });

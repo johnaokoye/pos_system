@@ -40,6 +40,8 @@ Object.assign(App, {
     else if (this.crmTab === 'pipeline') await this.renderCrmPipeline(el);
     else if (this.crmTab === 'activities') await this.renderCrmActivities(el);
     else if (this.crmTab === 'targets') await this.renderCrmTargets(el);
+    // Something may have been followed up: refresh the prompts' count.
+    this._pollCrmInbox();
   },
 
   crmStatusLabel(s) {
@@ -263,6 +265,7 @@ Object.assign(App, {
         </select>
         <select id="crm-lead-assigned" onchange="App.filterCrmLeads()" style="width:160px">
           <option value="">All Salespeople</option>
+          <option value="none">Unassigned</option>
           ${employees.map(e => `<option value="${e.id}">${e.first_name} ${e.last_name}</option>`).join('')}
         </select>
         <select id="crm-lead-sort" onchange="App.filterCrmLeads()" style="width:160px">
@@ -314,7 +317,7 @@ Object.assign(App, {
     const sort = document.getElementById('crm-lead-sort')?.value||'newest';
     const filtered = (this._crmAllLeads||[]).filter(l => {
       if (status && l.status !== status) return false;
-      if (assignedTo && String(l.assigned_to) !== assignedTo) return false;
+      if (assignedTo === 'none' ? l.assigned_to : (assignedTo && String(l.assigned_to) !== assignedTo)) return false;
       if (search && !`${l.first_name} ${l.last_name} ${l.company||''} ${l.email||''}`.toLowerCase().includes(search)) return false;
       return true;
     });
@@ -562,6 +565,7 @@ Object.assign(App, {
 
   async viewLead(id) {
     const lead = await this.api('GET', `/crm/leads/${id}`);
+    this._pollCrmInbox(); // opening it answers the "assigned to you" notice
     const statusColors = { new:'info', contacted:'info', qualified:'teal', proposal:'warning', negotiation:'warning', won:'success', lost:'danger' };
     const sourceLabel = s => ({ website:'Website',referral:'Referral',cold_call:'Cold Call',trade_show:'Trade Show',social_media:'Social Media',email_campaign:'Email Campaign',walk_in:'Walk-in',bid:'Bid',other:'Other' }[s]||s);
     this.showModal(`

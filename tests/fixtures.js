@@ -1,6 +1,6 @@
 import { test as base } from '@playwright/test';
 
-export const dueNoticeRoutes = ['**/api/rentals/agreements/returns-due', '**/api/payables/payment-requests/bills-due'];
+export const dueNoticeRoutes = ['**/api/rentals/agreements/returns-due', '**/api/payables/payment-requests/bills-due', '**/api/crm/inbox'];
 const EMPTY_DUE = { overdue: 0, today: 0, tomorrow: 0, soon: 0, days: 7, total: 0, rentals: [], bills: [] };
 
 // Extends base test with a `page` that is already logged in as admin, on Home.
