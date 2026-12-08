@@ -948,27 +948,29 @@ Object.assign(App, {
     div.id = `qt-item-${idx}`;
     div.dataset.rental = '1';
     div.style.flexWrap = 'wrap';
+    div.style.alignItems = 'flex-start';
+    // Each box with its heading above it.
+    const f = (label, html, style = '') => `<div style="display:flex;flex-direction:column;gap:2px;${style}"><span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);white-space:nowrap">${label}</span>${html}</div>`;
     div.innerHTML = `
-      <span class="badge-pill badge-warning" style="flex-shrink:0" title="Rental item — held when the project is approved">RENTAL</span>
-      <span class="qti-rprod-search-wrap" style="flex:2;min-width:180px;position:relative">
-        <input type="text" id="qti-rprod-search-${idx}" placeholder="Search rental items…" autocomplete="off" style="width:100%" value="${this.escapeAttr(name)}"
+      <span class="badge-pill badge-warning" style="flex-shrink:0;margin-top:20px" title="Rental item — held when the project is approved">RENTAL</span>
+      ${f('Rental Item', `<span class="qti-rprod-search-wrap" style="position:relative;display:block">
+        <input type="text" id="qti-rprod-search-${idx}" placeholder="Search or scroll rental items…" autocomplete="off" style="width:100%" value="${this.escapeAttr(name)}"
           oninput="App._filterQuoteRentalOptions(${idx},this.value)" onfocus="App._filterQuoteRentalOptions(${idx},this.value)">
         <input type="hidden" id="qti-rprod-${idx}" value="${prefill&&prefill.product_id||''}">
         <div id="qti-rprod-dd-${idx}" style="display:none;position:absolute;top:100%;left:0;width:max(100%, min(760px, 88vw));background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.18);z-index:200;max-height:420px;overflow-y:auto;margin-top:2px"></div>
-      </span>
-      <select id="qti-rbranch-${idx}" data-initial="${prefill && prefill.rental_branch_id || ''}" style="width:150px" title="Where the item comes from — any store or the rental yard. The project is still billed at its own branch." onchange="App._onSpRentalBranchChange(${idx})"><option value="">Project's branch</option></select>
-      <input id="qti-qty-${idx}" type="number" min="1" value="${prefill?prefill.quantity:1}" style="width:60px" placeholder="Qty" oninput="App._quoteRentalEstimate(${idx})">
-      <input id="qti-rstart-${idx}" type="date" value="${prefill&&prefill.rental_start||today}" style="width:140px" title="Rental start" onchange="App._quoteRentalEstimate(${idx})">
-      <span style="font-size:12px;color:var(--text-muted)">to</span>
-      <input id="qti-rend-${idx}" type="date" value="${prefill&&prefill.rental_end||tomorrow}" style="width:140px" title="Rental end (due back)" onchange="App._quoteRentalEstimate(${idx})">
-      <select id="qti-rplan-${idx}" style="width:150px" title="Rate — Automatic uses the rate the rental length earns" onchange="App._quoteRentalEstimate(${idx})" onfocus="App._refreshQuoteRentalLinePlan(${idx})">
+      </span>`, 'flex:2;min-width:160px')}
+      ${f('Location', `<select id="qti-rbranch-${idx}" data-initial="${prefill && prefill.rental_branch_id || ''}" style="width:135px" title="Where the item comes from — any store or the rental yard. The project is still billed at its own branch." onchange="App._onSpRentalBranchChange(${idx})"><option value="">Project's branch</option></select>`)}
+      ${f('Qty', `<input id="qti-qty-${idx}" type="number" min="1" value="${prefill?prefill.quantity:1}" style="width:60px" oninput="App._quoteRentalEstimate(${idx})">`)}
+      ${f('Start Date', `<input id="qti-rstart-${idx}" type="date" value="${prefill&&prefill.rental_start||today}" style="width:128px" title="Rental start" onchange="App._quoteRentalEstimate(${idx})">`)}
+      ${f('Due Back', `<input id="qti-rend-${idx}" type="date" value="${prefill&&prefill.rental_end||tomorrow}" style="width:128px" title="Rental end (due back)" onchange="App._quoteRentalEstimate(${idx})">`)}
+      ${f('Rate', `<select id="qti-rplan-${idx}" style="width:135px" title="Rate — Automatic uses the rate the rental length earns" onchange="App._quoteRentalEstimate(${idx})" onfocus="App._refreshQuoteRentalLinePlan(${idx})">
         ${[['', 'Rate: Automatic'], ['daily', 'Daily rate'], ['weekly', 'Weekly rate'], ['monthly', 'Monthly rate']].map(([v, l]) => `<option value="${v}" ${(prefill && prefill.rate_plan || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
-      </select>
-      <input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:80px" placeholder="Cost" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">
-      <input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" data-auto="${prefill?'0':'1'}" style="width:90px" placeholder="Price" title="Price per unit for the whole rental period" oninput="this.dataset.auto='0';App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">
-      <input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:75px" placeholder="Discount" title="Discount given on this line — recorded for reference, doesn't change the price">
-      <span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>
-      <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>
+      </select>`)}
+      ${f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:75px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Price / Unit', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" data-auto="${prefill?'0':'1'}" style="width:85px" title="Price per unit for the whole rental period" oninput="this.dataset.auto='0';App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:70px" title="Discount given on this line — recorded for reference, doesn't change the price">`)}
+      <span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap;margin-top:24px"></span>
+      <button class="btn btn-sm btn-danger" style="margin-top:20px" title="Remove this rental item" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>
       <div id="qti-rinfo-${idx}" style="flex-basis:100%;font-size:11px;color:var(--text-muted);padding-left:4px"></div>`;
     container.appendChild(div);
     this.calcQuoteTotal();
