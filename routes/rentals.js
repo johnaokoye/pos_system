@@ -318,6 +318,8 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       rde.first_name || ' ' || rde.last_name as return_driver_employee_name,
       cne.first_name || ' ' || cne.last_name as credit_note_issued_by_name,
       dre.first_name || ' ' || dre.last_name as deposit_return_recorded_by_name,
+      (SELECT x.first_name || ' ' || x.last_name FROM employees x WHERE x.id = ra.cancelled_by) as cancelled_by_name,
+      (SELECT x.first_name || ' ' || x.last_name FROM employees x WHERE x.id = ra.cancel_authorized_by) as cancel_authorized_by_name,
       CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery' WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused' WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid' ELSE ra.status END as display_status,
       (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) as balance_due
       FROM rental_agreements ra
@@ -397,12 +399,15 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       LEFT JOIN employees cb ON rp.confirmed_by = cb.id
       WHERE rp.agreement_id = ? ORDER BY rp.id`, args: [req.params.id] });
     agreement.pauses = pauses;
-    const { rows: scheduledPauses } = await db.execute({ sql: `SELECT sp.*, e.first_name || ' ' || e.last_name as created_by_name FROM rental_scheduled_pauses sp LEFT JOIN employees e ON sp.created_by = e.id WHERE sp.agreement_id = ? AND (sp.status = 'scheduled' OR (sp.status = 'cancelled' AND sp.series_id IS NULL)) ORDER BY sp.starts_at`, args: [req.params.id] });
+    const { rows: scheduledPauses } = await db.execute({ sql: `SELECT sp.*, e.first_name || ' ' || e.last_name as created_by_name, x.first_name || ' ' || x.last_name as cancelled_by_name FROM rental_scheduled_pauses sp LEFT JOIN employees e ON sp.created_by = e.id LEFT JOIN employees x ON sp.cancelled_by = x.id WHERE sp.agreement_id = ? AND (sp.status = 'scheduled' OR (sp.status = 'cancelled' AND sp.series_id IS NULL)) ORDER BY sp.starts_at`, args: [req.params.id] });
     agreement.scheduled_pauses = scheduledPauses;
     const { rows: pickupChanges } = await db.execute({ sql: `SELECT pc.*, e.first_name || ' ' || e.last_name as employee_name FROM rental_pickup_changes pc LEFT JOIN employees e ON pc.employee_id = e.id WHERE pc.agreement_id = ? ORDER BY pc.id`, args: [req.params.id] });
     agreement.pickup_changes = pickupChanges;
     const { rows: series } = await db.execute({ sql: `SELECT sr.*, (SELECT COUNT(*) FROM rental_scheduled_pauses WHERE series_id = sr.id AND status = 'started') as stops_taken FROM rental_pause_series sr WHERE sr.agreement_id = ? AND sr.status = 'active' ORDER BY sr.id`, args: [req.params.id] });
     agreement.pause_series = series.map(sr => ({ ...sr, description: describeSeries(sr) }));
+    // Repeating stops someone ended, with their reason (shown under Pause History).
+    const { rows: endedSeries } = await db.execute({ sql: `SELECT sr.*, x.first_name || ' ' || x.last_name as cancelled_by_name FROM rental_pause_series sr LEFT JOIN employees x ON sr.cancelled_by = x.id WHERE sr.agreement_id = ? AND sr.status = 'cancelled' ORDER BY sr.id`, args: [req.params.id] });
+    agreement.cancelled_pause_series = endedSeries.map(sr => ({ ...sr, description: describeSeries(sr) }));
     const { rows: maintenance } = await db.execute({ sql: `${MAINTENANCE_SELECT} WHERE rm.agreement_id = ? ORDER BY rm.id`, args: [req.params.id] });
     agreement.maintenance = maintenance;
     const { rows: replacements } = await db.execute({ sql: `SELECT rr.*, e.first_name || ' ' || e.last_name as replaced_by_name
@@ -1478,6 +1483,22 @@ async function validateOverridePin(pin, permission) {
   }) || null;
 }
 
+// The person doing it: the signed-in employee, never a body field (only a
+// request with no session — an API key — falls back to the body's).
+function actorId(req) {
+  return req.employee?.id || (req.body && req.body.employee_id) || null;
+}
+
+// Resuming by hand needs a note (owner's request, 2026-12-08) when the pause
+// is ended before its booked resume time ('early'), or ends a pause that
+// took items into the shop or swapped one ('work': what was done).
+const WORK_PAUSE_REASONS = [...MAINTENANCE_PAUSE_REASONS, 'replacement'];
+function resumeNoteNeeded(pause, now = new Date()) {
+  if (pause.scheduled_resume_at && new Date(pause.scheduled_resume_at) > now) return 'early';
+  if (WORK_PAUSE_REASONS.includes(pause.reason)) return 'work';
+  return null;
+}
+
 // Pausing is the exceptional, billing-affecting action — it requires a
 // manager PIN on the spot (checked against rentals_pause), same UX pattern
 // as voiding a cart line. The button to open this is visible to anyone who
@@ -1485,7 +1506,8 @@ async function validateOverridePin(pin, permission) {
 // permission on visibility.
 router.post('/agreements/:id/pause', requireRentalsManage, async (req, res) => {
   try {
-    const { reason, notes, override_pin, employee_id, maintenance_item_ids, starts_at, resume_at } = req.body;
+    const { reason, notes, override_pin, maintenance_item_ids, starts_at, resume_at } = req.body;
+    const employee_id = actorId(req);
     // 'other' is no longer offered but older pauses may still carry it.
     if (!PAUSE_REASONS.includes(reason)) return res.status(400).json({ error: 'Choose a valid reason for the pause' });
     if (!notes || !notes.trim()) return res.status(400).json({ error: 'Notes are required to pause a rental' });
@@ -1571,7 +1593,8 @@ router.post('/agreements/:id/pause', requireRentalsManage, async (req, res) => {
 // PIN here. Rounds the extension UP to a whole day, in the customer's favor.
 router.patch('/agreements/:id/resume', requireRentalsManage, async (req, res) => {
   try {
-    const { employee_id } = req.body;
+    const employee_id = actorId(req);
+    const notes = String(req.body.notes || '').trim();
     await runScheduledPauses(req.params.id);
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     if (!agreement) return res.status(404).json({ error: 'Not found' });
@@ -1579,8 +1602,12 @@ router.patch('/agreements/:id/resume', requireRentalsManage, async (req, res) =>
 
     const { rows: [openPause] } = await db.execute({ sql: 'SELECT * FROM rental_agreement_pauses WHERE agreement_id = ? AND ended_at IS NULL ORDER BY id DESC LIMIT 1', args: [req.params.id] });
     if (!openPause) return res.status(400).json({ error: 'No open pause found on this agreement' });
+    // A missed pickup ends only with the customer's decision (missed-pickup-confirm).
+    if (openPause.reason === 'missed_pickup') return res.status(400).json({ error: 'This rental was paused for a missed pickup — record the customer\'s decision (continue or stop) instead', code: 'missed_pickup_decision' });
+    const needs = resumeNoteNeeded(openPause);
+    if (needs && !notes) return res.status(400).json({ error: needs === 'early' ? 'This pause was set to resume later — say why it is being resumed early' : 'Say what was done to the item(s) before resuming', code: 'resume_notes_required', needs });
 
-    try { await resumePause(agreement, openPause, new Date(), employee_id); }
+    try { await resumePause(agreement, openPause, new Date(), employee_id, notes || null); }
     catch(e) { return res.status(400).json({ error: e.message }); }
     const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     res.json(updated);
@@ -1592,7 +1619,8 @@ router.patch('/agreements/:id/resume', requireRentalsManage, async (req, res) =>
 // days 0 = Sunday). Times are store-local (Settings → store time zone).
 router.post('/agreements/:id/pause-series', requireRentalsManage, async (req, res) => {
   try {
-    const { reason, notes, frequency, start_day, start_time, end_day, end_time, from_date, until_date, override_pin, employee_id, days } = req.body;
+    const { reason, notes, frequency, start_day, start_time, end_day, end_time, from_date, until_date, override_pin, days } = req.body;
+    const employee_id = actorId(req);
     if (!SCHEDULABLE_PAUSE_REASONS.includes(reason)) return res.status(400).json({ error: 'Only operator and negotiated stops can repeat' });
     if (!notes || !String(notes).trim()) return res.status(400).json({ error: 'Notes are required to pause a rental' });
     if (!['daily', 'weekly', 'weekdays'].includes(frequency)) return res.status(400).json({ error: 'Choose daily, weekly or specific days' });
@@ -1632,9 +1660,12 @@ router.post('/agreements/:id/pause-series', requireRentalsManage, async (req, re
 // stop already under way carries on until it resumes.
 router.delete('/agreements/:id/pause-series/:sid', requireRentalsManage, async (req, res) => {
   try {
-    const result = await db.execute({ sql: "UPDATE rental_pause_series SET status = 'cancelled' WHERE id = ? AND agreement_id = ? AND status = 'active'", args: [req.params.sid, req.params.id] });
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Give a reason for stopping the recurring stop', code: 'reason_required' });
+    const by = actorId(req), at = new Date().toISOString();
+    const result = await db.execute({ sql: "UPDATE rental_pause_series SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?, cancelled_at = ? WHERE id = ? AND agreement_id = ? AND status = 'active'", args: [reason, by, at, req.params.sid, req.params.id] });
     if (!result.rowsAffected) return res.status(400).json({ error: 'Not found, or already ended' });
-    await db.execute({ sql: "UPDATE rental_scheduled_pauses SET status = 'cancelled', cancel_reason = 'Recurring stop cancelled' WHERE series_id = ? AND status = 'scheduled'", args: [req.params.sid] });
+    await db.execute({ sql: "UPDATE rental_scheduled_pauses SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?, cancelled_at = ? WHERE series_id = ? AND status = 'scheduled'", args: [`Recurring stop cancelled: ${reason}`, by, at, req.params.sid] });
     res.json({ ok: true });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
@@ -1661,7 +1692,9 @@ router.patch('/agreements/:id/schedule-resume', requireRentalsManage, async (req
 
 router.delete('/agreements/:id/scheduled-pauses/:sid', requireRentalsManage, async (req, res) => {
   try {
-    const result = await db.execute({ sql: "UPDATE rental_scheduled_pauses SET status = 'cancelled', cancel_reason = ? WHERE id = ? AND agreement_id = ? AND status = 'scheduled'", args: [req.body?.reason || 'Cancelled by staff', req.params.sid, req.params.id] });
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Give a reason for cancelling the scheduled stop', code: 'reason_required' });
+    const result = await db.execute({ sql: "UPDATE rental_scheduled_pauses SET status = 'cancelled', cancel_reason = ?, cancelled_by = ?, cancelled_at = ? WHERE id = ? AND agreement_id = ? AND status = 'scheduled'", args: [reason, actorId(req), new Date().toISOString(), req.params.sid, req.params.id] });
     if (!result.rowsAffected) return res.status(400).json({ error: 'Not found, or it has already started' });
     res.json({ ok: true });
   } catch(e) { res.status(500).json({ error: e.message }); }
@@ -1670,7 +1703,7 @@ router.delete('/agreements/:id/scheduled-pauses/:sid', requireRentalsManage, asy
 // Ends a pause at `endedAt` (now for a manual resume, the booked time for a
 // scheduled one): pushes the due date out by the paused time, rounded up to
 // whole days in the customer's favour, and closes any maintenance still open.
-async function resumePause(agreement, openPause, endedAt, employeeId) {
+async function resumePause(agreement, openPause, endedAt, employeeId, resumeNotes = null) {
   const pausedMs = Math.max(0, endedAt - new Date(openPause.started_at));
   let pausedDays = Math.ceil(pausedMs / 86400000);
   // A repeating stop (e.g. every night) would gain a whole day each time if
@@ -1690,11 +1723,11 @@ async function resumePause(agreement, openPause, endedAt, employeeId) {
   const tx = await db.transaction('write');
   let committed = false;
   try {
-    await tx.execute({ sql: 'UPDATE rental_agreement_pauses SET ended_at = ?, resumed_by = ?, due_date_before = ?, due_date_after = ? WHERE id = ?', args: [endedAt.toISOString(), employeeId || null, dueDateBefore, dueDateAfter, openPause.id] });
+    await tx.execute({ sql: 'UPDATE rental_agreement_pauses SET ended_at = ?, resumed_by = ?, due_date_before = ?, due_date_after = ?, resume_notes = ? WHERE id = ?', args: [endedAt.toISOString(), employeeId || null, dueDateBefore, dueDateAfter, resumeNotes, openPause.id] });
     await tx.execute({ sql: 'UPDATE rental_agreements SET is_paused = 0, due_date = ? WHERE id = ?', args: [dueDateAfter, agreement.id] });
     const { rows: openMaint } = await tx.execute({ sql: "SELECT id FROM rental_maintenance WHERE agreement_id = ? AND status = 'open'", args: [agreement.id] });
     for (const m of openMaint) {
-      await tx.execute({ sql: 'INSERT INTO rental_maintenance_log (maintenance_id, entry_type, notes, employee_id) VALUES (?,?,?,?)', args: [m.id, 'completed', 'Rental resumed — item back in use', employeeId || null] });
+      await tx.execute({ sql: 'INSERT INTO rental_maintenance_log (maintenance_id, entry_type, notes, employee_id) VALUES (?,?,?,?)', args: [m.id, 'completed', resumeNotes ? `Rental resumed — item back in use: ${resumeNotes}` : 'Rental resumed — item back in use', employeeId || null] });
       await tx.execute({ sql: "UPDATE rental_maintenance SET status = 'completed', completed_at = ?, completed_by = ? WHERE id = ?", args: [endedAt.toISOString(), employeeId || null, m.id] });
     }
     await tx.commit();
@@ -2097,11 +2130,14 @@ async function findOpenMissedPickupPause(agreementId) {
 // happened, same split as the rest of the app's email-vs-state separation.
 router.patch('/agreements/:id/missed-pickup-contact', requireRentalsManage, async (req, res) => {
   try {
-    const { contact_method, notes, employee_id } = req.body;
+    const { contact_method, notes } = req.body;
+    const employee_id = actorId(req);
     if (!['email', 'phone'].includes(contact_method)) return res.status(400).json({ error: 'contact_method must be "email" or "phone"' });
+    if (!String(notes || '').trim()) return res.status(400).json({ error: contact_method === 'phone' ? 'Say what happened on the call' : 'Enter the message sent to the customer', code: 'notes_required' });
     const pause = await findOpenMissedPickupPause(req.params.id);
     if (!pause) return res.status(400).json({ error: 'No open missed-pickup pause found on this agreement' });
-    const stamp = `[${require('../lib/storeTime').fmtDateTime(new Date())}${employee_id ? ` — emp #${employee_id}` : ''}, ${contact_method}] ${(notes || '').trim() || '(no notes)'}`;
+    const who = employee_id ? (await db.execute({ sql: "SELECT first_name || ' ' || last_name AS name FROM employees WHERE id = ?", args: [employee_id] })).rows[0]?.name : null;
+    const stamp = `[${require('../lib/storeTime').fmtDateTime(new Date())}${who ? ` — ${who}` : ''}, ${contact_method}] ${String(notes).trim()}`;
     const combinedNotes = pause.contact_notes ? `${pause.contact_notes}\n${stamp}` : stamp;
     await db.execute({ sql: 'UPDATE rental_agreement_pauses SET contact_method = ?, contact_notes = ? WHERE id = ?', args: [contact_method, combinedNotes, pause.id] });
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
@@ -2127,8 +2163,10 @@ router.patch('/agreements/:id/missed-pickup-contact', requireRentalsManage, asyn
 // infrastructure in this app.
 router.patch('/agreements/:id/missed-pickup-confirm', requireRentalsManage, async (req, res) => {
   try {
-    const { decision, new_due_date, notes, employee_id } = req.body;
+    const { decision, new_due_date, notes } = req.body;
+    const employee_id = actorId(req);
     if (!['continue', 'stop'].includes(decision)) return res.status(400).json({ error: 'decision must be "continue" or "stop"' });
+    if (!String(notes || '').trim()) return res.status(400).json({ error: 'Note what the customer said — who you spoke to and what was agreed', code: 'notes_required' });
     const pause = await findOpenMissedPickupPause(req.params.id);
     if (!pause) return res.status(400).json({ error: 'No open missed-pickup pause found on this agreement' });
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
@@ -2137,7 +2175,7 @@ router.patch('/agreements/:id/missed-pickup-confirm', requireRentalsManage, asyn
     let newDueDate = agreement.due_date;
     if (decision === 'continue') {
       if (!new_due_date) return res.status(400).json({ error: 'A new pickup date is required to continue the rental' });
-      if (new_due_date < new Date().toISOString().slice(0, 10)) return res.status(400).json({ error: 'The new pickup date cannot be in the past' });
+      if (new_due_date < require('../lib/storeTime').storeToday()) return res.status(400).json({ error: 'The new pickup date cannot be in the past' });
       newDueDate = new_due_date;
     }
 
@@ -2175,9 +2213,11 @@ router.patch('/agreements/:id/missed-pickup-confirm', requireRentalsManage, asyn
 
 router.patch('/agreements/:id/cancel', requirePermission('rentals_returns'), async (req, res) => {
   try {
-    const { reason, employee_id } = req.body;
+    const reason = String(req.body.reason || '').trim();
+    const employee_id = actorId(req);
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     if (!agreement) return res.status(404).json({ error: 'Not found' });
+    if (!reason) return res.status(400).json({ error: 'Give a reason for cancelling the rental', code: 'reason_required' });
     // 'pending' (held, not yet paid) agreements have no checkout_transaction_id
     // yet, so the void/loyalty-reversal/credit-reversal block below naturally
     // no-ops for them — this guard just needs to allow that status through too.
@@ -2186,6 +2226,14 @@ router.patch('/agreements/:id/cancel', requirePermission('rentals_returns'), asy
     if (agreement.status !== 'active' && agreement.status !== 'pending' && agreement.status !== 'awaiting_issue') return res.status(400).json({ error: `Cannot cancel a ${agreement.status} agreement` });
     const { rows: items } = await db.execute({ sql: 'SELECT * FROM rental_agreement_items WHERE agreement_id = ?', args: [req.params.id] });
     if (items.some(i => i.quantity_returned > 0)) return res.status(400).json({ error: 'Cannot cancel an agreement that already has items returned — process a return instead' });
+    // Cancelling a paid rental voids its checkout — a manager authorises it
+    // (owner's request, 2026-12-08). A hold that was never paid needs only the reason.
+    let cancelAuthorizer = null;
+    if (agreement.checkout_transaction_id) {
+      if (!req.body.override_pin) return res.status(400).json({ error: 'A manager PIN is required to cancel a paid rental', code: 'cancel_pin_required' });
+      cancelAuthorizer = await validateOverridePin(req.body.override_pin, 'rentals_cancel_authorize');
+      if (!cancelAuthorizer) return res.status(403).json({ error: 'Invalid PIN or insufficient privilege' });
+    }
 
     let reversedCreditCustomerId = null;
     const tx = await db.transaction('write');
@@ -2228,8 +2276,8 @@ router.patch('/agreements/:id/cancel', requirePermission('rentals_returns'), asy
         AND id IN (SELECT lead_id FROM quotations WHERE converted_to_agreement_id = ? AND lead_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM quotations q2 WHERE q2.lead_id = crm_leads.id AND q2.converted_to_agreement_id IS NOT NULL AND q2.converted_to_agreement_id != ?)`, args: [req.params.id, req.params.id] });
       await tx.execute({ sql: `UPDATE quotations SET status = 'accepted', converted_to_agreement_id = NULL WHERE converted_to_agreement_id = ?`, args: [req.params.id] });
-      await tx.execute({ sql: "UPDATE rental_agreements SET status = 'cancelled', cancellation_reason = ?, cancelled_by = ?, cancelled_at = CURRENT_TIMESTAMP WHERE id = ?", args: [reason || null, employee_id || null, req.params.id] });
-      await tx.execute({ sql: "UPDATE rental_scheduled_pauses SET status = 'cancelled', cancel_reason = 'Rental cancelled' WHERE agreement_id = ? AND status = 'scheduled'", args: [req.params.id] });
+      await tx.execute({ sql: "UPDATE rental_agreements SET status = 'cancelled', cancellation_reason = ?, cancelled_by = ?, cancelled_at = CURRENT_TIMESTAMP, cancel_authorized_by = ? WHERE id = ?", args: [reason, employee_id || null, cancelAuthorizer ? cancelAuthorizer.id : null, req.params.id] });
+      await tx.execute({ sql: "UPDATE rental_scheduled_pauses SET status = 'cancelled', cancel_reason = 'Rental cancelled', cancelled_by = ?, cancelled_at = ? WHERE agreement_id = ? AND status = 'scheduled'", args: [employee_id || null, new Date().toISOString(), req.params.id] });
       await fleethub.releaseForCancel(tx, agreement, req.employee.id);
       await tx.commit();
       await fleethub.syncPending(db, agreement.id);
@@ -2250,9 +2298,10 @@ router.patch('/agreements/:id/cancel', requirePermission('rentals_returns'), asy
     const { rows: [updated] } = await db.execute({ sql: `SELECT ra.*, c.first_name || ' ' || c.last_name as customer_name,
       c.phone as customer_phone, c.email as customer_email,
       b.name as branch_name, e.first_name || ' ' || e.last_name as employee_name,
-      ce.first_name || ' ' || ce.last_name as cancelled_by_name,
+      ce.first_name || ' ' || ce.last_name as cancelled_by_name, ca.first_name || ' ' || ca.last_name as cancel_authorized_by_name,
       co.transaction_number as checkout_transaction_number, co.payment_method as checkout_payment_method, co.total as checkout_total
       FROM rental_agreements ra
+      LEFT JOIN employees ca ON ra.cancel_authorized_by = ca.id
       LEFT JOIN customers c ON ra.customer_id = c.id
       LEFT JOIN branches b ON ra.branch_id = b.id
       LEFT JOIN branches sb ON sb.id = COALESCE(ra.sales_branch_id, ra.branch_id)

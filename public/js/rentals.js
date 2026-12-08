@@ -1773,11 +1773,13 @@ Object.assign(App, {
             <strong style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Pause History</strong>
             ${a.pauses.map(p => `<div style="margin-top:4px">
               <strong>${this._pauseReasonLabel(p.reason)}</strong> — ${this.fmtDateTime(p.started_at)} → ${p.ended_at ? this.fmtDateTime(p.ended_at) : `<span style="color:var(--warning)">Ongoing${p.scheduled_resume_at ? ` (resumes ${this.fmtDateTime(p.scheduled_resume_at)})` : ''}</span>`}
-              ${p.notes ? `<div style="color:var(--text-muted)">${p.notes}</div>` : ''}
+              ${p.notes ? `<div style="color:var(--text-muted)">${this.escapeAttr(p.notes)}</div>` : ''}
+              ${p.resume_notes ? `<div style="color:var(--text-muted)">Resumed: ${this.escapeAttr(p.resume_notes)}</div>` : ''}
               ${p.customer_confirmation ? `<div style="color:var(--text-muted)">Customer confirmed: <strong style="text-transform:capitalize">${p.customer_confirmation}</strong>${p.confirmed_by_name ? ` (logged by ${p.confirmed_by_name})` : ''}</div>` : ''}
               <div style="color:var(--text-muted);font-size:11px">Paused by ${p.paused_by_name || (p.reason==='missed_pickup' ? 'System (auto-pause)' : '—')}, authorized by ${p.authorized_by_name||'—'}${p.ended_at ? `, resumed by ${p.resumed_by_name || (p.scheduled_resume_at ? 'schedule' : '—')}` : ''}${p.due_date_after ? ` — due date extended to ${this.fmtDate(p.due_date_after)}` : ''}</div>
             </div>`).join('')}
           </div>` : ''}
+          ${this._rentalCancelledStopsHtml(a)}
           ${this._dispatchScheduleHtml(a)}
           ${a.maintenance?.length ? `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:12px">
             <strong style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Maintenance</strong>
@@ -1845,7 +1847,7 @@ Object.assign(App, {
           ${openReplacementPause && a.status==='active' ? `<button class="btn btn-secondary" onclick="App.closeModal();App.showReplaceRentalItemModal(${a.id})">🔁 Replace Item</button>` : ''}
           ${a.status==='active' && a.is_paused && !openMissedPickupPause ? `<button class="btn btn-primary" onclick="App.resumeRentalAgreement(${a.id})">▶ Resume Rental</button>` : ''}
           ${a.status==='active' && !a.is_paused && this.can('rentals_returns') ? `<button class="btn btn-primary" onclick="App.closeModal();App.showRentalReturnModal(${a.id})">Process Return</button>` : ''}
-          ${(a.status==='active'||a.status==='pending'||a.status==='awaiting_issue') && !a.items.some(i=>i.quantity_returned>0) && this.can('rentals_returns') ? `<button class="btn btn-danger" onclick="App.cancelRentalAgreement(${a.id})">${a.status==='pending'?'Cancel Hold':'Cancel Agreement'}</button>` : ''}
+          ${(a.status==='active'||a.status==='pending'||a.status==='awaiting_issue') && !a.items.some(i=>i.quantity_returned>0) && this.can('rentals_returns') ? `<button class="btn btn-danger" onclick="App.cancelRentalAgreement(${a.id}, ${a.checkout_transaction_id ? 1 : 0})">${a.status==='pending'?'Cancel Hold':'Cancel Agreement'}</button>` : ''}
           <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
         </div>
       </div>`);
@@ -2042,20 +2044,55 @@ Object.assign(App, {
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
-  async cancelPauseSeries(agreementId, seriesId) {
-    if (!confirm('Stop this recurring stop? Booked stops that haven\'t started are cancelled; one already under way carries on until it resumes.')) return;
+  // A reason box for the rental stop/start steps that need one. Calls
+  // onOk(text) with the trimmed text; refuses an empty one when required.
+  _askRentalNote({ title, intro = '', label = 'Reason', placeholder = '', button = 'Save', required = true }, onOk) {
+    App._rentalNoteOk = onOk;
+    this.showModal(`
+      <div class="modal" style="max-width:440px">
+        <div class="modal-header"><span class="modal-title">${title}</span><button class="modal-close">✕</button></div>
+        <div class="modal-body">
+          ${intro ? `<p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">${intro}</p>` : ''}
+          <div class="form-group"><label>${label}${required ? ' <span style="color:var(--danger)">*</span>' : ' (optional)'}</label>
+            <textarea id="rental-note-text" rows="3" placeholder="${this.escapeAttr(placeholder)}"></textarea></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.closeModal()">Back</button>
+          <button class="btn btn-primary" onclick="App._submitRentalNote(${required ? 1 : 0}, '${this.escapeAttr(label)}')">${button}</button>
+        </div>
+      </div>`);
+    setTimeout(() => document.getElementById('rental-note-text')?.focus(), 50);
+  },
+
+  _submitRentalNote(required, label) {
+    const text = document.getElementById('rental-note-text')?.value.trim() || '';
+    if (required && !text) { this.alert(`Enter the ${String(label).toLowerCase()}`, 'error'); return; }
+    const fn = App._rentalNoteOk;
+    if (fn) fn(text);
+  },
+
+  cancelPauseSeries(agreementId, seriesId) {
+    this._askRentalNote({ title: 'Stop Repeating', intro: 'Booked stops that haven\'t started are cancelled; one already under way carries on until it resumes.', placeholder: 'e.g. Customer now needs the equipment every night', button: 'Stop Repeating' },
+      reason => this._doCancelPauseSeries(agreementId, seriesId, reason));
+  },
+
+  async _doCancelPauseSeries(agreementId, seriesId, reason) {
     try {
-      await this.api('DELETE', `/rentals/agreements/${agreementId}/pause-series/${seriesId}`);
+      await this.api('DELETE', `/rentals/agreements/${agreementId}/pause-series/${seriesId}`, { reason });
       this.alert('Recurring stop ended');
       this.closeModal();
       this.viewRentalAgreement(agreementId);
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
-  async cancelScheduledPause(agreementId, scheduledId) {
-    if (!confirm('Cancel this scheduled stop?')) return;
+  cancelScheduledPause(agreementId, scheduledId) {
+    this._askRentalNote({ title: 'Cancel Scheduled Stop', placeholder: 'e.g. Operator available after all', button: 'Cancel Stop' },
+      reason => this._doCancelScheduledPause(agreementId, scheduledId, reason));
+  },
+
+  async _doCancelScheduledPause(agreementId, scheduledId, reason) {
     try {
-      await this.api('DELETE', `/rentals/agreements/${agreementId}/scheduled-pauses/${scheduledId}`);
+      await this.api('DELETE', `/rentals/agreements/${agreementId}/scheduled-pauses/${scheduledId}`, { reason });
       this.alert('Scheduled stop cancelled');
       this.closeModal();
       this.viewRentalAgreement(agreementId);
@@ -2063,10 +2100,26 @@ Object.assign(App, {
   },
 
   // No PIN — ending downtime isn't the exceptional action, starting it was.
+  // A note is required when resuming before the booked resume time, or after
+  // repair/servicing/maintenance/replacement (routes/rentals.js resumeNoteNeeded).
   async resumeRentalAgreement(id) {
-    if (!confirm('Resume this rental? The due date will be extended by however long it was paused.')) return;
+    let pause = null;
+    try { const a = await this.api('GET', `/rentals/agreements/${id}`); pause = (a.pauses || []).find(p => !p.ended_at); } catch(e) {}
+    const early = pause?.scheduled_resume_at && new Date(pause.scheduled_resume_at) > new Date();
+    const work = ['repair', 'servicing', 'maintenance', 'replacement'].includes(pause?.reason);
+    this._askRentalNote({
+      title: '▶ Resume Rental',
+      intro: `The due date will be extended by however long it was paused.${early ? ` This pause was set to resume ${this.fmtDateTime(pause.scheduled_resume_at)} — say why it's ending early.` : ''}`,
+      label: early ? 'Why resume early' : work ? 'What was done' : 'Note',
+      placeholder: early ? 'e.g. Repair finished ahead of time' : work ? 'e.g. Hydraulic hose replaced and tested' : '',
+      button: 'Resume Rental', required: !!(early || work),
+    }, notes => this._doResumeRental(id, notes));
+  },
+
+  async _doResumeRental(id, notes) {
     try {
-      await this.api('PATCH', `/rentals/agreements/${id}/resume`, { employee_id: this.currentUser.id });
+      await this.api('PATCH', `/rentals/agreements/${id}/resume`, { notes, employee_id: this.currentUser.id });
+      this.closeModal();
       this.alert('Rental resumed — due date extended');
       this.viewRentalAgreement(id);
       this.renderRentals();
@@ -2232,7 +2285,7 @@ Object.assign(App, {
             </select>
           </div>
           <div class="form-group" id="mpd-due-date-group"><label>New Pickup Date</label><input type="date" id="mpd-due-date" value="${tomorrow}" min="${this._storeDay(new Date())}"></div>
-          <div class="form-group"><label>Notes</label><textarea id="mpd-notes" rows="3" placeholder="What was discussed/agreed"></textarea></div>
+          <div class="form-group"><label>Notes <span style="color:var(--danger)">*</span></label><textarea id="mpd-notes" rows="3" placeholder="Who you spoke to and what was agreed"></textarea></div>
           <div class="form-group"><label style="display:flex;align-items:center;gap:6px">
             <input type="checkbox" id="mpd-send-email" ${a.customer_email ? 'checked' : 'disabled'} style="width:auto"> Send confirmation email to customer${a.customer_email ? '' : ' (no email on file)'}
           </label></div>
@@ -2244,6 +2297,22 @@ Object.assign(App, {
       </div>`);
   },
 
+  // Booked and repeating stops that were cancelled, with who and why, plus
+  // the agreement's own cancellation.
+  _rentalCancelledStopsHtml(a) {
+    const one = (a.scheduled_pauses || []).filter(sp => sp.status === 'cancelled' && !sp.series_id);
+    const series = a.cancelled_pause_series || [];
+    const rows = [
+      ...series.map(sr => `<div style="margin-top:4px"><strong>Repeating ${this._pauseReasonLabel(sr.reason).toLowerCase()}</strong> — ${sr.description} · ended ${sr.cancelled_at ? this.fmtDateTime(sr.cancelled_at) : ''}${sr.cancelled_by_name ? ` by ${sr.cancelled_by_name}` : ''}${sr.cancel_reason ? `<div style="color:var(--text-muted)">${this.escapeAttr(sr.cancel_reason)}</div>` : ''}</div>`),
+      ...one.map(sp => `<div style="margin-top:4px"><strong>${this._pauseReasonLabel(sp.reason)}</strong> — booked ${this.fmtDateTime(sp.starts_at)} · cancelled${sp.cancelled_at ? ` ${this.fmtDateTime(sp.cancelled_at)}` : ''}${sp.cancelled_by_name ? ` by ${sp.cancelled_by_name}` : ''}${sp.cancel_reason ? `<div style="color:var(--text-muted)">${this.escapeAttr(sp.cancel_reason)}</div>` : ''}</div>`),
+    ];
+    const cancelled = a.status === 'cancelled' ? `<div style="padding:8px 12px;background:rgba(239,68,68,0.08);border-left:3px solid var(--danger);border-radius:4px;font-size:12px;margin-bottom:12px">
+      <strong>Cancelled</strong>${a.cancelled_at ? ` ${this.fmtDateTime(a.cancelled_at)}` : ''}${a.cancelled_by_name ? ` by ${a.cancelled_by_name}` : ''}${a.cancel_authorized_by_name ? `, authorized by ${a.cancel_authorized_by_name}` : ''}
+      <div>${a.cancellation_reason ? this.escapeAttr(a.cancellation_reason) : '<span style="color:var(--text-muted)">No reason recorded</span>'}</div></div>` : '';
+    return cancelled + (rows.length ? `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:12px">
+      <strong style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Cancelled Stops</strong>${rows.join('')}</div>` : '');
+  },
+
   _toggleMissedPickupDueDate() {
     const decision = document.getElementById('mpd-decision')?.value;
     const group = document.getElementById('mpd-due-date-group');
@@ -2252,7 +2321,8 @@ Object.assign(App, {
 
   async confirmMissedPickupDecision(id) {
     const decision = document.getElementById('mpd-decision').value;
-    const notes = document.getElementById('mpd-notes').value.trim() || null;
+    const notes = document.getElementById('mpd-notes').value.trim();
+    if (!notes) { this.alert('Note who you spoke to and what was agreed', 'error'); return; }
     const sendEmail = document.getElementById('mpd-send-email').checked;
     const new_due_date = decision === 'continue' ? document.getElementById('mpd-due-date').value : null;
     if (decision === 'continue' && !new_due_date) { this.alert('Enter a new pickup date', 'error'); return; }
@@ -2415,7 +2485,9 @@ Object.assign(App, {
     this.printReceiptLetter();
   },
 
-  cancelRentalAgreement(id) {
+  // A reason is always required; a paid rental (its checkout is voided) also
+  // needs a manager PIN with rentals_cancel_authorize.
+  cancelRentalAgreement(id, paid = 0) {
     this.showModal(`
       <div class="modal" style="max-width:400px">
         <div class="modal-header">
@@ -2424,9 +2496,13 @@ Object.assign(App, {
         </div>
         <div class="modal-body">
           <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">Any checkout charge already collected will be voided.</p>
-          <div class="form-group"><label>Reason (optional)</label>
-            <input type="text" id="cancel-rental-reason" placeholder="e.g. Customer no longer needs the item...">
+          <div class="form-group"><label>Reason <span style="color:var(--danger)">*</span></label>
+            <textarea id="cancel-rental-reason" rows="2" placeholder="e.g. Customer no longer needs the item..."></textarea>
           </div>
+          ${paid ? `<div class="form-group"><label>Manager PIN <span style="color:var(--danger)">*</span></label>
+            <input type="password" id="cancel-rental-pin" maxlength="8" placeholder="Manager PIN" style="letter-spacing:4px;font-size:18px;text-align:center" onkeydown="if(event.key==='Enter')App._confirmCancelRentalAgreement(${id})">
+            <div style="font-size:11px;color:var(--text-muted);margin-top:4px">This rental has been paid — a manager authorises voiding its charge.</div>
+          </div>` : ''}
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Back</button>
@@ -2436,9 +2512,13 @@ Object.assign(App, {
   },
 
   async _confirmCancelRentalAgreement(id) {
-    const reason = document.getElementById('cancel-rental-reason')?.value.trim() || null;
+    const reason = document.getElementById('cancel-rental-reason')?.value.trim() || '';
+    const pinEl = document.getElementById('cancel-rental-pin');
+    const override_pin = pinEl ? pinEl.value.trim() : undefined;
+    if (!reason) { this.alert('Give a reason for cancelling the rental', 'error'); return; }
+    if (pinEl && !override_pin) { this.alert('Enter the manager PIN', 'error'); return; }
     try {
-      const agreement = await this.api('PATCH', `/rentals/agreements/${id}/cancel`, { reason, employee_id: this.currentUser?.id || null });
+      const agreement = await this.api('PATCH', `/rentals/agreements/${id}/cancel`, { reason, override_pin, employee_id: this.currentUser?.id || null });
       this.closeModal();
       this.alert('Rental agreement cancelled');
       this.renderRentals();
@@ -2467,7 +2547,8 @@ Object.assign(App, {
             <div class="receipt-row"><span>Cancelled:</span><span>${agreement.cancelled_at ? this.fmtDateTime(agreement.cancelled_at) : '—'}</span></div>
             ${agreement.customer_name ? `<div class="receipt-row"><span>Customer:</span><span>${agreement.customer_name}</span></div>` : ''}
             ${agreement.cancelled_by_name ? `<div class="receipt-row"><span>Cancelled By:</span><span>${agreement.cancelled_by_name}</span></div>` : ''}
-            ${agreement.cancellation_reason ? `<div class="receipt-row"><span>Reason:</span><span>${agreement.cancellation_reason}</span></div>` : ''}
+            ${agreement.cancel_authorized_by_name ? `<div class="receipt-row"><span>Authorized By:</span><span>${agreement.cancel_authorized_by_name}</span></div>` : ''}
+            ${agreement.cancellation_reason ? `<div class="receipt-row"><span>Reason:</span><span>${this.escapeAttr(agreement.cancellation_reason)}</span></div>` : ''}
             <hr>
             ${items.map(i => `<div class="receipt-row"><span>${i.sku ? `<span style="font-size:11px;color:#555">${i.sku}</span> ` : ''}${i.product_name}</span><span>x${i.quantity}</span></div>`).join('')}
             <hr>

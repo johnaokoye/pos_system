@@ -155,7 +155,7 @@ test('delivery: security picks the units at sign-off; check-in ticks them back; 
   // driver took it: the unit never left, so it's simply available again.
   await api(page, 'PATCH', `/rentals/agreements/${c.id}/security-signoff`, { security_signature: SIG, fleet_units: { [c.items[0].id]: [u(3)] } });
   expect((await unit(u(3))).status).toBe('rented');
-  await api(page, 'PATCH', `/rentals/agreements/${c.id}/cancel`, { reason: 'Customer called off' });
+  await api(page, 'PATCH', `/rentals/agreements/${c.id}/cancel`, { reason: 'Customer called off', override_pin: '1234' });
   expect((await unit(u(3))).status).toBe('available');
 
   // The desk issues the delivery: the unit picked at sign-off goes out, nothing more to pick.
