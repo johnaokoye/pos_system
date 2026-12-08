@@ -2557,7 +2557,11 @@ Object.assign(App, {
     // Exchange returns whose replacement hasn't been rung up yet — e.g. the
     // return was processed by someone without POS access.
     const exchangesUrl = customerId ? `/transactions/pending-exchanges?customer_id=${customerId}` : '/transactions/pending-exchanges';
+    // A Special Project's rental charges billed to a cash customer
+    // (lib/spRentalCharges.js) wait here for the payment.
+    const spChargesUrl = `/sp-rental-charges/bills?status=awaiting_payment&limit=50${customerId ? `&customer_id=${customerId}` : ''}`;
     try {
+      const spBills = await this.api('GET', spChargesUrl).catch(() => []);
       const [held, pendingRentals, pendingRentalBalances, pendingWOs, pendingExchanges] = await Promise.all([
         this.api('GET', ordersUrl),
         this.can('rentals') ? this.api('GET', rentalsUrl).catch(() => []) : Promise.resolve([]),
@@ -2565,7 +2569,7 @@ Object.assign(App, {
         this.can('work_orders') ? this.api('GET', woUrl).catch(() => []) : Promise.resolve([]),
         this.api('GET', exchangesUrl).catch(() => []),
       ]).then(([h, pr, ...rest]) => [h, pr.filter(r => !r.quotation_id), ...rest]);
-      if (!held.length && !pendingRentals.length && !pendingRentalBalances.length && !pendingWOs.length && !pendingExchanges.length) {
+      if (!held.length && !pendingRentals.length && !pendingRentalBalances.length && !pendingWOs.length && !pendingExchanges.length && !spBills.length) {
         this.alert(customerId ? `No held orders for ${this.cartCustomer.first_name} ${this.cartCustomer.last_name}` : 'No held orders', 'info');
         return;
       }
@@ -2575,6 +2579,7 @@ Object.assign(App, {
         ...pendingRentalBalances.map(r => ({ type: 'rental_balance', created_at: r.returned_at || r.created_at, data: r })),
         ...pendingWOs.map(w => ({ type: 'work_order', created_at: w.cashier_hold_at || w.created_at, data: w })),
         ...pendingExchanges.map(r => ({ type: 'exchange', created_at: r.created_at, data: r })),
+        ...spBills.map(b => ({ type: 'sp_charges', created_at: b.billed_at, data: b })),
       ].sort((a, b) => this._utcDate(b.created_at) - this._utcDate(a.created_at));
       this._holdRecallList = held;
       this.showModal(`
@@ -2585,7 +2590,7 @@ Object.assign(App, {
           </div>
           <div class="modal-body" style="padding:0">
             <div style="max-height:420px;overflow-y:auto;padding:14px">
-              ${combined.map(entry => entry.type === 'order' ? (h => `
+              ${combined.map(entry => entry.type === 'sp_charges' ? this._spChargesRecallCardHtml(entry.data) : entry.type === 'order' ? (h => `
                 <div style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:8px;cursor:pointer;transition:background 0.15s" onmouseover="this.style.background='#f0f4ff'" onmouseout="this.style.background=''" onclick="App.loadHeldOrder(${h.id})">
                   <div style="display:flex;justify-content:space-between;align-items:center">
                     <strong style="font-size:14px">${h.customer_name || 'Walk-in Customer'} <span class="badge-pill badge-success" style="font-size:10px;margin-left:4px">RETAIL</span>${h.source_quote_number ? ` <span class="badge-pill badge-info" style="font-size:10px;margin-left:2px">QUOTE</span>` : ''}${h.source_return_id ? ` <span class="badge-pill badge-info" style="font-size:10px;margin-left:2px">EXCHANGE</span>` : ''}</strong>
@@ -2797,7 +2802,8 @@ Object.assign(App, {
         this.can('work_orders') ? this.api('GET', '/work-orders?view=awaiting_payment&limit=50').catch(() => []) : Promise.resolve([]),
         this.api('GET', '/transactions/pending-exchanges').catch(() => []),
       ]).then(([h, pr, ...rest]) => [h, pr.filter(r => !r.quotation_id), ...rest]);
-      const count = held.length + pendingRentals.length + pendingRentalBalances.length + pendingWOs.length + pendingExchanges.length;
+      const spBills = await this.api('GET', '/sp-rental-charges/bills?status=awaiting_payment&limit=50').catch(() => []);
+      const count = held.length + pendingRentals.length + pendingRentalBalances.length + pendingWOs.length + pendingExchanges.length + spBills.length;
       const badge = document.getElementById('hold-count-badge');
       if (!badge) return;
       if (count > 0) {

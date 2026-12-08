@@ -339,14 +339,14 @@ async function attachSpecialProjectRentals(items) {
   const ids = [...new Set(items.filter(i => i.rental_agreement_id && !i.parent_item_id).map(i => i.rental_agreement_id))];
   for (const id of ids) {
     const { rows: [ag] } = await db.execute({ sql: `SELECT ra.id, ra.agreement_number, ra.status, ra.due_date, ra.checkout_datetime, ra.returned_at, ra.is_paused,
-        ra.damage_fee_total, ra.duration_adjustment_total, ra.tax_adjustment_total, ra.deposit_total, ra.settlement_transaction_id,
+        ra.damage_fee_total, ra.duration_adjustment_total, ra.tax_adjustment_total, ra.deposit_total, ra.settlement_transaction_id, ra.charges_to_project,
         (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) as balance_due,
         ise.first_name || ' ' || ise.last_name as issued_by_name, rse.first_name || ' ' || rse.last_name as returned_by_name,
         st.transaction_number as settlement_transaction_number,
         CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery'
              WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused'
              WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue'
-             WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid'
+             WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND ra.charges_to_project = 0 AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid'
              ELSE ra.status END as display_status
       FROM rental_agreements ra
       LEFT JOIN employees ise ON ra.issue_security_employee_id = ise.id

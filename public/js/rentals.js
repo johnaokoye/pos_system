@@ -3989,7 +3989,8 @@ Object.assign(App, {
           ${checkin ? `<div style="padding:8px 12px;background:rgba(22,163,74,0.08);border-left:3px solid #16a34a;border-radius:4px;font-size:12px;color:#166534;margin-bottom:12px">✓ Checked in by ${this.escapeAttr(a.return_checkin_by_name || 'security')} on ${this.fmtDateTime(a.return_checkin_at)}${this._sigButton(a.return_checkin_signature, 'View Guard Signature')} — quantities and condition below are what they recorded.
             ${this.can('rentals_returns') ? `<button type="button" class="btn btn-sm btn-outline" style="margin-left:6px" onclick="App._undoRentalCheckin(${id}, true)">Undo Check-In</button>` : ''}</div>` : ''}
           ${a.closed_day_grace ? `<div style="padding:8px 12px;background:rgba(0,126,55,0.08);border-left:3px solid var(--primary);border-radius:4px;font-size:12px;margin-bottom:12px">${this._closedDayGraceNote(a)}.</div>` : ''}
-          ${a.checkout_payment_method === 'credit' ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;color:#3b82f6;margin-bottom:12px">This rental was charged to the customer's account. The settlement (duration adjustment, damage fees, and deposit) will be applied directly to their account balance — no cash/card is collected here.</div>` : ''}
+          ${a.quotation_id ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;color:#3b82f6;margin-bottom:12px">Special Project rental${a.special_project_number ? ` (${this.escapeAttr(a.special_project_number)})` : ''}: nothing is collected here. Time past the due date and any damage fee go on the project's rental charges, billed on one invoice when the project's last item is back.</div>` : ''}
+          ${a.checkout_payment_method === 'credit' && !a.quotation_id ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;color:#3b82f6;margin-bottom:12px">This rental was charged to the customer's account. The settlement (duration adjustment, damage fees, and deposit) will be applied directly to their account balance — no cash/card is collected here.</div>` : ''}
           ${outstanding.map(i => {
             const remaining = i.quantity - i.quantity_returned;
             const tag = i.parent_item_id ? (i.is_mandatory ? ' <span class="badge-pill badge-success" style="font-size:10px">included, no charge</span>' : ' <span class="badge-pill badge-secondary" style="font-size:10px">accessory</span>') : '';
@@ -4087,7 +4088,11 @@ Object.assign(App, {
       });
       this.closeModal();
       if (updated.closed_day_grace_applied) this.alert(`Returned within the closed-day grace period (${updated.closed_day_grace_applied.closedReason}) — no late charge for the time after it was due.`, 'success');
-      if (updated.settlement_transaction_id) {
+      if (updated.project_charges) {
+        const pc = updated.project_charges, bill = pc.bill;
+        this.alert(`Item signed in.${pc.added > 0 ? ` ${this.fmt(pc.added)} of charges added to the Special Project.` : ' No extra charges.'}${bill ? ` The project's last item is back — its rental charges are billed as ${bill.bill_number} (${this.fmt(bill.total)})${bill.on_account ? ' on the customer\'s account' : ', waiting at the POS (Hold Recall) for the customer to pay'}.` : ''}`, 'success');
+        if (bill && !bill.on_account) this.updateHoldBadge?.();
+      } else if (updated.settlement_transaction_id) {
         const tx = await this.api('GET', `/transactions/${updated.settlement_transaction_id}`);
         this.showReceipt(tx, tx.change_amount || 0);
       } else {

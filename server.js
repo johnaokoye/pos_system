@@ -155,6 +155,7 @@ app.use('/api/denominations',   require('./routes/denominations'));
 app.use('/api/woocommerce',    woocommerceRouter);
 app.use('/api/api-keys',       require('./routes/api-keys'));
 app.use('/api/rentals',        rentalsRouter);
+app.use('/api/sp-rental-charges', require('./routes/sp-rental-charges'));
 app.use('/api/layaway',        require('./routes/layaway'));
 app.use('/api/work-orders',    require('./routes/work-orders'));
 app.use('/api/sales-targets',  require('./routes/sales-targets'));

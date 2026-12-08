@@ -25,6 +25,7 @@ const multer = require('multer');
 const { cloudUpload } = require('../lib/cloudinary');
 const { loadClosedDaySettings, closedDayGrace, zonedTimeToUtc } = require('../lib/closedDays');
 const { rentalSalesBranch } = require('../lib/branchStock');
+const spCharges = require('../lib/spRentalCharges');
 
 // Where a rental's sales are recorded and paid: its sales location, which
 // differs from branch_id only for equipment at the rental yard (owner's rule,
@@ -127,7 +128,7 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       (SELECT reason FROM rental_agreement_pauses WHERE agreement_id = ra.id AND ended_at IS NULL LIMIT 1) as current_pause_reason,
       (SELECT scheduled_resume_at FROM rental_agreement_pauses WHERE agreement_id = ra.id AND ended_at IS NULL LIMIT 1) as current_pause_resume_at,
       (SELECT starts_at FROM rental_scheduled_pauses WHERE agreement_id = ra.id AND status = 'scheduled' ORDER BY starts_at LIMIT 1) as next_scheduled_pause_at,
-      CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery' WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused' WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid' ELSE ra.status END as display_status,
+      CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery' WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused' WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND ra.charges_to_project = 0 AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid' ELSE ra.status END as display_status,
       (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) as balance_due
       FROM rental_agreements ra
       LEFT JOIN customers c ON ra.customer_id = c.id
@@ -170,7 +171,7 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
     // in the /return handler. settlement_transaction_id stays NULL until a
     // cashier collects it via /collect-balance, same pending-until-paid shape
     // Work Orders use for 'awaiting_pickup'.
-    else if (view === 'awaiting_payment') { sql += ' AND ra.status = ? AND ra.settlement_transaction_id IS NULL AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0'; params.push('returned'); }
+    else if (view === 'awaiting_payment') { sql += ' AND ra.status = ? AND ra.settlement_transaction_id IS NULL AND ra.charges_to_project = 0 AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0'; params.push('returned'); }
     else if (view === 'returned' || view === 'cancelled' || view === 'pending' || view === 'awaiting_issue') { sql += ' AND ra.status = ?'; params.push(view); }
     sql += ' ORDER BY ra.created_at DESC LIMIT 200';
     const { rows } = await db.execute({ sql, args: params });
@@ -332,7 +333,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       dre.first_name || ' ' || dre.last_name as deposit_return_recorded_by_name,
       (SELECT x.first_name || ' ' || x.last_name FROM employees x WHERE x.id = ra.cancelled_by) as cancelled_by_name,
       (SELECT x.first_name || ' ' || x.last_name FROM employees x WHERE x.id = ra.cancel_authorized_by) as cancel_authorized_by_name,
-      CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery' WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused' WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid' ELSE ra.status END as display_status,
+      CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery' WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused' WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND ra.charges_to_project = 0 AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid' ELSE ra.status END as display_status,
       (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) as balance_due
       FROM rental_agreements ra
       LEFT JOIN customers c ON ra.customer_id = c.id
@@ -754,7 +755,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
       // transactions.payment_method there, as before).
       if (tenderLegs) {
         for (const leg of tenderLegs) {
-          await tx.execute({ sql: 'INSERT INTO transaction_payments (transaction_id, payment_method, amount, approval_code) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?)', args: [checkoutTxId, leg.payment_method, leg.amount, leg.approval_code] });
+          await tx.execute({ sql: 'INSERT INTO transaction_payments (transaction_id, payment_method, amount, approval_code) VALUES (?,?,?,?)', args: [checkoutTxId, leg.payment_method, leg.amount, leg.approval_code] });
         }
       }
 
@@ -2540,6 +2541,14 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       }
     }
 
+    // A Special Project rental's charges go on the project's charges invoice
+    // (lib/spRentalCharges.js): extra time is only the time past its due
+    // date, never a credit for an early return or a true-up of the quoted price.
+    const isProject = !!agreement.quotation_id;
+    const projectDueAt = isProject ? dueDateTime(agreement) : null;
+    const projectLines = [];
+    let projectBill = null, projectAdded = 0;
+
     const tx = await db.transaction('write');
     try {
       let durationAdjustmentTotal = 0, damageFeeTotal = 0, taxAdjustmentTotal = 0;
@@ -2566,10 +2575,15 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         if (!item.is_mandatory) {
           actualFeePerUnit = blendedFeePerUnit(item, checkoutDateTime, effectiveNow);
         }
-        const thisReturnActualFee = parseFloat((actualFeePerUnit * qty).toFixed(2));
+        let thisReturnActualFee = parseFloat((actualFeePerUnit * qty).toFixed(2));
         const originalEstimatePerUnit = item.quantity ? item.rental_fee / item.quantity : 0;
         const thisReturnEstimate = parseFloat((originalEstimatePerUnit * qty).toFixed(2));
-        const delta = parseFloat((thisReturnActualFee - thisReturnEstimate).toFixed(2));
+        let delta = parseFloat((thisReturnActualFee - thisReturnEstimate).toFixed(2));
+        if (isProject) {
+          delta = parseFloat((spCharges.projectExtraTimePerUnit(item, checkoutDateTime, projectDueAt, effectiveNow) * qty).toFixed(2));
+          thisReturnActualFee = parseFloat((thisReturnEstimate + delta).toFixed(2));
+          if (delta > 0) projectLines.push({ agreement_item_id: item.id, kind: 'extra_time', description: `Additional Rental Time — ${item.product_name}${qty > 1 ? ` × ${qty}` : ''}`, amount: delta, tax_rate: item.tax_rate || 0 });
+        }
         durationAdjustmentTotal += delta;
         // The tax originally charged at checkout was based on the estimated
         // fee — as the fee true-ups to the actual amount used, the tax owed
@@ -2581,6 +2595,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         await tx.execute({ sql: `UPDATE rental_agreement_items SET quantity_returned = ?, condition_in = ?, damage_notes = ?, damage_fee = damage_fee + ?, final_rental_fee = final_rental_fee + ?, returned_at = ? WHERE id = ?`, args: [newReturned, input.condition_in || item.condition_in, notes || null, damageFee, thisReturnActualFee, nowFullyReturned ? now.toISOString() : item.returned_at, item.id] });
 
         damageFeeTotal += damageFee;
+        if (isProject && damageFee > 0) projectLines.push({ agreement_item_id: item.id, kind: 'damage', description: `Damage Fee — ${item.product_name}`, amount: damageFee, tax_rate: 0 });
         if (damageFee > 0) settlementLines.push({ product_id: item.product_id, product_name: `Damage Fee — ${item.product_name}`, sku: item.sku, total: damageFee });
       }
       if (duration_adjustment_override != null) {
@@ -2588,6 +2603,12 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         // tax truing-up (computed per item above) still applies to the real
         // elapsed time and is not affected by a manual override.
         durationAdjustmentTotal = parseFloat(duration_adjustment_override) || 0;
+        if (isProject) {
+          const first = projectLines.find(l => l.kind === 'extra_time');
+          const rate = first ? first.tax_rate : ((existingItems.find(i => !i.is_mandatory) || {}).tax_rate || 0);
+          for (let i = projectLines.length - 1; i >= 0; i--) if (projectLines[i].kind === 'extra_time') projectLines.splice(i, 1);
+          if (durationAdjustmentTotal > 0) projectLines.unshift({ kind: 'extra_time', description: 'Additional Rental Time (adjusted at return)', amount: durationAdjustmentTotal, tax_rate: rate });
+        }
       }
       durationAdjustmentTotal = parseFloat(durationAdjustmentTotal.toFixed(2));
       damageFeeTotal = parseFloat(damageFeeTotal.toFixed(2));
@@ -2636,7 +2657,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       // via POS Hold Recall, same pattern as Work Orders' awaiting_pickup.
       // A refund-due or credit-financed settlement still finalizes here:
       // there's no cash to collect from the customer in either case.
-      const needsCashierHold = !checkoutIsCredit && settlementAmount > 0;
+      const needsCashierHold = !isProject && !checkoutIsCredit && settlementAmount > 0;
       let settlementTxId = null;
       // Stamped alongside the settlement so the Deposits dashboard can
       // aggregate without re-deriving this on every read. 'account_credit'
@@ -2645,8 +2666,14 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       // that's the case a human still has to record via
       // PATCH .../deposit-return (or POST .../credit-note for store credit).
       let depositReturnMethod = checkoutIsCredit ? 'account_credit' : (settlementAmount < 0 ? null : 'not_applicable');
+      if (isProject) {
+        depositReturnMethod = 'not_applicable';
+        if (serviceAdjustment) projectLines.push({ kind: 'pickup', description: pickupAdjustmentLabel(serviceAdjustment), amount: serviceAdjustment, tax_rate: 0 });
+        projectAdded = await spCharges.recordCharges(tx, { agreement, lines: projectLines, employeeId: req.employee ? req.employee.id : null });
+        await tx.execute({ sql: 'UPDATE rental_agreements SET charges_to_project = 1 WHERE id = ?', args: [agreement.id] });
+      }
 
-      if (!needsCashierHold) {
+      if (!needsCashierHold && !isProject) {
         const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
         const method = checkoutIsCredit ? 'credit' : (settlementAmount >= 0 ? (payment_method || 'cash') : 'refund');
         const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, salesBranchOf(agreement), settleDrawerId, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0)] });
@@ -2679,8 +2706,11 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       await stampPhotos(tx, agreement.id, 'return', now.toISOString());
       await fleethub.markReturned(tx, fleetBack, { employeeId: req.employee.id, at: now.toISOString() });
       await tx.execute({ sql: 'UPDATE rental_agreements SET return_checkin_at = NULL, return_checkin_by = NULL, return_checkin_signature = NULL, return_checkin_items = NULL WHERE id = ?', args: [agreement.id] });
+      // The project's last rental is back: bill its charges.
+      if (isProject && allReturned) projectBill = await spCharges.autoBillIfAllBack(tx, agreement.quotation_id, req.employee ? req.employee.id : null);
       await tx.commit();
-      if (checkoutIsCredit) { try { await runCreditCheck(agreement.customer_id); } catch(e) {} }
+      if (checkoutIsCredit && !isProject) { try { await runCreditCheck(agreement.customer_id); } catch(e) {} }
+      if (projectBill && projectBill.on_account) { try { await runCreditCheck(projectBill.customer_id); } catch(e) {} }
       if (fleetBack.length) await fleethub.syncPending(db, agreement.id);
     } catch(e) {
       await tx.rollback();
@@ -2690,6 +2720,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
     const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     const { rows: updatedItems } = await db.execute({ sql: 'SELECT * FROM rental_agreement_items WHERE agreement_id = ?', args: [req.params.id] });
     updated.items = updatedItems;
+    if (isProject) updated.project_charges = { added: projectAdded, bill: projectBill };
     if (closedDayGraceApplied) updated.closed_day_grace_applied = { closedReason: closedDayGraceApplied.closedReason, nextOpenDate: closedDayGraceApplied.nextOpenDate, returnBy: closedDayGraceApplied.returnBy };
 
     // Only fires once the agreement is fully closed (every item returned) —
@@ -2705,7 +2736,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
           completed: true,
         });
       } catch(e) {}
-      if (!checkoutIsCredit && updated.checkout_transaction_id) {
+      if (!checkoutIsCredit && !isProject && updated.checkout_transaction_id) {
         try {
           const { rows: [checkoutTx] } = await db.execute({ sql: 'SELECT * FROM transactions WHERE id = ?', args: [updated.checkout_transaction_id] });
           if (checkoutTx) await calcRentalCommission(updated, checkoutTx);
@@ -2764,7 +2795,7 @@ router.patch('/agreements/:id/collect-balance', (req, res, next) => {
       settlementTxId = Number(settleResult.lastInsertRowid);
       if (tenderLegs) {
         for (const leg of tenderLegs) {
-          await tx.execute({ sql: 'INSERT INTO transaction_payments (transaction_id, payment_method, amount, approval_code) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?)', args: [settlementTxId, leg.payment_method, leg.amount, leg.approval_code] });
+          await tx.execute({ sql: 'INSERT INTO transaction_payments (transaction_id, payment_method, amount, approval_code) VALUES (?,?,?,?)', args: [settlementTxId, leg.payment_method, leg.amount, leg.approval_code] });
         }
       }
 

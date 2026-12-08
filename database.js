@@ -3761,6 +3761,49 @@ async function _init() {
     'ALTER TABLE quotation_items ADD COLUMN rental_end TEXT',
     'ALTER TABLE quotation_items ADD COLUMN rental_agreement_id INTEGER REFERENCES rental_agreements(id)',
     'ALTER TABLE rental_agreements ADD COLUMN quotation_id INTEGER REFERENCES quotations(id)',
+    // Charges on a returned Special Project rental (extra time past the due
+    // date, damage, a pickup added later) go on the project's charges
+    // invoice, not the agreement's own settlement (lib/spRentalCharges.js,
+    // owner's choice 2026-12-08). 1 = this agreement's charges were put there.
+    'ALTER TABLE rental_agreements ADD COLUMN charges_to_project INTEGER NOT NULL DEFAULT 0',
+    `CREATE TABLE IF NOT EXISTS sp_rental_charges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+      agreement_id INTEGER NOT NULL REFERENCES rental_agreements(id),
+      agreement_item_id INTEGER REFERENCES rental_agreement_items(id),
+      kind TEXT NOT NULL,
+      description TEXT NOT NULL,
+      amount REAL NOT NULL,
+      tax_rate REAL NOT NULL DEFAULT 0,
+      tax_amount REAL NOT NULL DEFAULT 0,
+      original_amount REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      adjusted_by INTEGER REFERENCES employees(id),
+      adjusted_at DATETIME,
+      adjust_reason TEXT,
+      bill_id INTEGER REFERENCES sp_rental_charge_bills(id),
+      created_by INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS sp_rental_charge_bills (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bill_number TEXT UNIQUE NOT NULL,
+      quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+      customer_id INTEGER REFERENCES customers(id),
+      branch_id INTEGER REFERENCES branches(id),
+      subtotal REAL NOT NULL,
+      tax_amount REAL NOT NULL,
+      total REAL NOT NULL,
+      status TEXT NOT NULL,
+      on_account INTEGER NOT NULL DEFAULT 0,
+      transaction_id INTEGER REFERENCES transactions(id),
+      billed_by INTEGER REFERENCES employees(id),
+      billed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      billed_how TEXT NOT NULL DEFAULT 'auto',
+      paid_at DATETIME
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_sp_rental_charges_quote ON sp_rental_charges(quotation_id, status)',
+    'CREATE INDEX IF NOT EXISTS idx_sp_rental_charge_bills_quote ON sp_rental_charge_bills(quotation_id)',
     // Branch is closed on Sundays and the public holidays in Settings: a
     // rental due back on one of those days may be returned by the return-by
     // time (default 8:00 AM) on the next open day without a late charge

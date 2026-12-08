@@ -1840,8 +1840,9 @@ Object.assign(App, {
 
   // Under a Special Project rental line on viewQuote: its hold (rental
   // agreement), check-out and check-in, condition, and any charges raised at
-  // check-in (late/early return, damage) — those are settled on the rental
-  // itself (Returned – Not Paid → Collect), not on the project invoice.
+  // check-in (late return, damage) — since 2026-12-08 those go on the
+  // project's rental charges (lib/spRentalCharges.js, _spLoadRentalCharges);
+  // older returns were settled on the rental itself (Returned – Not Paid).
   _spRentalDetailsHtml(i, q) {
     if (!i.is_rental_line || i.parent_item_id) return '';
     const d = v => v ? new Date(`${String(v).slice(0, 10)}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '—';
@@ -1868,7 +1869,8 @@ Object.assign(App, {
       if (r.damage_fee_total > 0) charges.push(`Damage ${this.fmt(r.damage_fee_total)}`);
       const bal = r.balance_due || 0;
       const settled = r.settlement_transaction_number ? ` · settled on <a href="#" style="color:var(--primary);text-decoration:none" onclick="event.preventDefault();App.closeModal();App.viewTransaction(${r.settlement_transaction_id})">${r.settlement_transaction_number}</a>` : '';
-      const balText = bal > 0.005 ? (r.settlement_transaction_id ? `Balance ${this.fmt(bal)}${settled}` : `<span style="color:var(--danger);font-weight:600">Balance due ${this.fmt(bal)}</span> — collect from Rentals → Returned – Not Paid`)
+      const balText = r.charges_to_project ? (charges.length ? 'on the project\'s rental charges (below)' : 'No extra charges')
+        : bal > 0.005 ? (r.settlement_transaction_id ? `Balance ${this.fmt(bal)}${settled}` : `<span style="color:var(--danger);font-weight:600">Balance due ${this.fmt(bal)}</span> — collect from Rentals → Returned – Not Paid`)
         : bal < -0.005 ? `Refund due ${this.fmt(-bal)} — see Rental Deposits` : 'No extra charges';
       parts.push(`<strong>Charges at check-in:</strong> ${charges.length ? charges.join(' · ') + ' · ' : ''}${balText}`);
     }
@@ -2004,6 +2006,7 @@ Object.assign(App, {
             <div>Tax: ${this.fmt(q.tax_amount)}</div>
             <div style="font-size:16px;font-weight:700">Total: ${this.fmt(q.total)}</div>
           </div>`}
+          ${isSpecialProject && q.items.some(i => i.rental_agreement_id) ? '<div id="sp-rental-charges" style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px"></div>' : ''}
           <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
               <span style="font-weight:700;font-size:14px">Attachments</span>
@@ -2046,6 +2049,7 @@ Object.assign(App, {
           <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
         </div>
       </div>`);
+    if (document.getElementById('sp-rental-charges')) this._spLoadRentalCharges(q.id);
   },
 
   // ─── Quotation / Special Project attachments ───────────────────────────
