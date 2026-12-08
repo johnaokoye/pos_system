@@ -151,7 +151,7 @@ Object.assign(App, {
     const c = document.getElementById('content');
     if (this.section === 'special-projects') c.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
     // Filters survive a re-render (after approving, converting, …) until cleared.
-    const f = this._spFilters = Object.assign({ q: '', status: '', employee_id: '', branch_id: '', start: '', end: '', converted: '', special: false }, this._spFilters || {});
+    const f = this._spFilters = Object.assign({ q: '', status: '', employee_id: '', branch_id: '', start: '', end: '', converted: '', special: false, rentals: '' }, this._spFilters || {});
     const [projects, employees, branches] = await Promise.all([
       this.api('GET', `/quotations?${this._spListParams(f)}`),
       this.api('GET', '/employees').catch(() => []),
@@ -166,6 +166,7 @@ Object.assign(App, {
         <h2>Special Projects</h2>
         <div style="display:flex;gap:8px">
           <button class="btn btn-secondary" onclick="App.showSpecialProjectsMarginReport()">📊 Margin Report</button>
+          <button class="btn btn-secondary" onclick="App.showSpRentalsReport()">🚚 Rentals Report</button>
           ${this.can('special_projects') ? `<button class="btn btn-primary" onclick="App.showQuoteForm(null,'special_project')">+ New Quotation</button>` : ''}
         </div>
       </div>
@@ -199,6 +200,15 @@ Object.assign(App, {
               <option value="1"${sel('1', f.converted)}>Invoiced</option>
               <option value="0"${sel('0', f.converted)}>Not invoiced</option>
             </select></div>
+          <div><label style="font-size:11px">Rental Items</label>
+            <select id="sp-rentals" onchange="App.filterSpecialProjectsList()" style="width:170px">
+              <option value="">Any</option>
+              <option value="any"${sel('any', f.rentals)}>Has rental items</option>
+              <option value="to_go_out"${sel('to_go_out', f.rentals)}>Still to go out</option>
+              <option value="out"${sel('out', f.rentals)}>Out now</option>
+              <option value="overdue"${sel('overdue', f.rentals)}>Overdue</option>
+              <option value="all_back"${sel('all_back', f.rentals)}>All back</option>
+            </select></div>
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text);padding-bottom:8px">
             <input type="checkbox" id="sp-list-special" onchange="App.filterSpecialProjectsList()" style="width:16px;height:16px;cursor:pointer"${f.special ? ' checked' : ''}>
             Special orders only
@@ -210,7 +220,7 @@ Object.assign(App, {
         <div id="sp-count" style="font-size:12px;color:var(--text-muted);padding:10px 14px 0">${this._spCountText(projects)}</div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Quotation #</th><th>Customer</th><th>Employee</th><th>Branch</th><th>Total</th><th>Status</th><th>Invoice #</th><th>Date</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Quotation #</th><th>Customer</th><th>Employee</th><th>Branch</th><th>Total</th><th>Status</th><th>Rental Items</th><th>Invoice #</th><th>Date</th><th>Actions</th></tr></thead>
             <tbody id="sp-tbody">${this.buildSpecialProjectRows(projects)}</tbody>
           </table>
         </div>
@@ -218,6 +228,17 @@ Object.assign(App, {
   },
 
   _SP_LIST_LIMIT: 500,
+
+  // Rental Items cell on the Special Projects list: where the project's
+  // rental items are (lib/spRentals.js states); opens the rentals report for it.
+  _spRentalCountsHtml(p) {
+    const parts = [
+      ['rentals_overdue', 'overdue', 'badge-danger'], ['rentals_out', 'out', 'badge-info'],
+      ['rentals_ready', 'ready to go', 'badge-warning'], ['rentals_held', 'held', 'badge-secondary'], ['rentals_back', 'back', 'badge-success'],
+    ].filter(([k]) => Number(p[k]) > 0).map(([k, l, b]) => `<span class="badge-pill ${b}" style="font-size:10px">${p[k]} ${l}</span>`);
+    if (!parts.length) return '<span style="color:var(--text-muted)">—</span>';
+    return `<a href="#" style="text-decoration:none;display:inline-flex;gap:3px;flex-wrap:wrap" title="See this project's rental items" onclick="event.preventDefault();App.showSpRentalsReport({ project_id: ${p.id}, project_number: '${this.escapeAttr(p.quote_number)}' })">${parts.join('')}</a>`;
+  },
 
   _spListParams(f) {
     const p = new URLSearchParams({ quote_type: 'special_project', limit: String(this._SP_LIST_LIMIT) });
@@ -229,6 +250,7 @@ Object.assign(App, {
     if (f.end) p.set('end', f.end);
     if (f.converted) p.set('converted', f.converted);
     if (f.special) p.set('special_order', '1');
+    if (f.rentals) p.set('rentals', f.rentals);
     return p.toString();
   },
 
@@ -249,7 +271,7 @@ Object.assign(App, {
   },
 
   buildSpecialProjectRows(projects) {
-    if (!projects.length) return '<tr><td colspan="9" class="empty-state">No special projects found</td></tr>';
+    if (!projects.length) return '<tr><td colspan="10" class="empty-state">No special projects found</td></tr>';
     const canManage = this.can('special_projects');
     const canApprove = this.can('special_projects_approve');
     const esc = v => this.escapeAttr(v ?? '');
@@ -261,6 +283,7 @@ Object.assign(App, {
         <td style="font-size:12px;color:var(--text-muted)">${esc(p.branch_name) || '—'}</td>
         <td class="fw-600">${this.fmt(p.total)}</td>
         <td><span class="badge-pill ${this._spStatusBadge[p.status]||'badge-info'}">${this._spStatusLabels[p.status]||p.status}</span></td>
+        <td>${this._spRentalCountsHtml(p)}</td>
         <td>${p.converted_tx_number ? `<a href="#" style="font-family:monospace;font-size:12px;color:var(--primary);text-decoration:none;font-weight:600" onclick="event.preventDefault();App.viewTransaction(${p.converted_to_tx})">${p.converted_tx_number}</a>` : '<span style="color:var(--text-muted)">—</span>'}</td>
         <td style="color:var(--text-muted)">${this.fmtDate(p.created_at)}</td>
         <td style="white-space:nowrap">
@@ -283,6 +306,7 @@ Object.assign(App, {
       q: val('sp-q'), status: val('sp-list-status'), employee_id: val('sp-employee'), branch_id: val('sp-branch'),
       start: val('sp-start'), end: val('sp-end'), converted: val('sp-converted'),
       special: document.getElementById('sp-list-special')?.checked || false,
+      rentals: val('sp-rentals'),
     };
     const seq = this._spListSeq = (this._spListSeq || 0) + 1;
     let projects;
@@ -1830,7 +1854,9 @@ Object.assign(App, {
     const labels = { pending: ['Held — awaiting project payment', 'badge-warning'], awaiting_issue: ['Paid — ready to check out', 'badge-info'], out_for_delivery: ['Out for delivery', 'badge-teal'], active: ['Checked out', 'badge-info'], paused: ['Checked out (paused)', 'badge-warning'], overdue: ['Overdue', 'badge-danger'], returned: ['Checked in', 'badge-success'], returned_unpaid: ['Checked in — balance due', 'badge-danger'], cancelled: ['Hold cancelled', 'badge-secondary'] };
     const [label, badge] = labels[r.display_status] || [r.display_status, 'badge-secondary'];
     const parts = [`<strong>Rental:</strong> <a href="#" style="color:var(--primary);font-weight:600;text-decoration:none" onclick="event.preventDefault();App.closeModal();App.viewRentalAgreement(${r.id})">${r.agreement_number}</a> <span class="badge-pill ${badge}" style="font-size:10px">${label}</span> · Period ${d(i.rental_start)} to ${d(i.rental_end)} · Due back ${d(r.due_date)} · ${this._ratePlanLabel(i.rate_plan)}`];
-    parts.push(`<strong>Check-out:</strong> ${r.checkout_datetime ? `${this.fmtDateTime(r.checkout_datetime)}${r.issued_by_name ? ` · signed out by ${r.issued_by_name}` : ''}` : '<span style="color:var(--text-muted)">not yet</span>'}`
+    // Paid but not issued: the checkout time is the payment, not the item leaving.
+    const wentOut = ['active', 'returned'].includes(r.status);
+    parts.push(`<strong>Check-out:</strong> ${wentOut && r.checkout_datetime ? `${this.fmtDateTime(r.checkout_datetime)}${r.issued_by_name ? ` · signed out by ${r.issued_by_name}` : ''}` : '<span style="color:var(--text-muted)">not yet</span>'}`
       + ` &nbsp; <strong>Check-in:</strong> ${r.returned_at ? `${this.fmtDateTime(r.returned_at)}${r.returned_by_name ? ` · signed in by ${r.returned_by_name}` : ''}` : '<span style="color:var(--text-muted)">not yet</span>'}`);
     const conds = (r.items || []).filter(it => it.condition_out || it.condition_in || it.damage_notes)
       .map(it => `${r.items.length > 1 ? `${it.product_name}: ` : ''}${it.condition_out || '—'} → ${it.condition_in || '—'}${it.damage_notes ? ` <span style="color:var(--danger)">(${it.damage_notes})</span>` : ''}`);

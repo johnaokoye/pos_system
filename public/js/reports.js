@@ -81,7 +81,113 @@ Object.assign(App, {
       ${this._reportButtonCard('Items Sold', 'Every item sold over a period — units sold and returned, net sales, cost, margin and what\'s on hand now — filterable by location, category, brand or item.', 'App.showItemsSoldReport()')}
       ${this._reportButtonCard('Items Returned', 'Every item returned over a period — how often, how many, the value, the return rate against what sold, and which customers returned it (with their last reason).', 'App.showItemsReturnedReport()')}
       ${this._reportButtonCard('Item Transaction History', 'Every transaction for one item at a location over a period — sales, returns, transfers out and in, receipts, adjustments and counts, layaways and shipments — with units in and out and what\'s on hand now.', 'App.showItemHistoryReport()')}
-      ${this._reportButtonCard('Zero &amp; Negative Stock', 'Every inventory item at or below zero on hand, per location — negative counts to investigate and zero counts to reorder — with cost value, last sold and last received.', 'App.showZeroStockReport()')}`;
+      ${this._reportButtonCard('Zero &amp; Negative Stock', 'Every inventory item at or below zero on hand, per location — negative counts to investigate and zero counts to reorder — with cost value, last sold and last received.', 'App.showZeroStockReport()')}
+      ${this._canSeeSpRentalsReport() ? this._reportButtonCard('Special Project Rentals', 'Every rental item on a Special Project — held, ready to go, out, overdue or back — with the project, customer, agreement, location, hire dates, who signed it out and in, days out and any charges at check-in.', 'App.showSpRentalsReport()') : ''}`;
+  },
+
+  // ─── Special Project Rentals ────────────────────────────────────────────
+  // GET /reports/special-project-rentals (lib/spRentals.js): one row per
+  // rental item on a Special Project. Also opened from Special Projects
+  // (🚚 Rentals Report, or a project's Rental Items cell) and Rentals.
+
+  _canSeeSpRentalsReport() {
+    return ['reports', 'special_projects', 'special_projects_approve', 'rentals_view_agreements'].some(k => this.can(k));
+  },
+
+  _spRentalStateLabels: {
+    held: ['Held — awaiting payment', 'badge-secondary'], ready: ['Paid — ready to go out', 'badge-warning'],
+    out: ['Out', 'badge-info'], overdue: ['Overdue', 'badge-danger'], back: ['Back', 'badge-success'], cancelled: ['Cancelled', 'badge-secondary'],
+  },
+
+  async showSpRentalsReport({ project_id = '', project_number = '', status = '' } = {}) {
+    const branches = await this.api('GET', '/branches').catch(() => []);
+    this._spRentalsProject = project_id ? { id: project_id, number: project_number } : null;
+    const st = status || (project_id ? 'all_open' : 'current');
+    const opt = (v, l) => `<option value="${v}"${st === v ? ' selected' : ''}>${l}</option>`;
+    const filters = `
+      <select id="spr-status" style="width:200px" title="Which items">
+        ${opt('current', 'Not back yet (held, ready, out)')}${opt('out', 'Out now')}${opt('overdue', 'Overdue')}${opt('ready', 'Paid — ready to go out')}${opt('held', 'Held — awaiting payment')}${opt('back', 'Back')}${opt('all_open', 'All but cancelled')}${opt('all', 'All, with cancelled')}${opt('cancelled', 'Cancelled only')}
+      </select>
+      <select id="spr-branch" style="width:160px"><option value="">All Locations</option>${this._reportBranchOptions((branches || []).map(b => ({ active: 1, ...b })), '')}</select>
+      <input type="date" id="spr-start" title="Hire from" style="width:140px"><span>to</span><input type="date" id="spr-end" title="Hire to" style="width:140px">
+      <input type="text" id="spr-q" value="${this.escapeAttr(project_number)}" placeholder="Project #, RA #, customer, P.O. #, item or SKU" style="width:250px" onkeydown="if(event.key==='Enter')App.loadSpRentalsReport()">`;
+    this._showReportModal('Special Project Rentals', filters, 'loadSpRentalsReport');
+    document.querySelector('#rpt-modal-content')?.closest('.modal')?.style.setProperty('max-width', '1250px');
+  },
+
+  async loadSpRentalsReport() {
+    const statusEl = document.getElementById('spr-status');
+    if (!statusEl) return;
+    const params = new URLSearchParams();
+    const st = statusEl.value;
+    if (st !== 'all_open') params.set('status', st);
+    for (const [id, key] of [['spr-branch', 'branch_id'], ['spr-start', 'start'], ['spr-end', 'end'], ['spr-q', 'q']]) {
+      const v = document.getElementById(id).value.trim();
+      if (v) params.set(key, v);
+    }
+    // Opened from one project: that project only, until the search box is changed.
+    const proj = this._spRentalsProject;
+    if (proj && params.get('q') === proj.number) { params.delete('q'); params.set('project_id', proj.id); }
+    const content = document.getElementById('rpt-modal-content');
+    content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
+    let data;
+    try { data = await this.api('GET', `/reports/special-project-rentals?${params}`); }
+    catch(e) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(e.message)}</p></div>`; return; }
+    if (!document.getElementById('rpt-modal-content')) return;
+    const esc = v => this.escapeAttr(v ?? '');
+    const { summary: sm, items, by_project } = data;
+    const badge = st => { const [l, b] = this._spRentalStateLabels[st] || [st, 'badge-secondary']; return `<span class="badge-pill ${b}" style="font-size:10px">${l}</span>`; };
+    const d = v => v ? this.fmtDate(v) : '—';
+    const canOpenSp = this.can('special_projects') || this.can('special_projects_approve');
+    const canOpenRa = this.can('rentals_view_agreements');
+    const spLink = r => canOpenSp ? `<a href="#" onclick="event.preventDefault();App.closeModal();App.viewQuote(${r.project_id})">${esc(r.project_number)}</a>` : esc(r.project_number);
+    const raLink = r => canOpenRa ? `<a href="#" onclick="event.preventDefault();App.closeModal();App.viewRentalAgreement(${r.agreement_id})">${esc(r.agreement_number)}</a>` : esc(r.agreement_number);
+    const stLabel = statusEl.options[statusEl.selectedIndex].text;
+    const [rs, re] = [document.getElementById('spr-start').value, document.getElementById('spr-end').value];
+    const range = rs || re ? ` · hire between ${rs ? d(rs) : 'any date'} and ${re ? d(re) : 'any date'}` : '';
+    content.innerHTML = `
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">${esc(stLabel)}${range}${proj && params.get('project_id') ? ` · project ${esc(proj.number)}` : ''} · as of ${d(data.today)}</div>
+      <div class="stats-grid" style="grid-template-columns:repeat(5,1fr);margin-bottom:18px">
+        <div class="stat-card"><div class="stat-label">Rental Items</div><div class="stat-value">${sm.items}</div><div class="stat-sub">${sm.projects} project${sm.projects === 1 ? '' : 's'} · ${sm.agreements} agreement${sm.agreements === 1 ? '' : 's'}</div></div>
+        <div class="stat-card blue"><div class="stat-label">Out Now</div><div class="stat-value">${sm.out + sm.overdue}</div><div class="stat-sub">${sm.units_out} unit${sm.units_out === 1 ? '' : 's'} on hire</div></div>
+        <div class="stat-card red"><div class="stat-label">Overdue</div><div class="stat-value" style="color:${sm.overdue ? 'var(--danger)' : 'inherit'}">${sm.overdue}</div></div>
+        <div class="stat-card orange"><div class="stat-label">Still to Go Out</div><div class="stat-value">${sm.held + sm.ready}</div><div class="stat-sub">${sm.ready} paid · ${sm.held} awaiting payment</div></div>
+        <div class="stat-card green"><div class="stat-label">Back</div><div class="stat-value">${sm.back}</div><div class="stat-sub">${sm.balance_due > 0 ? `<span style="color:var(--danger)">${this.fmt(sm.balance_due)} still to collect</span>` : 'nothing owed at check-in'}</div></div>
+      </div>
+      ${by_project.length > 1 ? `<div class="card" style="margin-bottom:14px">
+        <div class="card-header"><span class="card-title">By Project</span></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Project</th><th>Customer</th><th>Invoice</th><th>Items</th><th>Held</th><th>Ready</th><th>Out</th><th>Overdue</th><th>Back</th><th>Quoted Rental</th></tr></thead>
+          <tbody>${by_project.map(p => `<tr><td class="fw-600">${spLink(p)}</td><td>${esc(p.customer_name)}</td><td>${esc(p.invoice_number) || '—'}</td><td>${p.items}</td><td>${p.held || ''}</td><td>${p.ready || ''}</td><td>${p.out || ''}</td><td${p.overdue ? ' style="color:var(--danger);font-weight:600"' : ''}>${p.overdue || ''}</td><td>${p.back || ''}</td><td>${this.fmt(p.quoted_total)}</td></tr>`).join('')}</tbody>
+        </table></div></div>` : ''}
+      <div class="card">
+        <div class="card-header"><span class="card-title">Rental Items</span></div>
+        ${!items.length ? '<div class="empty-state"><p>No Special Project rental items match.</p></div>' : `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Project</th><th>Customer</th><th>Agreement</th><th>Item</th><th>Qty</th><th>Equipment At</th><th>Booked Hire</th><th>Out</th><th>Due Back</th><th>Back</th><th>Days Out</th><th>Status</th><th>Quoted</th><th>Charges at Check-in</th></tr></thead>
+          <tbody>${items.map(r => `<tr>
+            <td class="fw-600">${spLink(r)}${r.invoice_number ? `<div style="font-size:11px;color:var(--text-muted);font-weight:normal">Inv ${esc(r.invoice_number)}</div>` : ''}</td>
+            <td>${esc(r.customer_name)}${r.customer_phone ? `<div style="font-size:11px;color:var(--text-muted)">${esc(r.customer_phone)}</div>` : ''}</td>
+            <td>${raLink(r)}</td>
+            <td style="min-width:180px">${esc(r.product_name)}${r.sku ? ` <span style="font-family:monospace;font-size:11px;color:var(--text-muted)">${esc(r.sku)}</span>` : ''}${r.accessories ? `<div style="font-size:11px;color:var(--text-muted)">+ ${esc(r.accessories)}</div>` : ''}${r.delivery_address ? `<div style="font-size:11px;color:var(--text-muted)">Site: ${esc(r.delivery_address)}</div>` : ''}</td>
+            <td>${r.quantity}${r.quantity_returned > 0 && r.state !== 'back' ? `<div style="font-size:11px;color:var(--text-muted)">${r.quantity_returned} back</div>` : ''}</td>
+            <td>${esc(r.branch_name)}${r.billing_branch_name && r.billing_branch_name !== r.branch_name ? `<div style="font-size:11px;color:var(--text-muted)">billed at ${esc(r.billing_branch_name)}</div>` : ''}</td>
+            <td style="white-space:nowrap">${d(r.hire_start)} – ${d(r.hire_end)}</td>
+            <td style="white-space:nowrap">${r.checkout_datetime ? `${this.fmtDateTime(r.checkout_datetime)}${r.issued_by ? `<div style="font-size:11px;color:var(--text-muted)">by ${esc(r.issued_by)}</div>` : ''}` : '—'}</td>
+            <td style="white-space:nowrap${r.state === 'overdue' ? ';color:var(--danger);font-weight:600' : ''}">${d(r.due_date)}${r.days_overdue ? `<div style="font-size:11px">${r.days_overdue} day${r.days_overdue === 1 ? '' : 's'} over</div>` : ''}</td>
+            <td style="white-space:nowrap">${r.state === 'back' ? `${this.fmtDateTime(r.item_returned_at || r.returned_at)}${r.returned_by ? `<div style="font-size:11px;color:var(--text-muted)">by ${esc(r.returned_by)}</div>` : ''}${r.condition_in ? `<div style="font-size:11px;color:var(--text-muted)">${esc(r.condition_in)}</div>` : ''}` : r.state === 'cancelled' ? `<span style="font-size:11px;color:var(--text-muted)">${esc(r.cancellation_reason || 'cancelled')}</span>` : '—'}</td>
+            <td>${r.days_out ?? '—'}</td>
+            <td>${badge(r.state)}${r.is_paused ? ' <span class="badge-pill badge-warning" style="font-size:10px">Paused</span>' : ''}</td>
+            <td>${this.fmt(r.quoted_total)}</td>
+            <td style="font-size:12px">${r.state !== 'back' ? '—' : [
+              r.time_adjustment ? `${r.time_adjustment > 0 ? 'Late' : 'Early credit'} ${this.fmt(r.time_adjustment)}` : '',
+              r.damage_fee > 0 ? `Damage ${this.fmt(r.damage_fee)}${r.damage_notes ? ` (${esc(r.damage_notes)})` : ''}` : '',
+              r.balance_due > 0 ? `<span style="color:var(--danger);font-weight:600">Due ${this.fmt(r.balance_due)}</span>` : r.settlement_number ? `Settled ${esc(r.settlement_number)}` : '',
+            ].filter(Boolean).join('<br>') || 'None'}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}
+      </div>
+      <p style="font-size:11px;color:var(--text-muted);margin-top:10px">One line per rental item on a Special Project (accessories shown with their item). Each project rental line is its own rental agreement: held when the project is approved, paid with the project's invoice, then issued and returned through Rentals. Booked Hire is the period on the project; Out and Back are when it actually went and came back, and who signed. Overdue = out, not paused, past its due date. The hire dates filter keeps items whose hire overlaps them (an item still out counts up to today). Charges at check-in (late or early return, damage) are settled on the rental, not on the project invoice; Quoted is the line's price on the project.</p>`;
   },
 
   // ─── Items Returned ─────────────────────────────────────────────────────

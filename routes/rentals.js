@@ -104,7 +104,7 @@ function attachClosedDayGrace(agreement, settings) {
 
 router.get('/agreements', requireRentalsManage, async (req, res) => {
   try {
-    const { customer_id, branch_id, view } = req.query;
+    const { customer_id, branch_id, view, special_project, q: search } = req.query;
     await runScheduledPauses();
     let sql = `SELECT ra.*, c.first_name || ' ' || c.last_name as customer_name,
       c.address as customer_address, c.city as customer_city, c.state as customer_state, c.zip as customer_zip,
@@ -148,6 +148,18 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       WHERE 1=1`;
     const params = [];
     if (customer_id) { sql += ' AND ra.customer_id = ?'; params.push(customer_id); }
+    // Rentals on Special Projects only (1) or none of them (0).
+    if (special_project === '1') sql += ' AND ra.quotation_id IS NOT NULL';
+    else if (special_project === '0') sql += ' AND ra.quotation_id IS NULL';
+    // Search every agreement (before the 200 limit): RA #, Special Project
+    // or quote #, customer (name, business, account #, phone), P.O. #, item, SKU.
+    if (search && String(search).trim()) {
+      const like = `%${String(search).trim()}%`;
+      sql += ` AND (ra.agreement_number LIKE ? OR spq.quote_number LIKE ? OR q.quote_number LIKE ? OR ra.customer_po_number LIKE ?
+        OR (c.first_name || ' ' || c.last_name) LIKE ? OR c.business_name LIKE ? OR c.customer_number LIKE ? OR c.phone LIKE ?
+        OR EXISTS (SELECT 1 FROM rental_agreement_items si WHERE si.agreement_id = ra.id AND (si.product_name LIKE ? OR si.sku LIKE ?)))`;
+      params.push(like, like, like, like, like, like, like, like, like, like);
+    }
     // A location sees the rentals its equipment is on and the ones it sold
     // (a store's rentals of rental-yard equipment).
     if (branch_id) { sql += ' AND (ra.branch_id = ? OR ra.sales_branch_id = ?)'; params.push(branch_id, branch_id); }

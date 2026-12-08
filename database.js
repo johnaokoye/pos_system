@@ -5314,6 +5314,8 @@ async function _init() {
     'CREATE INDEX IF NOT EXISTS idx_quotation_item_sources_quotation_item_id ON quotation_item_sources(quotation_item_id)',
     'CREATE INDEX IF NOT EXISTS idx_rental_agreements_customer_id ON rental_agreements(customer_id)',
     'CREATE INDEX IF NOT EXISTS idx_rental_agreements_status ON rental_agreements(status)',
+    // Special Project rentals (lib/spRentals.js): per-project counts on the list.
+    'CREATE INDEX IF NOT EXISTS idx_rental_agreements_quotation_id ON rental_agreements(quotation_id)',
     'CREATE INDEX IF NOT EXISTS idx_rental_agreement_items_agreement_id ON rental_agreement_items(agreement_id)',
     'CREATE INDEX IF NOT EXISTS idx_rental_agreement_items_product_id ON rental_agreement_items(product_id)',
     'CREATE INDEX IF NOT EXISTS idx_layaway_plans_customer_id ON layaway_plans(customer_id)',

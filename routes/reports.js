@@ -1537,6 +1537,22 @@ router.get('/items-returned', requireAnyPermission('reports', 'inventory'), asyn
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// Special Project Rentals (owner's request, 2026-12-08; lib/spRentals.js):
+// every rental item on a Special Project — project, customer, RA, location,
+// hire period, out/back with who signed, state (held / ready / out /
+// overdue / back / cancelled), charges at check-in. Filters: status
+// (a state, current, all), start/end store days (hire overlaps), branch_id,
+// project_id, q. Open to Reports, Special Projects and agreement viewers.
+router.get('/special-project-rentals', requireAnyPermission('reports', 'special_projects', 'special_projects_approve', 'rentals_view_agreements'), async (req, res) => {
+  try {
+    const { status, start, end, branch_id, project_id, q } = req.query;
+    const iso = /^\d{4}-\d{2}-\d{2}$/;
+    if ((start && !iso.test(start)) || (end && !iso.test(end))) return res.status(400).json({ error: 'Dates must be YYYY-MM-DD' });
+    if (start && end && start > end) return res.status(400).json({ error: 'The start date must be on or before the end date' });
+    res.json(await require('../lib/spRentals').specialProjectRentals({ status, start, end, branch_id, project_id, q }));
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 // Zero and negative stock — Retail Inventory items (no services, rentals or
 // non-inventory, never the SN carrier item) at or below 0 on hand, one row per
 // item per location from branch_inventory; an item with no branch rows at all

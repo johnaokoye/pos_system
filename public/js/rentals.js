@@ -1178,22 +1178,60 @@ Object.assign(App, {
     return parts.join(' ');
   },
 
+  // The agreement tabs: a search box (RA #, Special Project / quote #,
+  // customer, P.O. #, item, SKU — searched on the server, so older
+  // agreements are found too) and a Special Projects filter, kept across tabs.
   async loadRentalAgreements() {
     const el = document.getElementById('rental-content');
     if (!el) return;
+    const f = this._rentalListFilters = Object.assign({ q: '', sp: '' }, this._rentalListFilters || {});
+    const sel = v => f.sp === v ? ' selected' : '';
+    el.innerHTML = `
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+        <input type="search" id="rental-list-q" value="${this.escapeAttr(f.q)}" placeholder="Search RA #, Special Project #, customer, P.O. #, item or SKU…" style="flex:1 1 320px;max-width:460px" oninput="App._rentalListSearchSoon()" onkeydown="if(event.key==='Enter')App._loadRentalAgreementRows()">
+        <select id="rental-list-sp" style="width:210px" onchange="App._rentalListFilters.sp=this.value;App._loadRentalAgreementRows()">
+          <option value=""${sel('')}>All rentals</option>
+          <option value="1"${sel('1')}>Special Project rentals only</option>
+          <option value="0"${sel('0')}>Not on a Special Project</option>
+        </select>
+        ${this._canSeeSpRentalsReport() ? `<button class="btn btn-outline btn-sm" onclick="App.showSpRentalsReport()">📊 Special Project Rentals</button>` : ''}
+        <span id="rental-list-count" style="font-size:12px;color:var(--text-muted)"></span>
+      </div>
+      <div id="rental-agreements-list"><div class="empty-state"><p>Loading...</p></div></div>`;
+    await this._loadRentalAgreementRows();
+  },
+
+  _rentalListSearchSoon() {
+    clearTimeout(this._rentalListTimer);
+    this._rentalListTimer = setTimeout(() => this._loadRentalAgreementRows(), 350);
+  },
+
+  async _loadRentalAgreementRows() {
+    const box = document.getElementById('rental-agreements-list');
+    if (!box) return;
+    const f = this._rentalListFilters;
+    f.q = document.getElementById('rental-list-q')?.value.trim() || '';
     const view = this.rentalTab === 'all' ? '' : this.rentalTab;
-    const agreements = await this.api('GET', `/rentals/agreements${view ? '?view='+view : ''}`);
-    if (!document.getElementById('rental-content')) return;
+    const params = new URLSearchParams();
+    if (view) params.set('view', view);
+    if (f.q) params.set('q', f.q);
+    if (f.sp) params.set('special_project', f.sp);
+    const seq = this._rentalListSeq = (this._rentalListSeq || 0) + 1;
+    const agreements = await this.api('GET', `/rentals/agreements${params.toString() ? `?${params}` : ''}`);
+    if (seq !== this._rentalListSeq || !document.getElementById('rental-agreements-list')) return;
+    const count = document.getElementById('rental-list-count');
+    if (count) count.textContent = (f.q || f.sp) ? `${agreements.length}${agreements.length >= 200 ? '+ (latest 200 shown)' : ''} found` : '';
     const sc = { out_for_delivery:'badge-teal', pending:'badge-warning', awaiting_issue:'badge-warning', active:'badge-info', overdue:'badge-danger', paused:'badge-warning', returned:'badge-success', returned_unpaid:'badge-danger', cancelled:'badge-secondary' };
     const none = '<span style="color:var(--text-muted)">None</span>';
     const notAssigned = '<span style="color:var(--text-muted)">Not yet assigned</span>';
     const customerPickupTag = '<span class="badge-pill badge-secondary" style="font-size:11px">Customer Pickup</span>';
-    document.getElementById('rental-content').innerHTML = !agreements.length ? '<div class="empty-state"><p>No rental agreements found.</p></div>' : `
+    const canOpenSp = this.can('special_projects') || this.can('special_projects_approve');
+    document.getElementById('rental-agreements-list').innerHTML = !agreements.length ? '<div class="empty-state"><p>No rental agreements found.</p></div>' : `
       <div class="table-wrap">
       <table class="table">
         <thead><tr><th>Agreement #</th><th>Customer</th><th>Branch</th><th>Checkout</th><th>Due</th><th>Duration</th><th>Items</th><th>Delivery</th><th>Pickup</th><th>Operator</th><th>Verification</th><th>Status</th><th></th></tr></thead>
         <tbody>${agreements.map(a => `<tr>
-          <td class="fw-600">${a.agreement_number}${a.special_project_number ? `<div><span class="badge-pill badge-danger" style="font-size:10px" title="Rental billed on a Special Project">SP ${a.special_project_number}</span></div>` : ''}</td>
+          <td class="fw-600">${a.agreement_number}${a.special_project_number ? `<div>${canOpenSp ? `<a href="#" class="badge-pill badge-danger" style="font-size:10px;text-decoration:none" title="Rental billed on a Special Project — open the project" onclick="event.preventDefault();App.viewQuote(${a.quotation_id})">SP ${a.special_project_number}</a>` : `<span class="badge-pill badge-danger" style="font-size:10px" title="Rental billed on a Special Project">SP ${a.special_project_number}</span>`}</div>` : ''}</td>
           <td>${a.customer_name||'—'}</td>
           <td>${a.branch_name||'—'}</td>
           <td>${(a.status==='pending'||a.status==='awaiting_issue') ? '—' : this.fmtDate(a.checkout_date)}</td>

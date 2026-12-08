@@ -13,6 +13,7 @@ const { ratePlanError } = require('../lib/rentalPricing');
 const { allocateTicketDiscount } = require('../lib/ticketDiscount');
 const { RENT_PERIOD_UNITS, quoteLineForSale } = require('../lib/quoteLines');
 const { storeToday, storeOffsetModifier, storeTodaySql } = require('../lib/storeTime');
+const { projectRentalCountsSql, projectRentalFilterSql } = require('../lib/spRentals');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -55,8 +56,8 @@ const canSeeSpecialProjects = req => can(req.employee && req.employee.permission
 
 router.get('/', async (req, res) => {
   try {
-    const { status, customer_id, quote_number, quote_type, start, end, special_order, q: search, employee_id, branch_id, converted, limit = 100 } = req.query;
-    let sql = `SELECT q.*, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE 1=1`;
+    const { status, customer_id, quote_number, quote_type, start, end, special_order, q: search, employee_id, branch_id, converted, rentals, limit = 100 } = req.query;
+    let sql = `SELECT q.*, ${projectRentalCountsSql('q')}, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE 1=1`;
     const params = [];
     if (status) { sql += ' AND q.status = ?'; params.push(status); }
     if (quote_type) { sql += ' AND q.quote_type = ?'; params.push(quote_type); }
@@ -81,6 +82,9 @@ router.get('/', async (req, res) => {
     if (branch_id) { sql += ' AND q.branch_id = ?'; params.push(Number(branch_id)); }
     if (converted === '1') { sql += ' AND q.converted_to_tx IS NOT NULL'; }
     else if (converted === '0') { sql += ' AND q.converted_to_tx IS NULL'; }
+    // Special Projects by their rental items: any | to_go_out | out | overdue | all_back.
+    const rentalFilter = projectRentalFilterSql(rentals, 'q');
+    if (rentalFilter) sql += ` AND ${rentalFilter}`;
     // Special Projects stay invisible to anyone without special_projects/
     // special_projects_approve, even in the unfiltered list — "only a few
     // people" means they don't show up at all, not just that they can't be
