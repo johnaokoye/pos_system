@@ -3766,6 +3766,11 @@ async function _init() {
     // invoice, not the agreement's own settlement (lib/spRentalCharges.js,
     // owner's choice 2026-12-08). 1 = this agreement's charges were put there.
     'ALTER TABLE rental_agreements ADD COLUMN charges_to_project INTEGER NOT NULL DEFAULT 0',
+    // Where a Special Project rental line's item comes from (owner's request,
+    // 2026-12-08): any active store or the rental yard, not just the
+    // project's branch. NULL = the project's branch. The project is still
+    // billed at its own branch (the agreement's sales_branch_id).
+    'ALTER TABLE quotation_items ADD COLUMN rental_branch_id INTEGER REFERENCES branches(id)',
     `CREATE TABLE IF NOT EXISTS sp_rental_charges (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       quotation_id INTEGER NOT NULL REFERENCES quotations(id),

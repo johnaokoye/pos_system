@@ -956,6 +956,7 @@ Object.assign(App, {
         <input type="hidden" id="qti-rprod-${idx}" value="${prefill&&prefill.product_id||''}">
         <div id="qti-rprod-dd-${idx}" style="display:none;position:absolute;top:100%;left:0;width:max(100%, min(760px, 88vw));background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.18);z-index:200;max-height:420px;overflow-y:auto;margin-top:2px"></div>
       </span>
+      <select id="qti-rbranch-${idx}" data-initial="${prefill && prefill.rental_branch_id || ''}" style="width:150px" title="Where the item comes from — any store or the rental yard. The project is still billed at its own branch." onchange="App._onSpRentalBranchChange(${idx})"><option value="">Project's branch</option></select>
       <input id="qti-qty-${idx}" type="number" min="1" value="${prefill?prefill.quantity:1}" style="width:60px" placeholder="Qty" oninput="App._quoteRentalEstimate(${idx})">
       <input id="qti-rstart-${idx}" type="date" value="${prefill&&prefill.rental_start||today}" style="width:140px" title="Rental start" onchange="App._quoteRentalEstimate(${idx})">
       <span style="font-size:12px;color:var(--text-muted)">to</span>
@@ -972,7 +973,31 @@ Object.assign(App, {
     container.appendChild(div);
     this.calcQuoteTotal();
     this._updateQuoteItemMargin(idx);
-    if (prefill && prefill.product_id) this._quoteRentalEstimate(idx);
+    this._spFillRentalBranches(idx).then(() => { if (prefill && prefill.product_id) this._quoteRentalEstimate(idx); });
+  },
+
+  // A rental line's location: its own box, else the project's branch.
+  _spLineBranch(idx) {
+    return document.getElementById(`qti-rbranch-${idx}`)?.value || document.getElementById('qt-branch')?.value || '';
+  },
+
+  // Fills the line's Location box with every active store and the rental
+  // yard (from rental-availability's `branches`), on the saved location or
+  // the project's branch.
+  async _spFillRentalBranches(idx) {
+    const sel = document.getElementById(`qti-rbranch-${idx}`);
+    if (!sel) return;
+    const avail = await this._spRentalAvailability(false, document.getElementById('qt-branch')?.value || '');
+    const branches = (avail && avail.branches) || [];
+    const want = sel.dataset.initial || sel.value || document.getElementById('qt-branch')?.value || '';
+    sel.innerHTML = (want ? '' : '<option value="">Project\'s branch</option>') + branches.map(b => `<option value="${b.id}" ${String(b.id) === String(want) ? 'selected' : ''}>${this.escapeAttr(b.name)}${b.is_rental_yard ? ' (yard)' : ''}</option>`).join('');
+    sel.dataset.initial = '';
+  },
+
+  _onSpRentalBranchChange(idx) {
+    const dd = document.getElementById(`qti-rprod-dd-${idx}`);
+    if (dd && dd.style.display !== 'none') this._filterQuoteRentalOptions(idx, document.getElementById(`qti-rprod-search-${idx}`)?.value || '');
+    this._quoteRentalEstimate(idx);
   },
 
   async _filterQuoteRentalOptions(idx, query) {
@@ -981,11 +1006,28 @@ Object.assign(App, {
     if (!this._spRentalProducts) {
       try { this._spRentalProducts = await this.api('GET', '/products?is_rental=1&active=1'); } catch(e) { this._spRentalProducts = []; }
     }
-    const avail = await this._spRentalAvailability();
+    const branchId = this._spLineBranch(idx);
+    const avail = await this._spRentalAvailability(false, branchId);
     const q = (query || '').toLowerCase().trim();
     const matches = this._spRentalProducts.filter(p => !q || `${p.name} ${p.sku || ''} ${p.model_number || ''}`.toLowerCase().includes(q));
-    dd.innerHTML = matches.length ? matches.slice(0, 50).map(p => this._spRentalOptionHtml(idx, p, avail && avail.byId.get(p.id), avail)).join('')
-      : `<div style="padding:10px;color:var(--text-muted);font-size:13px">No rental items found</div>`;
+    // Items free at the line's location first, then ones kept there but all
+    // out, then (only when searching) ones not kept there, accessories last —
+    // the whole list for the location, to scroll or search.
+    const a = p => avail && avail.byId.get(p.id);
+    const byName = (x, y) => String(x.name).localeCompare(String(y.name));
+    const groups = avail ? [
+      ['free', matches.filter(p => !p.is_accessory && (a(p)?.available || 0) > 0).sort(byName)],
+      ['none', matches.filter(p => !p.is_accessory && !((a(p)?.available || 0) > 0) && (a(p)?.on_hand || 0) > 0).sort(byName)],
+      ['elsewhere', q ? matches.filter(p => !p.is_accessory && !((a(p)?.on_hand || 0) > 0)).sort(byName) : []],
+      ['acc', matches.filter(p => p.is_accessory && (q || (a(p)?.on_hand || 0) > 0)).sort(byName)],
+    ] : [['all', matches.filter(p => !p.is_accessory).sort(byName)], ['acc', matches.filter(p => p.is_accessory).sort(byName)]];
+    const hidden = avail && !q ? matches.filter(p => !p.is_accessory && !((a(p)?.on_hand || 0) > 0)).length : 0;
+    const where = this.escapeAttr(avail?.branchName || 'this location');
+    const titles = { free: `Available at ${where}`, none: `Kept at ${where} — none free now`, elsewhere: `Not kept at ${where}`, acc: 'Accessories', all: 'Rental items' };
+    const head = (key, n) => `<div style="position:sticky;top:0;z-index:1;background:var(--bg-secondary);padding:4px 10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);border-bottom:1px solid var(--border)">${titles[key]} (${n})</div>`;
+    const html = groups.filter(([, list]) => list.length).map(([key, list]) => head(key, list.length) + list.map(p => this._spRentalOptionHtml(idx, p, a(p), avail)).join('')).join('');
+    dd.innerHTML = (html || `<div style="padding:10px;color:var(--text-muted);font-size:13px">No rental items ${q ? 'match' : `at ${where}`}</div>`)
+      + (hidden ? `<div style="padding:8px 10px;font-size:12px;color:var(--text-muted)">${hidden} other rental item${hidden === 1 ? ' isn\'t' : 's aren\'t'} kept at ${where} — type to search them, or change the line's Location.</div>` : '');
     dd.style.display = '';
     this._fleetReadyFill(dd, { short: true });
   },
@@ -993,15 +1035,19 @@ Object.assign(App, {
   // GET /quotations/rental-availability for the form's branch, kept for a
   // minute (the search reopens on every keystroke). null if it can't load —
   // the search still works, without availability.
-  async _spRentalAvailability(force) {
-    const branchId = document.getElementById('qt-branch')?.value || '';
-    const c = this._spRentalAvail;
-    if (!force && c && c.branchId === branchId && Date.now() - c.at < 60000) return c;
+  async _spRentalAvailability(force, branchId) {
+    if (branchId === undefined) branchId = document.getElementById('qt-branch')?.value || '';
+    branchId = String(branchId || '');
+    this._spRentalAvail = this._spRentalAvail instanceof Map ? this._spRentalAvail : new Map();
+    const c = this._spRentalAvail.get(branchId);
+    if (!force && c && Date.now() - c.at < 60000) return c;
     try {
       const data = await this.api('GET', `/quotations/rental-availability${branchId ? `?branch_id=${branchId}` : ''}`);
-      this._spRentalAvail = { branchId, at: Date.now(), today: data.today, byId: new Map(data.items.map(i => [i.product_id, i])) };
-    } catch(e) { this._spRentalAvail = null; }
-    return this._spRentalAvail;
+      const branches = data.branches || [];
+      const entry = { branchId, branchName: (branches.find(b => String(b.id) === branchId) || {}).name || '', branches, at: Date.now(), today: data.today, byId: new Map(data.items.map(i => [i.product_id, i])) };
+      this._spRentalAvail.set(branchId, entry);
+      return entry;
+    } catch(e) { return null; }
   },
 
   // When it's back: "due back Nov 14" for the earliest rental out, flagged
@@ -1096,7 +1142,7 @@ Object.assign(App, {
     const planKept = this._refreshQuoteRentalLinePlan(idx);
     const rate_plan = document.getElementById(`qti-rplan-${idx}`)?.value || null;
     const quantity = parseInt(document.getElementById(`qti-qty-${idx}`)?.value) || 1;
-    const branch_id = document.getElementById('qt-branch')?.value || null;
+    const branch_id = this._spLineBranch(idx) || null;
     let est;
     try {
       est = await this.api('POST', '/quotations/rental-line-estimate', {
@@ -1109,12 +1155,16 @@ Object.assign(App, {
     if (price && (price.dataset.auto === '1' || price.value === '')) { price.value = est.unit_price; price.dataset.auto = '1'; }
     const cost = document.getElementById(`qti-cost-${idx}`);
     if (cost && cost.value === '' && est.cost != null) cost.value = est.cost;
-    let availText = est.available == null ? 'choose a branch to check availability'
-      : est.available >= quantity ? `${est.available} available at this branch now`
-      : `<span style="color:var(--danger)">only ${est.available} available at this branch now</span>`;
+    const lineAvail = await this._spRentalAvailability(false, branch_id || '');
+    const here = lineAvail?.branchName ? `at ${this.escapeAttr(lineAvail.branchName)}` : 'at this branch';
+    let availText = est.available == null ? 'choose a location to check availability'
+      : est.available >= quantity ? `${est.available} available ${here} now`
+      : `<span style="color:var(--danger)">only ${est.available} available ${here} now</span>`;
+    const projBranch = document.getElementById('qt-branch')?.value || '';
+    if (branch_id && projBranch && String(branch_id) !== String(projBranch)) availText += ' · billed on the project at its own branch';
     if (est.available != null && est.available < quantity) {
       // Can still be quoted — say when more come back.
-      const avail = await this._spRentalAvailability();
+      const avail = lineAvail;
       const a = avail && avail.byId.get(Number(product_id));
       const due = this._spDueText(a, avail?.today);
       if (due) availText += ` · ${due}`;
@@ -1739,6 +1789,7 @@ Object.assign(App, {
           rental_start: document.getElementById(`qti-rstart-${idx}`).value,
           rental_end: document.getElementById(`qti-rend-${idx}`).value,
           rate_plan: document.getElementById(`qti-rplan-${idx}`)?.value || null,
+          rental_branch_id: (() => { const b = document.getElementById(`qti-rbranch-${idx}`)?.value; return b && b !== (document.getElementById('qt-branch')?.value || '') ? Number(b) : null; })(),
           unit_price: priceVal === '' ? null : parseFloat(priceVal),
           unit_cost: costVal === '' || costVal == null ? undefined : parseFloat(costVal),
           discount: parseFloat(document.getElementById(`qti-disc-${idx}`)?.value) || 0,
@@ -1850,11 +1901,11 @@ Object.assign(App, {
     const r = i.rental;
     if (!r) {
       const note = ['draft', 'pending_approval'].includes(q.status) ? 'The item is held for this project when it\'s approved.' : 'Not held — send the project back to Draft and approve it again to hold the item.';
-      return cell(`<strong>Rental period:</strong> ${d(i.rental_start)} to ${d(i.rental_end)} · ${this._ratePlanLabel(i.rate_plan)} · <span style="color:var(--text-muted)">${note}</span>`);
+      return cell(`<strong>Rental period:</strong> ${d(i.rental_start)} to ${d(i.rental_end)}${i.rental_branch_name ? ` · From ${this.escapeAttr(i.rental_branch_name)}` : ''} · ${this._ratePlanLabel(i.rate_plan)} · <span style="color:var(--text-muted)">${note}</span>`);
     }
     const labels = { pending: ['Held — awaiting project payment', 'badge-warning'], awaiting_issue: ['Paid — ready to check out', 'badge-info'], out_for_delivery: ['Out for delivery', 'badge-teal'], active: ['Checked out', 'badge-info'], paused: ['Checked out (paused)', 'badge-warning'], overdue: ['Overdue', 'badge-danger'], returned: ['Checked in', 'badge-success'], returned_unpaid: ['Checked in — balance due', 'badge-danger'], cancelled: ['Hold cancelled', 'badge-secondary'] };
     const [label, badge] = labels[r.display_status] || [r.display_status, 'badge-secondary'];
-    const parts = [`<strong>Rental:</strong> <a href="#" style="color:var(--primary);font-weight:600;text-decoration:none" onclick="event.preventDefault();App.closeModal();App.viewRentalAgreement(${r.id})">${r.agreement_number}</a> <span class="badge-pill ${badge}" style="font-size:10px">${label}</span> · Period ${d(i.rental_start)} to ${d(i.rental_end)} · Due back ${d(r.due_date)} · ${this._ratePlanLabel(i.rate_plan)}`];
+    const parts = [`<strong>Rental:</strong> <a href="#" style="color:var(--primary);font-weight:600;text-decoration:none" onclick="event.preventDefault();App.closeModal();App.viewRentalAgreement(${r.id})">${r.agreement_number}</a> <span class="badge-pill ${badge}" style="font-size:10px">${label}</span> · Period ${d(i.rental_start)} to ${d(i.rental_end)} · Due back ${d(r.due_date)}${i.rental_branch_name ? ` · From ${this.escapeAttr(i.rental_branch_name)}` : ''} · ${this._ratePlanLabel(i.rate_plan)}`];
     // Paid but not issued: the checkout time is the payment, not the item leaving.
     const wentOut = ['active', 'returned'].includes(r.status);
     parts.push(`<strong>Check-out:</strong> ${wentOut && r.checkout_datetime ? `${this.fmtDateTime(r.checkout_datetime)}${r.issued_by_name ? ` · signed out by ${r.issued_by_name}` : ''}` : '<span style="color:var(--text-muted)">not yet</span>'}`

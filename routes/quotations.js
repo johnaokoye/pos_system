@@ -106,7 +106,7 @@ router.get('/', async (req, res) => {
 async function insertQuoteLines(tx, quoteId, processedItems) {
   for (const item of processedItems) {
     const { product_id, product_name, sku, is_temp_item, is_q_item, purchase_request_id, sources, qty, unit_price, unit_cost, lineTotal, lineTax, lineDisc, serial_number } = item;
-    const itemResult = await tx.execute({ sql: 'INSERT INTO quotation_items (quote_id,product_id,product_name,sku,quantity,unit_price,unit_cost,discount_amount,tax_amount,total,is_temp_item,is_q_item,purchase_request_id,serial_number,is_rental_line,rental_start,rental_end,is_mandatory,rate_plan,sell_unit,units_per,uom_id,is_comment,is_delivery,rent_period,rent_period_unit,discount_percent,discount_applied) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', args: [quoteId, product_id, product_name, sku, qty, unit_price, unit_cost, lineDisc, lineTax, lineTotal, is_temp_item, is_q_item, purchase_request_id, serial_number || null, item.is_rental_line ? 1 : 0, item.rental_start || null, item.rental_end || null, item.is_mandatory ? 1 : 0, item.rate_plan || null, item.sell_unit || null, item.units_per || 1, item.uom_id ?? null, item.is_comment ? 1 : 0, item.is_delivery ? 1 : 0, item.rent_period ?? null, item.rent_period_unit || null, item.discount_percent ?? null, item.discount_applied ? 1 : 0] });
+    const itemResult = await tx.execute({ sql: 'INSERT INTO quotation_items (quote_id,product_id,product_name,sku,quantity,unit_price,unit_cost,discount_amount,tax_amount,total,is_temp_item,is_q_item,purchase_request_id,serial_number,is_rental_line,rental_start,rental_end,is_mandatory,rate_plan,sell_unit,units_per,uom_id,is_comment,is_delivery,rent_period,rent_period_unit,discount_percent,discount_applied,rental_branch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', args: [quoteId, product_id, product_name, sku, qty, unit_price, unit_cost, lineDisc, lineTax, lineTotal, is_temp_item, is_q_item, purchase_request_id, serial_number || null, item.is_rental_line ? 1 : 0, item.rental_start || null, item.rental_end || null, item.is_mandatory ? 1 : 0, item.rate_plan || null, item.sell_unit || null, item.units_per || 1, item.uom_id ?? null, item.is_comment ? 1 : 0, item.is_delivery ? 1 : 0, item.rent_period ?? null, item.rent_period_unit || null, item.discount_percent ?? null, item.discount_applied ? 1 : 0, item.rental_branch_id || null] });
     item.id = Number(itemResult.lastInsertRowid);
     if (sources) {
       for (const src of sources) {
@@ -119,8 +119,8 @@ async function insertQuoteLines(tx, quoteId, processedItems) {
   }
 }
 
-const QUOTE_ITEMS_SELECT = `SELECT qi.*, pr.pr_number as purchase_request_number, pr.status as purchase_request_status
-  FROM quotation_items qi LEFT JOIN purchase_requests pr ON qi.purchase_request_id = pr.id WHERE qi.quote_id = ?`;
+const QUOTE_ITEMS_SELECT = `SELECT qi.*, pr.pr_number as purchase_request_number, pr.status as purchase_request_status, rb.name as rental_branch_name
+  FROM quotation_items qi LEFT JOIN purchase_requests pr ON qi.purchase_request_id = pr.id LEFT JOIN branches rb ON rb.id = qi.rental_branch_id WHERE qi.quote_id = ?`;
 
 // Attaches each item's branch-sourcing breakdown (`item.sources`) — how much of
 // the requested quantity comes from the quote's own branch (no row for that
@@ -235,7 +235,9 @@ router.get('/rental-availability', requirePermission('special_projects'), async 
         next_due: nextOut, bookings: list.map(({ branch_id, ...b }) => b), elsewhere,
       };
     });
-    res.json({ branch_id: branchId, today: storeToday(), items });
+    // Where a rental line can come from: active stores and the rental yard.
+    const { rows: branches } = await db.execute({ sql: 'SELECT id, name, COALESCE(is_rental_yard, 0) AS is_rental_yard FROM branches WHERE COALESCE(active, 1) = 1 AND COALESCE(is_warehouse, 0) = 0 ORDER BY name', args: [] });
+    res.json({ branch_id: branchId, today: storeToday(), items, branches });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -297,6 +299,16 @@ function rentalLinePeriod(startDate, endDate) {
 const fmtRentalDate = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const rentalLineLabel = (name, { start, end, days }) => `${name} — Rental ${fmtRentalDate(start)} to ${fmtRentalDate(end)} (${days} day${days === 1 ? '' : 's'})`;
 
+// A rental line's location (rental_branch_id): an active branch that isn't a
+// warehouse — a store or the rental yard. Blank = the project's own branch.
+async function rentalLineBranch(id) {
+  if (id == null || id === '') return null;
+  const { rows: [b] } = await db.execute({ sql: 'SELECT id, name, active, is_warehouse FROM branches WHERE id = ?', args: [id] });
+  if (!b || !Number(b.active ?? 1)) throw new Error('The rental item\'s location is not an active branch');
+  if (Number(b.is_warehouse)) throw new Error(`Rental items aren't taken from a warehouse (${b.name}) — choose a store or the rental yard`);
+  return b.id;
+}
+
 // Special Project rental line ({is_rental_line, product_id, quantity,
 // rental_start, rental_end, unit_price?}) -> the line plus a $0 child line for
 // each mandatory accessory (they're held and issued with it, like on a
@@ -305,6 +317,7 @@ const rentalLineLabel = (name, { start, end, days }) => `${name} — Rental ${fm
 // like any Special Project price.
 async function processRentalLine(item, product, parentIndex) {
   if (!product.is_rental) throw new Error(`"${product.name}" is not a rental item`);
+  const rental_branch_id = await rentalLineBranch(item.rental_branch_id);
   const period = rentalLinePeriod(item.rental_start, item.rental_end);
   const qty = parseInt(item.quantity) || 1;
   const rate_plan = item.rate_plan || null;
@@ -318,7 +331,7 @@ async function processRentalLine(item, product, parentIndex) {
     is_temp_item: 0, is_q_item: 0, purchase_request_id: null, sources: null,
     qty, unit_price, unit_cost: item.unit_cost != null && item.unit_cost !== '' ? parseFloat(item.unit_cost) : null,
     lineTotal, lineTax: parseFloat((lineTotal * (product.tax_rate || 0) / 100).toFixed(2)), taxRate: product.tax_rate || 0, lineDisc: parseFloat(item.discount || 0),
-    is_rental_line: 1, rental_start: item.rental_start, rental_end: item.rental_end, is_mandatory: 0, parentIndex: null, rate_plan,
+    is_rental_line: 1, rental_start: item.rental_start, rental_end: item.rental_end, is_mandatory: 0, parentIndex: null, rate_plan, rental_branch_id,
   }];
   const { rows: accessories } = await db.execute({ sql: 'SELECT pa.*, p.name, p.sku, p.is_rental FROM product_accessories pa JOIN products p ON p.id = pa.accessory_product_id WHERE pa.product_id = ? AND pa.is_mandatory = 1', args: [product.id] });
   for (const acc of accessories) {
@@ -327,7 +340,7 @@ async function processRentalLine(item, product, parentIndex) {
       product_id: acc.accessory_product_id, product_name: `${acc.name} (included with ${product.name})`, serial_number: null, sku: acc.sku,
       is_temp_item: 0, is_q_item: 0, purchase_request_id: null, sources: null,
       qty, unit_price: 0, unit_cost: null, lineTotal: 0, lineTax: 0, taxRate: 0, lineDisc: 0,
-      is_rental_line: 1, rental_start: item.rental_start, rental_end: item.rental_end, is_mandatory: 1, parentIndex, rate_plan,
+      is_rental_line: 1, rental_start: item.rental_start, rental_end: item.rental_end, is_mandatory: 1, parentIndex, rate_plan, rental_branch_id,
     });
   }
   return lines;
@@ -598,14 +611,21 @@ async function holdSpecialProjectRentals(tx, quote, employeeId) {
 
   for (const parent of parents) {
     const group = [parent, ...items.filter(i => i.parent_item_id === parent.id)];
+    // The line's own location (store or rental yard), else the project's
+    // branch; either way the rental is billed at the project's branch.
+    const itemBranch = parent.rental_branch_id || quote.branch_id;
     let lines;
-    try { lines = await revalidateQuoteLines(tx, { branch_id: quote.branch_id, quotationItems: group }); }
-    catch(e) { throw new Error(`Can't hold the rental item on this project: ${e.message}`); }
-    const sales_branch_id = await rentalSalesBranch(tx, quote.branch_id, quote.branch_id);
+    try { lines = await revalidateQuoteLines(tx, { branch_id: itemBranch, quotationItems: group }); }
+    catch(e) {
+      let where = '';
+      if (Number(itemBranch) !== Number(quote.branch_id)) { const { rows: [b] } = await tx.execute({ sql: 'SELECT name FROM branches WHERE id = ?', args: [itemBranch] }); where = b ? ` (from ${b.name})` : ''; }
+      throw new Error(`Can't hold the rental item on this project${where}: ${e.message}`);
+    }
+    const sales_branch_id = Number(itemBranch) === Number(quote.branch_id) ? await rentalSalesBranch(tx, quote.branch_id, quote.branch_id) : Number(quote.branch_id);
     const agreement_number = await nextNumber(tx, 'rental_agreements', 'agreement_number', 'RA-', 6);
     const agreementId = await insertPendingAgreement(tx, {
       agreement_number, customer_id: quote.customer_id, employee_id: employeeId || quote.employee_id || null,
-      branch_id: quote.branch_id, sales_branch_id, due_date: parent.rental_end,
+      branch_id: itemBranch, sales_branch_id, due_date: parent.rental_end,
       notes: `Special Project ${quote.quote_number} — rental ${parent.rental_start} to ${parent.rental_end}`, lines,
       rate_plan: parent.rate_plan || null,
     });
