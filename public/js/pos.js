@@ -452,9 +452,11 @@ Object.assign(App, {
   _rpRender() {
     const { summary, mode } = this._rp;
     const c = summary.customer;
-    // Nothing owing and no earlier payment left to apply — say so rather
-    // than offering a payment the server will refuse.
-    if (!(Number(c.account_balance) > 0.005) && !summary.open_payments.length && !summary.invoices.length) {
+    // A cash customer with nothing owing and nothing to apply has no account
+    // to pay toward. A credit account can always take a payment — with
+    // nothing owing it's paid in advance and stays on account as unapplied
+    // credit, applied to an invoice once one is issued.
+    if (!c.has_credit_account && !(Number(c.account_balance) > 0.005) && !summary.open_payments.length && !summary.invoices.length) {
       document.getElementById('rp-body').innerHTML = `<div style="padding:12px 14px;border:1px solid var(--border);border-radius:6px;font-size:13px">
         <strong>${this.escapeAttr(`${c.first_name || ''} ${c.last_name || ''}`.trim())}</strong> has nothing owing on account (balance ${this.fmt(c.account_balance)}), so there's no payment to receive.
         ${c.customer_type !== 'credit' ? '<div style="margin-top:6px;color:var(--text-muted)">This is a cash customer — payments on account are only for credit customers.</div>' : ''}
@@ -474,6 +476,7 @@ Object.assign(App, {
         <label style="display:flex;gap:6px;align-items:center;margin:0;cursor:pointer;font-weight:${mode === 'open' ? 600 : 400}"><input type="radio" name="rp-mode" value="open" ${mode === 'open' ? 'checked' : ''} onchange="App._rpSetMode('open')" style="width:auto;margin:0"> Open payment (on account)</label>
         <label style="display:flex;gap:6px;align-items:center;margin:0;cursor:pointer;font-weight:${mode === 'invoices' ? 600 : 400}"><input type="radio" name="rp-mode" value="invoices" ${mode === 'invoices' ? 'checked' : ''} onchange="App._rpSetMode('invoices')" style="width:auto;margin:0" ${summary.invoices.length ? '' : 'disabled'}> Pay specific invoices</label>
       </div>
+      ${!summary.invoices.length ? `<div style="font-size:12px;margin:0 0 10px;padding:6px 10px;background:rgba(22,163,74,0.08);border-left:3px solid var(--success);border-radius:4px">Nothing is owing on this account. The payment is kept on account as <strong>unapplied credit</strong> and can be applied to an invoice once one is issued (Apply to Invoices below, or by Accounts Receivable).</div>` : ''}
       <p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">${mode === 'open'
         ? 'The payment comes off the balance now without being applied to any invoice. It can be applied to invoices later from this screen.'
         : 'Tick the invoices being paid. Each one defaults to its full balance due — change the amount for a part payment. The amount received is their sum; raise it if the customer paid more, and the rest stays on account as unapplied credit. Existing credit on the account is not used.'}</p>
