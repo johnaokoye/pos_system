@@ -481,12 +481,14 @@ router.patch('/:id/receive', requirePermission('purchasing_receive'), async (req
       // Puts `qty` of a PO line on hand: the line's received count, stock at
       // the PO's branch and overall, the item's cost, and the receipt's value
       // for the A/P bill.
-      const receiveQty = async (item, qty) => {
+      const receiveQty = async (item, qty, landed = 0) => {
         const value = receivedValue(item, qty);
         receiptValue += value.goods;
         receiptTax += value.tax;
         // Stock is costed at what was actually paid per unit — after the vendor's discount, before tax.
-        const netUnitCost = (item.quantity_ordered ? (Number(item.total) || 0) / item.quantity_ordered : (Number(item.unit_cost) || 0)) * rate;
+        // Landed cost (duty, freight…, base currency per line unit) goes on
+        // top — the item's cost only, not the PO line or the A/P bill.
+        const netUnitCost = (item.quantity_ordered ? (Number(item.total) || 0) / item.quantity_ordered : (Number(item.unit_cost) || 0)) * rate + landed;
         const newReceived = (item.quantity_received || 0) + qty;
         await tx.execute({ sql: 'UPDATE purchase_order_items SET quantity_received = ? WHERE id = ?', args: [newReceived, item.id] });
         let singles = 0, prevCost = null, newCost = null;
@@ -509,13 +511,19 @@ router.patch('/:id/receive', requirePermission('purchasing_receive'), async (req
             await addOwnedLot(tx, { product_id: item.product_id, branch_id: po.branch_id, source_type: 'po_receipt', source_id: receiptId, source_number: receiptNumber, qty: singles, unit_cost: newCost, employee_id: req.employee?.id || null });
           }
         }
-        await tx.execute({ sql: 'INSERT INTO po_receipt_items (receipt_id, po_item_id, product_id, quantity, stock_units, prev_cost, new_cost) VALUES (?,?,?,?,?,?,?)', args: [receiptId, item.id, item.product_id || null, qty, singles, prevCost, newCost] });
+        await tx.execute({ sql: 'INSERT INTO po_receipt_items (receipt_id, po_item_id, product_id, quantity, stock_units, prev_cost, new_cost, landed_cost) VALUES (?,?,?,?,?,?,?,?)', args: [receiptId, item.id, item.product_id || null, qty, singles, prevCost, newCost, landed > 0 ? landed : null] });
       };
-      for (const { item_id, quantity_received, unit_cost: newCostRaw, selling_price: newPriceRaw } of (items || [])) {
+      for (const { item_id, quantity_received, unit_cost: newCostRaw, selling_price: newPriceRaw, landed_cost: landedRaw } of (items || [])) {
         const qty = Math.round((Number(quantity_received) || 0) * 1000) / 1000; // part quantities for measured units
         if (!qty || qty <= 0) continue;
         let { rows: [item] } = await tx.execute({ sql: 'SELECT * FROM purchase_order_items WHERE id = ? AND po_id = ?', args: [item_id, req.params.id] });
         if (!item) continue;
+        let landed = 0;
+        if (landedRaw !== undefined && landedRaw !== null && landedRaw !== '') {
+          landed = Math.round(Number(landedRaw) * 10000) / 10000;
+          if (!(landed >= 0)) throw new Error(`Enter a valid landed cost for "${item.product_name}"`);
+          if (landed > 0 && (!item.product_id || item.item_type === 'service')) throw new Error(`"${item.product_name}" isn't stock, so it has no landed cost`);
+        }
         await ensureReceipt();
         // A new unit cost (in the PO's currency, per the line's unit) reprices
         // the PO line before it's received — the vendor dropped the price after
@@ -558,7 +566,7 @@ router.patch('/:id/receive', requirePermission('purchasing_receive'), async (req
             else priceChanges.push({ item, old_price: oldPrice, new_price: newPrice });
           }
         }
-        await receiveQty(item, qty);
+        await receiveQty(item, qty, landed);
       }
       // Substitutes: the supplier sent another item (another colour/size SKU)
       // in place of part of a line. It becomes its own PO line, taking that

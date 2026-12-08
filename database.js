@@ -4014,6 +4014,9 @@ async function _init() {
     // Who last filled in / changed those details after the receipt (PATCH /purchase-orders/:id/receipts/:rid/details).
     'ALTER TABLE po_receipts ADD COLUMN details_updated_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE po_receipts ADD COLUMN details_updated_at DATETIME',
+    // Duty, freight, clearing etc. per line unit in base currency, added to
+    // the item's cost at receiving — never to the PO or the supplier's bill.
+    'ALTER TABLE po_receipt_items ADD COLUMN landed_cost REAL',
     'ALTER TABLE ap_payments ADD COLUMN tax_amount REAL',
     'ALTER TABLE ap_payments ADD COLUMN credit_account TEXT',
     'ALTER TABLE ap_payments ADD COLUMN consignment_settlement_id INTEGER REFERENCES consignment_settlements(id)',

@@ -1883,7 +1883,7 @@ Object.assign(App, {
                   ${r.status === 'received' && ['received','partial'].includes(po.status) && this.can('purchasing_receive') ? `<button class="btn btn-sm btn-danger" onclick="App.showReversePOReceipt(${po.id}, ${r.id})">↩ Reverse</button>` : ''}
                   </div>
                 </div>
-                <div style="font-size:12px;color:var(--text-muted);margin-top:3px">${r.items.map(i => `${this.escapeAttr(i.product_name)} × ${i.quantity}`).join(' · ')}</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:3px">${r.items.map(i => `${this.escapeAttr(i.product_name)} × ${i.quantity}${i.landed_cost > 0 ? ` <span title="Duty, freight etc. added to the item's cost">(+ ${this.fmt(i.landed_cost)} landed each → cost ${this.fmt(i.new_cost)})</span>` : ''}`).join(' · ')}</div>
                 ${(r.price_changes || []).length ? `<div style="font-size:12px;margin-top:3px">${r.price_changes.map(c => `<div>💲 ${this.escapeAttr(c.product_name)}: ${c.new_unit_cost != null ? `cost ${this._fmtPO(c.old_unit_cost, po)} → <strong>${this._fmtPO(c.new_unit_cost, po)}</strong>` : ''}${c.new_unit_cost != null && c.new_price != null ? ' · ' : ''}${c.new_price != null ? `price ${c.old_price != null ? this.fmt(c.old_price) : '—'} → <strong>${this.fmt(c.new_price)}</strong>` : ''}${c.changed_by_name ? ` <span style="color:var(--text-muted)">(${this.escapeAttr(c.changed_by_name)})</span>` : ''}</div>`).join('')}</div>` : ''}
                 ${r.details_updated_at ? `<div style="font-size:11px;color:var(--text-muted);margin-top:3px">Invoice details updated ${this.fmtDateTime(r.details_updated_at)}${r.details_updated_by_name ? ` by ${this.escapeAttr(r.details_updated_by_name)}` : ''}</div>` : ''}
                 ${r.status === 'reversed' ? `<div style="font-size:12px;color:var(--text-muted);margin-top:3px">Reversed ${this.fmtDateTime(r.reversed_at)}${r.reversed_by_name ? ` by ${this.escapeAttr(r.reversed_by_name)}` : ''} — ${this.escapeAttr(r.reverse_reason)}</div>` : ''}
@@ -2434,9 +2434,9 @@ Object.assign(App, {
       <div class="modal" style="max-width:${fx ? 1100 : 980}px">
         <div class="modal-header"><span class="modal-title">Receive Items - ${po.po_number}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px;color:var(--text-muted);margin-bottom:6px">Enter the quantities received. If the supplier's price changed since the PO, enter the new <strong>unit cost</strong> (${po.currency ? `in ${po.currency}, ` : ''}per the line's unit, before tax and vendor discount) — the PO line, the item's cost and the A/P bill use it. ${canPrice ? 'Change the <strong>selling price</strong> here too if the shelf price should move with it.' : ''}</p>
+          <p style="font-size:13px;color:var(--text-muted);margin-bottom:6px">Enter the quantities received. If the supplier's price changed since the PO, enter the new <strong>unit cost</strong> (${po.currency ? `in ${po.currency}, ` : ''}per the line's unit, before tax and vendor discount) — the PO line, the item's cost and the A/P bill use it. ${canPrice ? 'Change the <strong>selling price</strong> here too if the shelf price should move with it.' : ''} Duty, freight, clearing and other charges go in <strong>Landed cost</strong> (${this._baseCurrency()} per unit): it's added to the item's cost only — the PO and the supplier's bill stay at the supplier's price.</p>
           ${fx ? `<p style="font-size:12px;margin:0 0 8px;padding:6px 10px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px">This PO is in <strong>${po.currency}</strong> at <strong>${this._n2(fx)} ${base}</strong> per ${po.currency}. <strong>Unit cost (${po.currency})</strong> is the supplier's price; <strong>Cost (${base})</strong> is what the item's cost is recorded at. Enter a change in either box — the other follows at the PO's rate.</p>` : ''}
-          ${canRaise ? '' : '<p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">You can lower a cost; raising one above the approved cost needs someone who can approve POs.</p>'}
+          ${canRaise ? '' : '<p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">You can lower the supplier&rsquo;s cost; raising it above the approved cost needs someone who can approve POs. Duty, freight and other charges don&rsquo;t — put them in Landed cost.</p>'}
           <div style="display:flex;flex-wrap:wrap;gap:12px;margin:0 0 12px">
             <div class="form-group" style="margin:0;min-width:150px"><label>Date received *</label>
               <input id="recv-date" type="date" value="${this._storeDay(new Date())}" max="${this._storeDay(new Date())}"></div>
@@ -2446,7 +2446,7 @@ Object.assign(App, {
               <input id="recv-invoice-date" type="date" max="${this._storeDay(new Date())}"></div>
           </div>
           <div class="table-wrap"><table class="data-table" style="width:100%">
-            <thead><tr><th>Item</th><th style="text-align:right;width:90px">Receive</th><th style="text-align:right;width:130px">Unit cost${fx ? ` (${po.currency})` : ''}</th>${fx ? `<th style="text-align:right;width:140px">Cost (${base})</th>` : ''}<th style="text-align:right;width:130px">Selling price</th><th style="text-align:right;width:80px">Margin</th></tr></thead>
+            <thead><tr><th>Item</th><th style="text-align:right;width:90px">Receive</th><th style="text-align:right;width:130px">Unit cost${fx ? ` (${po.currency})` : ''}</th>${fx ? `<th style="text-align:right;width:140px">Cost (${base})</th>` : ''}<th style="text-align:right;width:130px" title="Duty, freight, clearing… per unit — added to the item's cost only">Landed cost (${base})</th><th style="text-align:right;width:130px">Selling price</th><th style="text-align:right;width:80px">Margin</th></tr></thead>
             <tbody>${pendingItems.map(i => {
               const pending = Math.round((i.quantity_ordered - (i.quantity_received || 0)) * 1000) / 1000;
               const service = i.item_type === 'service' || !i.product_id;
@@ -2462,6 +2462,8 @@ Object.assign(App, {
                   <div id="recv-cost-note-${i.id}" style="font-size:11px;color:var(--text-muted)">${lockedCost ? 'part-received' : `PO ${this._fmtPO(i.unit_cost, po)}`}</div></td>
                 ${fx ? `<td style="text-align:right"><input id="recv-costbase-${i.id}" type="number" min="0" step="0.01" value="${(Number(i.unit_cost || 0) * fx).toFixed(2)}" style="width:120px;text-align:right" ${lockedCost ? 'disabled' : ''} oninput="App._recvBaseCost(${i.id})">
                   <div id="recv-costbase-note-${i.id}" style="font-size:11px;color:var(--text-muted)"></div></td>` : ''}
+                <td style="text-align:right">${service ? '<span style="color:var(--text-muted);font-size:12px">—</span>' : `<input id="recv-landed-${i.id}" type="number" min="0" step="0.01" placeholder="0.00" style="width:110px;text-align:right" oninput="App._recvLineCalc(${i.id})">
+                  <div id="recv-landed-note-${i.id}" style="font-size:11px;color:var(--text-muted)">per ${this.escapeAttr(ul.unit === 'Each' ? 'unit' : ul.unit)}</div>`}</td>
                 <td style="text-align:right">${hasPrice ? `<input id="recv-price-${i.id}" type="number" min="0" step="0.01" value="${Number(i.sell_price).toFixed(2)}" data-orig="${Number(i.sell_price)}" style="width:110px;text-align:right" ${canPrice ? '' : 'disabled title="Changing selling prices needs Edit Inventory permission"'} oninput="App._recvLineCalc(${i.id})">
                   <div id="recv-price-note-${i.id}" style="font-size:11px;color:var(--text-muted)">now ${this.fmt(i.sell_price)}</div>` : `<span style="color:var(--text-muted);font-size:12px">${service ? '—' : 'not sold in this unit'}</span>`}</td>
                 <td style="text-align:right" id="recv-margin-${i.id}"></td>
@@ -2647,14 +2649,22 @@ Object.assign(App, {
     const costEl = document.getElementById(`recv-cost-${id}`), priceEl = document.getElementById(`recv-price-${id}`);
     const cost = Number(costEl?.value) || 0, price = priceEl ? Number(priceEl.value) || 0 : null;
     const costChanged = costEl && !costEl.disabled && Math.abs(cost - Number(costEl.dataset.orig)) >= 0.000005;
+    // Landed cost (base currency per line unit) is added to the item's cost.
+    const landedEl = document.getElementById(`recv-landed-${id}`);
+    const landed = Math.max(0, Number(landedEl?.value) || 0);
+    const per = Number(i.units_per) || 1;
+    const net = this._recvNetCost(i, cost) + landed;
+    const landedNote = document.getElementById(`recv-landed-note-${id}`);
+    if (landedEl) landedEl.style.borderColor = landed > 0 ? 'var(--primary)' : '';
+    if (landedNote) landedNote.innerHTML = landed > 0
+      ? `<span style="color:var(--primary);font-weight:700">item cost ${this.fmt(net / per)}${per !== 1 ? ' each' : ''}</span>`
+      : `per ${this.escapeAttr(this._orderLineUnit(i).unit === 'Each' ? 'unit' : this._orderLineUnit(i).unit)}`;
     // Foreign PO: keep the base-currency box in step and show the item cost it records.
     const fx = this._poRateOf(this._recvPO);
     const baseEl = document.getElementById(`recv-costbase-${id}`);
     if (fx && baseEl) {
       if (!fromBase) baseEl.value = (cost * fx).toFixed(2);
       baseEl.style.borderColor = costChanged ? 'var(--primary)' : '';
-      const per = Number(i.units_per) || 1;
-      const net = this._recvNetCost(i, cost);
       const note = document.getElementById(`recv-costbase-note-${id}`);
       // A figure 20× the ordered cost in the supplier's currency is most
       // likely a base-currency amount typed into the wrong box.
@@ -2678,7 +2688,7 @@ Object.assign(App, {
     const m = document.getElementById(`recv-margin-${id}`);
     if (!m) return;
     if (!(price > 0)) { m.innerHTML = '<span style="color:var(--text-muted)">—</span>'; return; }
-    const pct = (price - this._recvNetCost(i, cost)) / price * 100;
+    const pct = (price - net) / price * 100;
     m.innerHTML = `<span style="font-weight:700;color:${pct < 0 ? 'var(--danger)' : pct < 15 ? 'var(--warning,#b7791f)' : 'var(--success)'}">${pct.toFixed(1)}%</span>`;
   },
 
@@ -2695,10 +2705,12 @@ Object.assign(App, {
         i, qty: Number(document.getElementById(`recv-${id}`).value) || 0, pending: i.quantity_ordered - (i.quantity_received || 0),
         cost, costChanged: cost != null && Math.abs(cost - (Number(i.unit_cost) || 0)) >= 0.000005,
         price, priceChanged: price != null && Math.abs(price - (Number(i.sell_price) || 0)) >= 0.005,
+        landed: document.getElementById(`recv-landed-${id}`)?.value === '' ? 0 : Number(document.getElementById(`recv-landed-${id}`)?.value || 0),
       };
     });
     for (const l of lines) {
       if (l.qty > 0 && l.cost != null && !(l.cost >= 0)) return this.alert(`Enter a valid cost for ${l.i.product_name}`, 'error');
+      if (l.qty > 0 && !(l.landed >= 0)) return this.alert(`Enter a valid landed cost for ${l.i.product_name}`, 'error');
       if (l.qty > 0 && l.price != null && !(l.price >= 0)) return this.alert(`Enter a valid selling price for ${l.i.product_name}`, 'error');
       if (l.qty > 0 && l.costChanged && l.cost > l.i.unit_cost && !this.can('purchasing_approve')) return this.alert(`Raising the cost of ${l.i.product_name} needs someone who can approve POs`, 'error');
     }
@@ -2712,7 +2724,7 @@ Object.assign(App, {
       l.subQty = Math.round(l.subs.reduce((t, x) => t + x.qty, 0) * 1000) / 1000;
       if (l.subQty > 0 && l.qty + l.subQty > l.pending + 0.0005) return this.alert(`${l.i.product_name}: receiving ${l.qty} plus ${l.subQty} substituted is more than the ${l.pending} still to come`, 'error');
     }
-    const items = lines.filter(l => l.qty > 0).map(l => ({ item_id: l.i.id, quantity_received: l.qty, ...(l.costChanged ? { unit_cost: l.cost } : {}), ...(l.priceChanged ? { selling_price: l.price } : {}) }));
+    const items = lines.filter(l => l.qty > 0).map(l => ({ item_id: l.i.id, quantity_received: l.qty, ...(l.costChanged ? { unit_cost: l.cost } : {}), ...(l.priceChanged ? { selling_price: l.price } : {}), ...(l.landed > 0 ? { landed_cost: l.landed } : {}) }));
     const substitutes = subs.map(x => ({ item_id: x.itemId, product_id: x.product.id, quantity: x.qty }));
     if (!items.length && !substitutes.length) { this.alert('Enter at least one quantity', 'error'); return; }
     const todayDay = this._storeDay(new Date());
@@ -2727,6 +2739,11 @@ Object.assign(App, {
       : got > l.pending ? `<span class="badge-pill badge-danger" style="font-size:10px">Over by ${Math.round((got - l.pending) * 1000) / 1000}</span>`
       : got < l.pending ? `<span class="badge-pill badge-info" style="font-size:10px" title="Stays on the PO as still to come — use Close Short on the PO if the supplier won't send it">Short ${Math.round((l.pending - got) * 1000) / 1000}</span>` : ''; };
     const changes = lines.filter(l => l.qty > 0 && (l.costChanged || l.priceChanged));
+    const landedLines = lines.filter(l => l.qty > 0 && l.landed > 0);
+    const landedItemCost = l => {
+      const per = Number(l.i.units_per) || 1;
+      return (this._recvNetCost(l.i, l.cost != null ? l.cost : Number(l.i.unit_cost) || 0) + l.landed) / per;
+    };
     this.showSecondaryModal(`
       <div class="modal" style="max-width:700px">
         <div class="modal-header"><span class="modal-title">Confirm Counts — ${po.po_number}</span><button class="modal-close">✕</button></div>
@@ -2758,6 +2775,17 @@ Object.assign(App, {
             </tr>`).join('')}</tbody>
           </table>
           <p style="font-size:12px;color:var(--text-muted);margin:6px 0 0">A new cost updates the PO line and total, the item's cost and the A/P bill for this receipt. A new selling price takes effect at the POS straight away.</p>` : ''}
+          ${landedLines.length ? `<div style="margin-top:14px;font-weight:700;font-size:13px">Landed costs</div>
+          <table class="data-table" style="width:100%;margin-top:6px">
+            <thead><tr><th>Item</th><th style="text-align:right">Landed per unit</th><th style="text-align:right">Total landed</th><th style="text-align:right">Item cost recorded</th></tr></thead>
+            <tbody>${landedLines.map(l => `<tr>
+              <td>${this.escapeAttr(l.i.product_name)}</td>
+              <td style="text-align:right">${this.fmt(l.landed)}</td>
+              <td style="text-align:right">${this.fmt(l.landed * l.qty)}</td>
+              <td style="text-align:right;font-weight:700">${this.fmt(landedItemCost(l))}</td>
+            </tr>`).join('')}</tbody>
+          </table>
+          <p style="font-size:12px;color:var(--text-muted);margin:6px 0 0">Added to the item's cost only — the PO and the supplier's A/P bill stay at the supplier's price.</p>` : ''}
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeSecondaryModal()">Back — Change Counts</button>
