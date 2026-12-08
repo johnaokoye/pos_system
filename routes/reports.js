@@ -247,6 +247,52 @@ router.get('/dashboard', requireAuth, async (req, res) => {
       if (other && other.month_transactions > 0) byLocation.push({ id: null, name: 'Online / no location', city: null, state: null, ...other });
     }
 
+    // Refunds and credit notes come off the day and location they were
+    // processed (the hourly report's rule), so the figures are net of
+    // returns. Exchanges ('replacement') are left out: the replacement sale
+    // already carries the credit as a discount. Location = where the return
+    // was processed, else the original sale's.
+    const retFrom = monthStartDay < storeDay(Date.now() - 6 * 86400000) ? monthStartDay : storeDay(Date.now() - 6 * 86400000);
+    const rb = 'COALESCE(r.branch_id, t.branch_id)';
+    const { rows: retRows } = await db.execute({ sql: `SELECT date(r.created_at, ?) as date, ${rb} as branch_id,
+          CASE WHEN ${rb} IS NULL OR ${rb} IN (SELECT id FROM branches WHERE active = 0 AND is_warehouse = 0) THEN 1 ELSE 0 END as other,
+          COUNT(*) as count, COALESCE(SUM(r.total), 0) as amount
+        FROM returns r JOIN transactions t ON t.id = r.original_transaction_id
+        WHERE COALESCE(r.status, '') != 'cancelled' AND COALESCE(r.resolution, 'refund') != 'replacement'
+          AND date(r.created_at, ?) >= date(?)
+          AND (${rb} IS NULL OR ${rb} NOT IN (SELECT id FROM branches WHERE is_warehouse = 1))
+          ${branch_id ? ` AND ${rb} = ?` : ''}${ef}
+        GROUP BY 1, 2`, args: [storeOffset, storeOffset, retFrom, ...bp, ...ep] });
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const net = (o, list) => {
+      const amt = list.reduce((n, r) => n + Number(r.amount), 0);
+      o.gross_sales = r2(o.sales); o.returns = r2(amt);
+      o.return_count = list.reduce((n, r) => n + Number(r.count), 0);
+      o.sales = r2(o.sales - amt);
+    };
+    net(todayStats, retRows.filter(r => r.date === storeDayToday));
+    net(monthStats, retRows.filter(r => r.date >= monthStartDay));
+    const dayMap = new Map(last7Days.map(d => [d.date, d]));
+    for (const r of retRows) {
+      if (r.date < storeDay(Date.now() - 6 * 86400000)) continue;
+      if (!dayMap.has(r.date)) { const d = { date: r.date, sales: 0, transactions: 0 }; dayMap.set(r.date, d); last7Days.push(d); }
+    }
+    for (const d of last7Days) net(d, retRows.filter(r => r.date === d.date));
+    last7Days.sort((a, b) => (a.date < b.date ? -1 : 1));
+    if (!mine) {
+      const locNet = (loc, rows) => {
+        const today = rows.filter(r => r.date === storeDayToday), month = rows.filter(r => r.date >= monthStartDay);
+        const sum = l => l.reduce((n, r) => n + Number(r.amount), 0);
+        loc.today_returns = r2(sum(today)); loc.month_returns = r2(sum(month));
+        loc.today_sales = r2(loc.today_sales - loc.today_returns); loc.month_sales = r2(loc.month_sales - loc.month_returns);
+      };
+      for (const loc of byLocation) locNet(loc, retRows.filter(r => loc.id == null ? Number(r.other) === 1 : Number(r.branch_id) === Number(loc.id)));
+      if (!byLocation.some(l => l.id == null)) {
+        const otherRows = retRows.filter(r => Number(r.other) === 1 && r.date >= monthStartDay);
+        if (otherRows.length) { const o = { id: null, name: 'Online / no location', city: null, state: null, today_sales: 0, today_transactions: 0, month_sales: 0, month_transactions: 0 }; locNet(o, otherRows); byLocation.push(o); }
+      }
+    }
+
     res.json({ todayStats, monthStats, totalCustomers, lowStock, recentTx, last7Days, byLocation });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });

@@ -559,7 +559,7 @@ Object.assign(App, {
 
     const chartBars = days.map(d => {
       const sales = dayMap[d] || 0;
-      const h = Math.round((sales / maxSales) * 100);
+      const h = Math.max(0, Math.round((sales / maxSales) * 100));
       const label = new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short' });
       return `<div class="chart-bar-wrap"><div class="chart-bar-track"><div class="chart-bar" style="height:${h}%" title="${label}: ${this.fmt(sales)}"><div class="chart-bar-val">${sales > 0 ? this.fmt(sales) : ''}</div></div></div><div class="chart-bar-label">${label}</div></div>`;
     }).join('');
@@ -570,7 +570,7 @@ Object.assign(App, {
       const maxLocSales = Math.max(...data.byLocation.map(l => l.today_sales), 1);
       const locCards = data.byLocation.map((loc, i) => {
         const color = locColors[i % locColors.length];
-        const pct = Math.round((loc.today_sales / maxLocSales) * 100);
+        const pct = Math.max(0, Math.round((loc.today_sales / maxLocSales) * 100));
         const cityState = [loc.city, loc.state].filter(Boolean).join(', ');
         return `
           <div style="background:#fff;border:1px solid var(--border);border-radius:10px;padding:16px;min-width:0">
@@ -594,6 +594,10 @@ Object.assign(App, {
               <span style="color:var(--text-muted)">Transactions</span>
               <span style="color:var(--text-muted)">${loc.today_transactions} today · ${loc.month_transactions} MTD</span>
             </div>
+            ${Number(loc.month_returns) ? `<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:2px">
+              <span style="color:var(--text-muted)">Refunds (net above)</span>
+              <span style="color:#c0392b">${this.fmt(loc.today_returns)} today · ${this.fmt(loc.month_returns)} MTD</span>
+            </div>` : ''}
           </div>`;
       }).join('');
       return `
@@ -610,12 +614,12 @@ Object.assign(App, {
         <div class="stat-card blue">
           <div class="stat-label">Today's Sales</div>
           <div class="stat-value">${this.fmt(s.sales)}</div>
-          <div class="stat-sub">${s.transactions} transactions</div>
+          <div class="stat-sub">${s.transactions} transactions${Number(s.returns) ? ` · less ${this.fmt(s.returns)} refunds (${s.return_count})` : ''}</div>
         </div>
         <div class="stat-card green">
           <div class="stat-label">Month to Date</div>
           <div class="stat-value">${this.fmt(m.sales)}</div>
-          <div class="stat-sub">${m.transactions} transactions</div>
+          <div class="stat-sub">${m.transactions} transactions${Number(m.returns) ? ` · less ${this.fmt(m.returns)} refunds (${m.return_count})` : ''}</div>
         </div>
         <div class="stat-card orange">
           <div class="stat-label">Total Customers</div>
