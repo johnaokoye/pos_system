@@ -694,3 +694,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 /* Items Sold report (App._renderItemsSold): 13 columns — compact, figures kept on one line. */
 .isr-table th, .isr-table td { padding: 7px 8px; font-size: 13px; white-space: nowrap; }
 .isr-table th { font-size: 11px; }
+/* Quote / Special Project line: a heading above each box (App._qtField). The
+   heading hides with a box the line doesn't use (Unit, Serial #). */
+.qt-fld { display: flex; flex-direction: column; gap: 2px; }
+.qt-fld-h { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; color: var(--text-muted); white-space: nowrap; }
+.qt-fld:has(> :is(input, select)[style*="display: none"]), .qt-fld:has(> :is(input, select)[style*="display:none"]) { display: none; }
+.qt-row-labelled { align-items: flex-start !important; }
+.qt-row-labelled > .badge-pill, .qt-row-labelled > .btn { margin-top: 20px; }
+.qt-row-labelled > .qt-note { margin-top: 24px; }

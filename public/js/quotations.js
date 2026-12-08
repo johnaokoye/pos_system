@@ -829,6 +829,11 @@ Object.assign(App, {
     this.calcQuoteTotal();
   },
 
+  // A quote line's box with its heading above it (.qt-fld in app.css).
+  _qtField(label, html, style = '') {
+    return `<div class="qt-fld"${style ? ` style="${style}"` : ''}><span class="qt-fld-h">${label}</span>${html}</div>`;
+  },
+
   addQuoteItem(prefill) {
     this._quoteItems = this._quoteItems || [];
     const idx = this._quoteItems.length;
@@ -842,23 +847,24 @@ Object.assign(App, {
     // written), matching how prices elsewhere on this form are snapshots.
     const prefillLabel = prefill && prefill.product_id ? `${prefill.product_name} (${this.fmt(prefill.unit_price)})` : '';
     const div = document.createElement('div');
-    div.className = 'po-receive-row';
+    div.className = 'po-receive-row qt-row-labelled';
     div.id = `qt-item-${idx}`;
+    const f = (l, h, st) => this._qtField(l, h, st);
     div.innerHTML = `
-      <span class="qti-prod-search-wrap" style="flex:2;position:relative">
+      ${f('Item', `<span class="qti-prod-search-wrap" style="position:relative;display:block">
         <input type="text" id="qti-prod-search-${idx}" placeholder="Search products…" autocomplete="off" style="width:100%"
           value="${this.escapeAttr(prefillLabel)}"
           oninput="App._filterQuoteItemOptions(${idx},this.value)" onfocus="App._filterQuoteItemOptions(${idx},this.value)">
         <input type="hidden" id="qti-prod-${idx}" value="${prefill&&prefill.product_id||''}">
         <div id="qti-prod-dd-${idx}" style="display:none;position:absolute;top:100%;left:0;right:0;background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.18);z-index:200;max-height:220px;overflow-y:auto;margin-top:2px"></div>
-      </span>
-      <input id="qti-sn-${idx}" type="text" placeholder="Serial #" value="${this.escapeAttr(prefill&&prefill.serial_number||'')}" style="width:130px;${prefill&&prefill.serial_number?'':'display:none'}" title="Serial number recorded on this SN line">
-      ${this._quoteUnitSelectHtml(idx, prefill)}
-      <input id="qti-qty-${idx}" type="number" min="0" step="any" value="${prefill?prefill.quantity:1}" style="width:70px" placeholder="Qty" ${prefill&&prefill.serial_number?'readonly':''} oninput="App.calcQuoteTotal();App.checkQuoteItemStock(${idx})">
-      ${isSP ? `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:90px" placeholder="Cost" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">` : ''}
-      <input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" style="width:90px" placeholder="Price" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">
-      <input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:80px" placeholder="Discount" title="Discount given on this line — recorded for reference, doesn't change the price above">
-      ${isSP ? `<span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>` : ''}
+      </span>`, 'flex:2;min-width:180px')}
+      ${f('Serial #', `<input id="qti-sn-${idx}" type="text" value="${this.escapeAttr(prefill&&prefill.serial_number||'')}" style="width:130px;${prefill&&prefill.serial_number?'':'display:none'}" title="Serial number recorded on this SN line">`)}
+      ${f('Unit', this._quoteUnitSelectHtml(idx, prefill))}
+      ${f('Qty', `<input id="qti-qty-${idx}" type="number" min="0" step="any" value="${prefill?prefill.quantity:1}" style="width:70px" ${prefill&&prefill.serial_number?'readonly':''} oninput="App.calcQuoteTotal();App.checkQuoteItemStock(${idx})">`)}
+      ${isSP ? f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:90px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`) : ''}
+      ${f('Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:80px" title="Discount given on this line — recorded for reference, doesn't change the price above">`)}
+      ${isSP ? `<span id="qti-margin-${idx}" class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>` : ''}
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();const a=document.getElementById('qt-alloc-${idx}');if(a)a.remove();App.calcQuoteTotal()">✕</button>`;
     container.appendChild(div);
     const allocDiv = document.createElement('div');
@@ -948,11 +954,11 @@ Object.assign(App, {
     div.id = `qt-item-${idx}`;
     div.dataset.rental = '1';
     div.style.flexWrap = 'wrap';
-    div.style.alignItems = 'flex-start';
+    div.classList.add('qt-row-labelled');
     // Each box with its heading above it.
-    const f = (label, html, style = '') => `<div style="display:flex;flex-direction:column;gap:2px;${style}"><span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;color:var(--text-muted);white-space:nowrap">${label}</span>${html}</div>`;
+    const f = (label, html, style) => this._qtField(label, html, style);
     div.innerHTML = `
-      <span class="badge-pill badge-warning" style="flex-shrink:0;margin-top:20px" title="Rental item — held when the project is approved">RENTAL</span>
+      <span class="badge-pill badge-warning" style="flex-shrink:0" title="Rental item — held when the project is approved">RENTAL</span>
       ${f('Rental Item', `<span class="qti-rprod-search-wrap" style="position:relative;display:block">
         <input type="text" id="qti-rprod-search-${idx}" placeholder="Search or scroll rental items…" autocomplete="off" style="width:100%" value="${this.escapeAttr(name)}"
           oninput="App._filterQuoteRentalOptions(${idx},this.value)" onfocus="App._filterQuoteRentalOptions(${idx},this.value)">
@@ -969,8 +975,8 @@ Object.assign(App, {
       ${f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:75px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`)}
       ${f('Price / Unit', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" data-auto="${prefill?'0':'1'}" style="width:85px" title="Price per unit for the whole rental period" oninput="this.dataset.auto='0';App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
       ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:70px" title="Discount given on this line — recorded for reference, doesn't change the price">`)}
-      <span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap;margin-top:24px"></span>
-      <button class="btn btn-sm btn-danger" style="margin-top:20px" title="Remove this rental item" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>
+      <span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap" class="qt-note"></span>
+      <button class="btn btn-sm btn-danger" title="Remove this rental item" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>
       <div id="qti-rinfo-${idx}" style="flex-basis:100%;font-size:11px;color:var(--text-muted);padding-left:4px"></div>`;
     container.appendChild(div);
     this.calcQuoteTotal();
@@ -1206,13 +1212,15 @@ Object.assign(App, {
       this._updateQuoteItemMargin(idx);
       return;
     }
+    div.classList.add('qt-row-labelled');
+    const f = (l, h, st) => this._qtField(l, h, st);
     div.innerHTML = `
-      <input id="qti-desc-${idx}" style="flex:2" placeholder="${isSP && !isQ ? 'e.g. Labour, Chainsaw rental, Equipment operator' : 'Item to order — description'}" value="${prefill?this.escapeAttr(prefill.product_name):''}" data-pr-id="${prefill&&prefill.purchase_request_id||''}" data-q-item="${isSP && isQ ? '1' : ''}">
-      <input id="qti-qty-${idx}" type="number" min="1" value="${prefill?prefill.quantity:1}" style="width:70px" placeholder="Qty" oninput="App.calcQuoteTotal()">
-      ${isSP ? `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:90px" placeholder="Cost" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">` : ''}
-      <input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" style="width:90px" placeholder="Amount" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">
-      <input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:80px" placeholder="Discount" title="Discount given on this line — recorded for reference, doesn't change the price above">
-      ${isSP ? `<span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>` : ''}${isQ ? qBadge : ''}
+      ${f(isQ ? 'Item to Order' : 'Description', `<input id="qti-desc-${idx}" style="width:100%" placeholder="${isSP && !isQ ? 'e.g. Labour, Chainsaw rental, Equipment operator' : 'Item to order — description'}" value="${prefill?this.escapeAttr(prefill.product_name):''}" data-pr-id="${prefill&&prefill.purchase_request_id||''}" data-q-item="${isSP && isQ ? '1' : ''}">`, 'flex:2;min-width:180px')}
+      ${f('Qty', `<input id="qti-qty-${idx}" type="number" min="1" value="${prefill?prefill.quantity:1}" style="width:70px" oninput="App.calcQuoteTotal()">`)}
+      ${isSP ? f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:90px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`) : ''}
+      ${f('Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:80px" title="Discount given on this line — recorded for reference, doesn't change the price above">`)}
+      ${isSP ? `<span id="qti-margin-${idx}" class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>` : ''}${isQ ? qBadge : ''}
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>`;
     container.appendChild(div);
     this.calcQuoteTotal();
@@ -1257,12 +1265,13 @@ Object.assign(App, {
     div.className = 'po-receive-row';
     div.id = `qt-item-${idx}`;
     div.dataset.delivery = '1';
+    div.classList.add('qt-row-labelled');
     div.innerHTML = `
       <span class="badge-pill badge-teal" style="flex-shrink:0" title="Delivery charge — taxed at the store rate">Delivery</span>
-      <input id="qti-desc-${idx}" style="flex:2" placeholder="Description, e.g. Delivery to Montego Bay" value="${this.escapeAttr(prefill ? prefill.product_name : 'Delivery')}">
+      ${this._qtField('Description', `<input id="qti-desc-${idx}" style="width:100%" placeholder="Description, e.g. Delivery to Montego Bay" value="${this.escapeAttr(prefill ? prefill.product_name : 'Delivery')}">`, 'flex:2;min-width:180px')}
       <input id="qti-qty-${idx}" type="hidden" value="1">
-      <input id="qti-price-${idx}" type="number" min="0" step="0.01" value="${prefill ? prefill.unit_price : ''}" style="width:110px" placeholder="Price (pre-tax)" title="Price before tax — tax is added on top" oninput="App.calcQuoteTotal()">
-      <span style="font-size:11px;color:var(--text-muted);white-space:nowrap">+ tax ${rate}%</span>
+      ${this._qtField('Price (before tax)', `<input id="qti-price-${idx}" type="number" min="0" step="0.01" value="${prefill ? prefill.unit_price : ''}" style="width:110px" title="Price before tax — tax is added on top" oninput="App.calcQuoteTotal()">`)}
+      <span class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap">+ tax ${rate}%</span>
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>`;
     document.getElementById('qt-items').appendChild(div);
     if (!prefill) document.getElementById(`qti-price-${idx}`).focus();
