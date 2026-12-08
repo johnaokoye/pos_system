@@ -1794,7 +1794,7 @@ Object.assign(App, {
                   <td>${this.escapeAttr(this._orderLineUnit(i).unit)}</td>
                   <td><span class="${i.quantity_received>=i.quantity_ordered?'color-success':'color-warning'}">${i.quantity_received||0}</span></td>
                   <td>${i.quantity_damaged>0 ? `<span class="color-danger">${i.quantity_damaged}</span>` : '-'}</td>
-                  <td>${this._fmtPO(i.unit_cost, po)}</td>
+                  <td>${this._fmtPO(i.unit_cost, po)}${this._poRateOf(po) ? `<div style="font-size:11px;color:var(--text-muted)">≈ ${this.fmt(Number(i.unit_cost || 0) * this._poRateOf(po))}</div>` : ''}</td>
                   <td>${i.vendor_discount > 0 ? `−${this._fmtPO(i.vendor_discount, po)}${i.vendor_discount_percent != null ? `<div style="font-size:11px;color:var(--text-muted)">${i.vendor_discount_percent}%</div>` : ''}` : '-'}</td>
                   <td>${i.tax_option === 'local' ? `GCT ${i.tax_rate}%<div style="font-size:11px;color:var(--text-muted)">${this._fmtPO(i.tax_amount, po)}</div>` : '<span style="color:var(--text-muted)">No tax</span>'}</td>
                   <td class="fw-600">${this._fmtPO(i.total, po)}</td>
@@ -2425,11 +2425,17 @@ Object.assign(App, {
     const canPrice = this.can('inventory_edit');
     const canRaise = this.can('purchasing_approve');
     const step = n => (Number.isInteger(n) ? '1' : 'any');
+    // A foreign-currency PO: the supplier's price stays in its currency (the
+    // PO line and the A/P bill), and a base-currency box beside it shows —
+    // and takes — the item's cost at the PO's rate, which is what's recorded.
+    const fx = this._poRateOf(po);
+    const base = this._baseCurrency();
     this.showModal(`
-      <div class="modal" style="max-width:980px">
+      <div class="modal" style="max-width:${fx ? 1100 : 980}px">
         <div class="modal-header"><span class="modal-title">Receive Items - ${po.po_number}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
           <p style="font-size:13px;color:var(--text-muted);margin-bottom:6px">Enter the quantities received. If the supplier's price changed since the PO, enter the new <strong>unit cost</strong> (${po.currency ? `in ${po.currency}, ` : ''}per the line's unit, before tax and vendor discount) — the PO line, the item's cost and the A/P bill use it. ${canPrice ? 'Change the <strong>selling price</strong> here too if the shelf price should move with it.' : ''}</p>
+          ${fx ? `<p style="font-size:12px;margin:0 0 8px;padding:6px 10px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px">This PO is in <strong>${po.currency}</strong> at <strong>${this._n2(fx)} ${base}</strong> per ${po.currency}. <strong>Unit cost (${po.currency})</strong> is the supplier's price; <strong>Cost (${base})</strong> is what the item's cost is recorded at. Enter a change in either box — the other follows at the PO's rate.</p>` : ''}
           ${canRaise ? '' : '<p style="font-size:12px;color:var(--text-muted);margin:0 0 10px">You can lower a cost; raising one above the approved cost needs someone who can approve POs.</p>'}
           <div style="display:flex;flex-wrap:wrap;gap:12px;margin:0 0 12px">
             <div class="form-group" style="margin:0;min-width:150px"><label>Date received *</label>
@@ -2440,7 +2446,7 @@ Object.assign(App, {
               <input id="recv-invoice-date" type="date" max="${this._storeDay(new Date())}"></div>
           </div>
           <div class="table-wrap"><table class="data-table" style="width:100%">
-            <thead><tr><th>Item</th><th style="text-align:right;width:90px">Receive</th><th style="text-align:right;width:130px">Unit cost</th><th style="text-align:right;width:130px">Selling price</th><th style="text-align:right;width:80px">Margin</th></tr></thead>
+            <thead><tr><th>Item</th><th style="text-align:right;width:90px">Receive</th><th style="text-align:right;width:130px">Unit cost${fx ? ` (${po.currency})` : ''}</th>${fx ? `<th style="text-align:right;width:140px">Cost (${base})</th>` : ''}<th style="text-align:right;width:130px">Selling price</th><th style="text-align:right;width:80px">Margin</th></tr></thead>
             <tbody>${pendingItems.map(i => {
               const pending = Math.round((i.quantity_ordered - (i.quantity_received || 0)) * 1000) / 1000;
               const service = i.item_type === 'service' || !i.product_id;
@@ -2454,6 +2460,8 @@ Object.assign(App, {
                 <td style="text-align:right"><input id="recv-${i.id}" type="number" min="0" step="any" value="${pending}" style="width:80px;text-align:right" placeholder="Qty"></td>
                 <td style="text-align:right"><input id="recv-cost-${i.id}" type="number" min="0" step="0.01" value="${Number(i.unit_cost || 0).toFixed(2)}" data-orig="${Number(i.unit_cost || 0)}" style="width:110px;text-align:right" ${lockedCost ? `disabled title="Already part-received at this cost — it can't change now"` : ''} oninput="App._recvLineCalc(${i.id})">
                   <div id="recv-cost-note-${i.id}" style="font-size:11px;color:var(--text-muted)">${lockedCost ? 'part-received' : `PO ${this._fmtPO(i.unit_cost, po)}`}</div></td>
+                ${fx ? `<td style="text-align:right"><input id="recv-costbase-${i.id}" type="number" min="0" step="0.01" value="${(Number(i.unit_cost || 0) * fx).toFixed(2)}" style="width:120px;text-align:right" ${lockedCost ? 'disabled' : ''} oninput="App._recvBaseCost(${i.id})">
+                  <div id="recv-costbase-note-${i.id}" style="font-size:11px;color:var(--text-muted)"></div></td>` : ''}
                 <td style="text-align:right">${hasPrice ? `<input id="recv-price-${i.id}" type="number" min="0" step="0.01" value="${Number(i.sell_price).toFixed(2)}" data-orig="${Number(i.sell_price)}" style="width:110px;text-align:right" ${canPrice ? '' : 'disabled title="Changing selling prices needs Edit Inventory permission"'} oninput="App._recvLineCalc(${i.id})">
                   <div id="recv-price-note-${i.id}" style="font-size:11px;color:var(--text-muted)">now ${this.fmt(i.sell_price)}</div>` : `<span style="color:var(--text-muted);font-size:12px">${service ? '—' : 'not sold in this unit'}</span>`}</td>
                 <td style="text-align:right" id="recv-margin-${i.id}"></td>
@@ -2608,6 +2616,23 @@ Object.assign(App, {
     this._recvRenderSubs(sub.itemId);
   },
 
+  // Base-currency units per unit of a foreign-currency PO, or null for a base-currency one.
+  _poRateOf(po) {
+    return po && po.currency && Number(po.exchange_rate) > 0 ? Number(po.exchange_rate) : null;
+  },
+
+  // Typing the cost in base currency on a foreign PO: the supplier-currency
+  // box takes it at the PO's rate (kept to 6 places, so the recorded cost
+  // comes back to what was typed).
+  _recvBaseCost(id) {
+    const fx = this._poRateOf(this._recvPO);
+    const baseEl = document.getElementById(`recv-costbase-${id}`), costEl = document.getElementById(`recv-cost-${id}`);
+    if (!fx || !baseEl || !costEl) return;
+    const v = Number(baseEl.value);
+    costEl.value = baseEl.value === '' || !(v >= 0) ? '' : String(Math.round(v / fx * 1e6) / 1e6);
+    this._recvLineCalc(id, { fromBase: true });
+  },
+
   // Net cost per line unit in base currency (after the vendor discount) for the margin.
   _recvNetCost(i, cost) {
     const rate = this._recvPO?.currency ? (Number(this._recvPO.exchange_rate) || 0) : 1;
@@ -2616,12 +2641,28 @@ Object.assign(App, {
     return Math.max(0, net) * rate;
   },
 
-  _recvLineCalc(id) {
+  _recvLineCalc(id, { fromBase = false } = {}) {
     const i = (this._recvPO?.items || []).find(x => x.id === id);
     if (!i) return;
     const costEl = document.getElementById(`recv-cost-${id}`), priceEl = document.getElementById(`recv-price-${id}`);
     const cost = Number(costEl?.value) || 0, price = priceEl ? Number(priceEl.value) || 0 : null;
-    const costChanged = costEl && !costEl.disabled && Math.abs(cost - Number(costEl.dataset.orig)) >= 0.005;
+    const costChanged = costEl && !costEl.disabled && Math.abs(cost - Number(costEl.dataset.orig)) >= 0.000005;
+    // Foreign PO: keep the base-currency box in step and show the item cost it records.
+    const fx = this._poRateOf(this._recvPO);
+    const baseEl = document.getElementById(`recv-costbase-${id}`);
+    if (fx && baseEl) {
+      if (!fromBase) baseEl.value = (cost * fx).toFixed(2);
+      baseEl.style.borderColor = costChanged ? 'var(--primary)' : '';
+      const per = Number(i.units_per) || 1;
+      const net = this._recvNetCost(i, cost);
+      const note = document.getElementById(`recv-costbase-note-${id}`);
+      // A figure 20× the ordered cost in the supplier's currency is most
+      // likely a base-currency amount typed into the wrong box.
+      const suspect = costChanged && Number(costEl.dataset.orig) > 0 && cost >= Number(costEl.dataset.orig) * 20;
+      if (note) note.innerHTML = suspect
+        ? `<span style="color:var(--danger);font-weight:700">Is ${this._fmtPO(cost, this._recvPO)} right? A ${this._baseCurrency()} cost goes in this box</span>`
+        : `item cost ${this.fmt(net / per)}${per !== 1 ? ' each' : ''}`;
+    }
     const costNote = document.getElementById(`recv-cost-note-${id}`);
     if (costNote && !costEl.disabled) {
       const up = cost > Number(costEl.dataset.orig);
@@ -2652,7 +2693,7 @@ Object.assign(App, {
       const price = priceEl && !priceEl.disabled ? Number(priceEl.value) : null;
       return {
         i, qty: Number(document.getElementById(`recv-${id}`).value) || 0, pending: i.quantity_ordered - (i.quantity_received || 0),
-        cost, costChanged: cost != null && Math.abs(cost - (Number(i.unit_cost) || 0)) >= 0.005,
+        cost, costChanged: cost != null && Math.abs(cost - (Number(i.unit_cost) || 0)) >= 0.000005,
         price, priceChanged: price != null && Math.abs(price - (Number(i.sell_price) || 0)) >= 0.005,
       };
     });
@@ -2661,6 +2702,9 @@ Object.assign(App, {
       if (l.qty > 0 && l.price != null && !(l.price >= 0)) return this.alert(`Enter a valid selling price for ${l.i.product_name}`, 'error');
       if (l.qty > 0 && l.costChanged && l.cost > l.i.unit_cost && !this.can('purchasing_approve')) return this.alert(`Raising the cost of ${l.i.product_name} needs someone who can approve POs`, 'error');
     }
+    const fxRate = this._poRateOf(po);
+    const suspect = fxRate ? lines.find(l => l.qty > 0 && l.costChanged && Number(l.i.unit_cost) > 0 && l.cost >= Number(l.i.unit_cost) * 20) : null;
+    if (suspect && !confirm(`${suspect.i.product_name}: the unit cost is now ${this._fmtPO(suspect.cost, po)} (was ${this._fmtPO(suspect.i.unit_cost, po)}) — that's ${this.fmt(suspect.cost * fxRate)} per unit.\n\nIf you meant ${this._baseCurrency()} ${this._n2(suspect.cost)}, press Cancel and type it in the Cost (${this._baseCurrency()}) box instead.\n\nKeep ${this._fmtPO(suspect.cost, po)}?`)) return;
     const subs = (this._recvSubs || []).filter(x => itemIds.includes(x.itemId) && x.qty > 0);
     if (subs.some(x => !x.product)) return this.alert('Pick the item that was sent instead on each substitute, or remove it', 'error');
     for (const l of lines) {
@@ -2709,7 +2753,7 @@ Object.assign(App, {
             <thead><tr><th>Item</th><th style="text-align:right">Unit cost</th><th style="text-align:right">Selling price</th></tr></thead>
             <tbody>${changes.map(l => `<tr>
               <td>${this.escapeAttr(l.i.product_name)}</td>
-              <td style="text-align:right">${l.costChanged ? `${this._fmtPO(l.i.unit_cost, po)} → <strong>${this._fmtPO(l.cost, po)}</strong>` : '<span style="color:var(--text-muted)">unchanged</span>'}</td>
+              <td style="text-align:right">${l.costChanged ? `${this._fmtPO(l.i.unit_cost, po)} → <strong>${this._fmtPO(l.cost, po)}</strong>${this._poRateOf(po) ? `<div style="font-size:11px;color:var(--text-muted)">${this.fmt(Number(l.i.unit_cost) * this._poRateOf(po))} → ${this.fmt(l.cost * this._poRateOf(po))}</div>` : ''}` : '<span style="color:var(--text-muted)">unchanged</span>'}</td>
               <td style="text-align:right">${l.priceChanged ? `${this.fmt(l.i.sell_price)} → <strong>${this.fmt(l.price)}</strong>` : '<span style="color:var(--text-muted)">unchanged</span>'}</td>
             </tr>`).join('')}</tbody>
           </table>
