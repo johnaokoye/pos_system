@@ -60,7 +60,7 @@ const uploadPoAttachment = multer({
 // instead of req.file.buffer. Shared by three call sites here (customer's
 // signature at issue, the guard's at issue, the guard's at return), and now
 // also by purchase order approvals — see lib/signatures.js.
-const { uploadSignature: uploadSignatureTo } = require('../lib/signatures');
+const { uploadSignature: uploadSignatureTo, resolveApprovalSignature } = require('../lib/signatures');
 const uploadSignature = (dataUrl, filenamePrefix) => uploadSignatureTo(dataUrl, filenamePrefix, 'rental-signatures');
 
 // Attaches the deposit refund rule (lib/rentalDeposits.js refundMethodFor)
@@ -391,19 +391,22 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       agreement.estimated_tax = rentalTaxAfterDiscount(agreement.estimated_discount, agreement.estimated_rental_subtotal, agreement.estimated_tax, deliveryCost + pickupCost + operatorFee);
       agreement.estimated_total = parseFloat((estRentalSubtotal - agreement.estimated_discount + agreement.estimated_tax + agreement.estimated_deposit_total + deliveryCost + pickupCost + operatorFee).toFixed(2));
     }
-    const { rows: pauses } = await db.execute({ sql: `SELECT rp.*, pb.first_name || ' ' || pb.last_name as paused_by_name, ab.first_name || ' ' || ab.last_name as authorized_by_name, rb.first_name || ' ' || rb.last_name as resumed_by_name, cb.first_name || ' ' || cb.last_name as confirmed_by_name
+    const { rows: pauses } = await db.execute({ sql: `SELECT rp.*, pb.first_name || ' ' || pb.last_name as paused_by_name, ab.first_name || ' ' || ab.last_name as authorized_by_name, rb.first_name || ' ' || rb.last_name as resumed_by_name, cb.first_name || ' ' || cb.last_name as confirmed_by_name,
+      COALESCE(ssp.customer_signature, ssr.customer_signature) as stop_customer_signature, COALESCE(ssp.customer_signed_name, ssr.customer_signed_name) as stop_customer_signed_name, COALESCE(ssp.manager_signature, ssr.manager_signature) as stop_manager_signature
       FROM rental_agreement_pauses rp
+      LEFT JOIN rental_scheduled_pauses ssp ON ssp.pause_id = rp.id
+      LEFT JOIN rental_pause_series ssr ON ssr.id = ssp.series_id
       LEFT JOIN employees pb ON rp.paused_by = pb.id
       LEFT JOIN employees ab ON rp.authorized_by = ab.id
       LEFT JOIN employees rb ON rp.resumed_by = rb.id
       LEFT JOIN employees cb ON rp.confirmed_by = cb.id
       WHERE rp.agreement_id = ? ORDER BY rp.id`, args: [req.params.id] });
     agreement.pauses = pauses;
-    const { rows: scheduledPauses } = await db.execute({ sql: `SELECT sp.*, e.first_name || ' ' || e.last_name as created_by_name, x.first_name || ' ' || x.last_name as cancelled_by_name FROM rental_scheduled_pauses sp LEFT JOIN employees e ON sp.created_by = e.id LEFT JOIN employees x ON sp.cancelled_by = x.id WHERE sp.agreement_id = ? AND (sp.status = 'scheduled' OR (sp.status = 'cancelled' AND sp.series_id IS NULL)) ORDER BY sp.starts_at`, args: [req.params.id] });
+    const { rows: scheduledPauses } = await db.execute({ sql: `SELECT sp.*, e.first_name || ' ' || e.last_name as created_by_name, x.first_name || ' ' || x.last_name as cancelled_by_name, au.first_name || ' ' || au.last_name as authorized_by_name FROM rental_scheduled_pauses sp LEFT JOIN employees e ON sp.created_by = e.id LEFT JOIN employees x ON sp.cancelled_by = x.id LEFT JOIN employees au ON sp.authorized_by = au.id WHERE sp.agreement_id = ? AND (sp.status = 'scheduled' OR (sp.status = 'cancelled' AND sp.series_id IS NULL)) ORDER BY sp.starts_at`, args: [req.params.id] });
     agreement.scheduled_pauses = scheduledPauses;
     const { rows: pickupChanges } = await db.execute({ sql: `SELECT pc.*, e.first_name || ' ' || e.last_name as employee_name FROM rental_pickup_changes pc LEFT JOIN employees e ON pc.employee_id = e.id WHERE pc.agreement_id = ? ORDER BY pc.id`, args: [req.params.id] });
     agreement.pickup_changes = pickupChanges;
-    const { rows: series } = await db.execute({ sql: `SELECT sr.*, (SELECT COUNT(*) FROM rental_scheduled_pauses WHERE series_id = sr.id AND status = 'started') as stops_taken FROM rental_pause_series sr WHERE sr.agreement_id = ? AND sr.status = 'active' ORDER BY sr.id`, args: [req.params.id] });
+    const { rows: series } = await db.execute({ sql: `SELECT sr.*, (SELECT COUNT(*) FROM rental_scheduled_pauses WHERE series_id = sr.id AND status = 'started') as stops_taken, (SELECT au.first_name || ' ' || au.last_name FROM employees au WHERE au.id = sr.authorized_by) as authorized_by_name FROM rental_pause_series sr WHERE sr.agreement_id = ? AND sr.status = 'active' ORDER BY sr.id`, args: [req.params.id] });
     agreement.pause_series = series.map(sr => ({ ...sr, description: describeSeries(sr) }));
     // Repeating stops someone ended, with their reason (shown under Pause History).
     const { rows: endedSeries } = await db.execute({ sql: `SELECT sr.*, x.first_name || ' ' || x.last_name as cancelled_by_name FROM rental_pause_series sr LEFT JOIN employees x ON sr.cancelled_by = x.id WHERE sr.agreement_id = ? AND sr.status = 'cancelled' ORDER BY sr.id`, args: [req.params.id] });
@@ -1499,6 +1502,24 @@ function resumeNoteNeeded(pause, now = new Date()) {
   return null;
 }
 
+// A stop booked ahead or repeating is signed (owner's request, 2026-12-08):
+// the customer agrees to the schedule — it moves their due date and what
+// they're billed — and the manager who authorised it with their PIN signs
+// too (their saved approval signature, or one drawn now, which is saved).
+// stopSignatureError runs before anything is written; stopSignatures stores
+// them once the PIN has named the manager.
+function stopSignatureError(body) {
+  if (!String(body.customer_signed_name || '').trim()) return { error: 'Enter the name of the person signing for the customer', code: 'customer_signature_required' };
+  if (!/^data:image\/\w+;base64,/.test(body.customer_signature || '')) return { error: 'The customer must sign to agree to the stop', code: 'customer_signature_required' };
+  return null;
+}
+async function stopSignatures(body, agreementId, authorizerId) {
+  const manager = await resolveApprovalSignature(db, authorizerId, body.manager_signature || null);
+  const customer = await uploadSignature(body.customer_signature, `rental-${agreementId}-stop-customer`, 'rental-signatures');
+  if (!customer) throw Object.assign(new Error("The customer's signature couldn't be read — sign again"), { status: 400, code: 'customer_signature_required' });
+  return { customer, name: String(body.customer_signed_name).trim().slice(0, 120), manager };
+}
+
 // Pausing is the exceptional, billing-affecting action — it requires a
 // manager PIN on the spot (checked against rentals_pause), same UX pattern
 // as voiding a cart line. The button to open this is visible to anyone who
@@ -1521,6 +1542,7 @@ router.post('/agreements/:id/pause', requireRentalsManage, async (req, res) => {
     if ((startAt && isNaN(startAt)) || (resumeAt && isNaN(resumeAt))) return res.status(400).json({ error: 'Invalid pause or resume date/time' });
     const scheduledStart = startAt && startAt.getTime() > now.getTime() + 60000;
     if (scheduledStart && !SCHEDULABLE_PAUSE_REASONS.includes(reason)) return res.status(400).json({ error: 'Only operator and negotiated stops can be scheduled ahead — other pauses start now' });
+    if (scheduledStart) { const sigErr = stopSignatureError(req.body); if (sigErr) return res.status(400).json(sigErr); }
     if (resumeAt && resumeAt <= (scheduledStart ? startAt : now)) return res.status(400).json({ error: 'The resume time must be after the pause starts' });
 
     await runScheduledPauses(req.params.id);
@@ -1550,8 +1572,11 @@ router.post('/agreements/:id/pause', requireRentalsManage, async (req, res) => {
     if (!authorizer) return res.status(403).json({ error: 'Invalid PIN or insufficient privilege' });
 
     if (scheduledStart) {
-      await db.execute({ sql: 'INSERT INTO rental_scheduled_pauses (agreement_id, reason, notes, starts_at, ends_at, created_by, authorized_by) VALUES (?,?,?,?,?,?,?)',
-        args: [req.params.id, reason, notes.trim(), startAt.toISOString(), resumeAt ? resumeAt.toISOString() : null, employee_id || null, authorizer.id] });
+      let sigs;
+      try { sigs = await stopSignatures(req.body, req.params.id, authorizer.id); }
+      catch(e) { return res.status(e.status || 400).json({ error: e.message, code: e.code === 'signature_required' ? 'manager_signature_required' : e.code }); }
+      await db.execute({ sql: 'INSERT INTO rental_scheduled_pauses (agreement_id, reason, notes, starts_at, ends_at, created_by, authorized_by, customer_signature, customer_signed_name, manager_signature) VALUES (?,?,?,?,?,?,?,?,?,?)',
+        args: [req.params.id, reason, notes.trim(), startAt.toISOString(), resumeAt ? resumeAt.toISOString() : null, employee_id || null, authorizer.id, sigs.customer, sigs.name, sigs.manager] });
       try {
         await logActivity({ customerId: agreement.customer_id, employeeId: employee_id, type: 'rental', subject: `Rental ${agreement.agreement_number} — ${PAUSE_REASON_LABELS[reason].toLowerCase()} scheduled`, description: notes.trim(), completed: true });
       } catch(e) {}
@@ -1635,6 +1660,8 @@ router.post('/agreements/:id/pause-series', requireRentalsManage, async (req, re
     if (!iso.test(from_date || '')) return res.status(400).json({ error: 'Choose the date the stops start from' });
     if (until_date && (!iso.test(until_date) || until_date < from_date)) return res.status(400).json({ error: 'The end date must be on or after the start date' });
     if (!override_pin) return res.status(400).json({ error: 'Manager override PIN is required' });
+    const sigErr = stopSignatureError(req.body);
+    if (sigErr) return res.status(400).json(sigErr);
 
     await runScheduledPauses(req.params.id);
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
@@ -1642,9 +1669,12 @@ router.post('/agreements/:id/pause-series', requireRentalsManage, async (req, re
     if (agreement.status !== 'active') return res.status(400).json({ error: `Cannot schedule stops on a ${agreement.status} agreement — only active (issued) rentals` });
     const authorizer = await validateOverridePin(override_pin, 'rentals_pause');
     if (!authorizer) return res.status(403).json({ error: 'Invalid PIN or insufficient privilege' });
+    let sigs;
+    try { sigs = await stopSignatures(req.body, req.params.id, authorizer.id); }
+    catch(e) { return res.status(e.status || 400).json({ error: e.message, code: e.code === 'signature_required' ? 'manager_signature_required' : e.code }); }
 
-    const r = await db.execute({ sql: 'INSERT INTO rental_pause_series (agreement_id, reason, notes, frequency, start_day, start_time, end_day, end_time, from_date, until_date, created_by, authorized_by, created_at, days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      args: [req.params.id, reason, String(notes).trim(), frequency, frequency === 'weekly' ? sDay : null, start_time, frequency === 'weekly' ? eDay : null, end_time, from_date, until_date || null, employee_id || null, authorizer.id, new Date().toISOString(), dayList ? dayList.join(',') : null] });
+    const r = await db.execute({ sql: 'INSERT INTO rental_pause_series (agreement_id, reason, notes, frequency, start_day, start_time, end_day, end_time, from_date, until_date, created_by, authorized_by, created_at, days, customer_signature, customer_signed_name, manager_signature) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      args: [req.params.id, reason, String(notes).trim(), frequency, frequency === 'weekly' ? sDay : null, start_time, frequency === 'weekly' ? eDay : null, end_time, from_date, until_date || null, employee_id || null, authorizer.id, new Date().toISOString(), dayList ? dayList.join(',') : null, sigs.customer, sigs.name, sigs.manager] });
     const seriesId = Number(r.lastInsertRowid);
     await runScheduledPauses(req.params.id);
     const { rows: [sr] } = await db.execute({ sql: 'SELECT * FROM rental_pause_series WHERE id = ?', args: [seriesId] });

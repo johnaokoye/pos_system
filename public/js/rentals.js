@@ -1758,14 +1758,14 @@ Object.assign(App, {
           ${a.pause_series?.length ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;margin-bottom:12px">
             <strong>Recurring stops</strong>
             ${a.pause_series.map(sr => { const next = (a.scheduled_pauses || []).find(sp => sp.series_id === sr.id && sp.status === 'scheduled'); return `<div style="margin-top:4px;display:flex;justify-content:space-between;gap:8px;align-items:center">
-              <span><strong>${this._pauseReasonLabel(sr.reason)}</strong> — ${sr.description}${next ? ` · next ${this.fmtDateTime(next.starts_at)}` : ''} · ${sr.stops_taken} taken so far${sr.notes ? ` <span style="color:var(--text-muted)">· ${this.escapeAttr(sr.notes)}</span>` : ''}</span>
+              <span><strong>${this._pauseReasonLabel(sr.reason)}</strong> — ${sr.description}${next ? ` · next ${this.fmtDateTime(next.starts_at)}` : ''} · ${sr.stops_taken} taken so far${sr.notes ? ` <span style="color:var(--text-muted)">· ${this.escapeAttr(sr.notes)}</span>` : ''}${this._stopSignedHtml(sr)}</span>
               <button class="btn btn-sm btn-outline" style="padding:1px 8px;font-size:11px" onclick="App.cancelPauseSeries(${a.id},${sr.id})">Stop Repeating</button>
             </div>`; }).join('')}
           </div>` : ''}
           ${a.scheduled_pauses?.some(sp => sp.status === 'scheduled' && !sp.series_id) ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;margin-bottom:12px">
             <strong>Scheduled stops</strong>
             ${a.scheduled_pauses.filter(sp => sp.status === 'scheduled' && !sp.series_id).map(sp => `<div style="margin-top:4px;display:flex;justify-content:space-between;gap:8px;align-items:center">
-              <span><strong>${this._pauseReasonLabel(sp.reason)}</strong> — ${this.fmtDateTime(sp.starts_at)} → ${sp.ends_at ? this.fmtDateTime(sp.ends_at) : 'until resumed'}${sp.notes ? ` <span style="color:var(--text-muted)">· ${this.escapeAttr(sp.notes)}</span>` : ''}</span>
+              <span><strong>${this._pauseReasonLabel(sp.reason)}</strong> — ${this.fmtDateTime(sp.starts_at)} → ${sp.ends_at ? this.fmtDateTime(sp.ends_at) : 'until resumed'}${sp.notes ? ` <span style="color:var(--text-muted)">· ${this.escapeAttr(sp.notes)}</span>` : ''}${this._stopSignedHtml(sp)}</span>
               <button class="btn btn-sm btn-outline" style="padding:1px 8px;font-size:11px" onclick="App.cancelScheduledPause(${a.id},${sp.id})">Cancel</button>
             </div>`).join('')}
           </div>` : ''}
@@ -1775,6 +1775,7 @@ Object.assign(App, {
               <strong>${this._pauseReasonLabel(p.reason)}</strong> — ${this.fmtDateTime(p.started_at)} → ${p.ended_at ? this.fmtDateTime(p.ended_at) : `<span style="color:var(--warning)">Ongoing${p.scheduled_resume_at ? ` (resumes ${this.fmtDateTime(p.scheduled_resume_at)})` : ''}</span>`}
               ${p.notes ? `<div style="color:var(--text-muted)">${this.escapeAttr(p.notes)}</div>` : ''}
               ${p.resume_notes ? `<div style="color:var(--text-muted)">Resumed: ${this.escapeAttr(p.resume_notes)}</div>` : ''}
+              ${this._stopSignedHtml({ customer_signature: p.stop_customer_signature, customer_signed_name: p.stop_customer_signed_name, manager_signature: p.stop_manager_signature, authorized_by_name: p.authorized_by_name })}
               ${p.customer_confirmation ? `<div style="color:var(--text-muted)">Customer confirmed: <strong style="text-transform:capitalize">${p.customer_confirmation}</strong>${p.confirmed_by_name ? ` (logged by ${p.confirmed_by_name})` : ''}</div>` : ''}
               <div style="color:var(--text-muted);font-size:11px">Paused by ${p.paused_by_name || (p.reason==='missed_pickup' ? 'System (auto-pause)' : '—')}, authorized by ${p.authorized_by_name||'—'}${p.ended_at ? `, resumed by ${p.resumed_by_name || (p.scheduled_resume_at ? 'schedule' : '—')}` : ''}${p.due_date_after ? ` — due date extended to ${this.fmtDate(p.due_date_after)}` : ''}</div>
             </div>`).join('')}
@@ -1894,6 +1895,8 @@ Object.assign(App, {
     if (startAt) startAt.style.display = document.getElementById('pr-start-later')?.checked ? '' : 'none';
     const resumeAt = document.getElementById('pr-resume-at');
     if (resumeAt) resumeAt.style.display = document.getElementById('pr-resume-later')?.checked ? '' : 'none';
+    const signWrap = document.getElementById('pr-sign-wrap');
+    if (signWrap) signWrap.style.display = this._pauseNeedsSignatures() ? '' : 'none';
   },
 
   async showPauseRentalModal(id, { scheduleOnly = false } = {}) {
@@ -1961,6 +1964,12 @@ Object.assign(App, {
             <div style="font-size:11px;color:var(--text-muted);margin-top:2px">Each gets a record in Rentals → In Maintenance, where the work is logged. The notes below are its first entry.</div>
           </div>
           <div class="form-group"><label>Notes</label><textarea id="pr-notes" rows="3" placeholder="What's happening and why"></textarea></div>
+          <div id="pr-sign-wrap" style="${scheduleOnly ? '' : 'display:none'};border-top:1px solid var(--border);padding-top:10px;margin-bottom:8px">
+            <div style="font-size:12px;color:var(--text-muted);margin-bottom:8px">A stop booked ahead or repeating is signed by the customer, agreeing to the stop times — they move the due date and what's billed — and by the manager authorising it.</div>
+            <div class="form-group"><label>Signing for the customer</label><input type="text" id="pr-cust-name" maxlength="120" value="${this.escapeAttr(a.customer_name || '')}" placeholder="Name of the person signing"></div>
+            ${this._sigPadHtml('pr-cust-sig', 'Customer signature', 'required')}
+            ${this._sigPadHtml('pr-mgr-sig', 'Manager signature', "leave blank to use the manager's saved signature")}
+          </div>
           <div class="form-group"><label>Override PIN</label>
             <input type="password" id="pr-pin" maxlength="8" placeholder="Manager PIN" style="letter-spacing:4px;font-size:18px;text-align:center" onkeydown="if(event.key==='Enter')App.submitPauseRental(${id})">
           </div>
@@ -1971,7 +1980,17 @@ Object.assign(App, {
           <button class="btn btn-primary" id="pr-submit" onclick="App.submitPauseRental(${id})">${scheduleOnly ? 'Schedule Stop' : 'Pause Rental'}</button>
         </div>
       </div>`);
+    this._sigPadInit('pr-cust-sig');
+    this._sigPadInit('pr-mgr-sig');
     setTimeout(() => document.getElementById('pr-notes')?.focus(), 50);
+  },
+
+  // A booked (starts later) or repeating stop is signed; a pause starting now isn't.
+  _pauseNeedsSignatures() {
+    const reason = document.getElementById('pr-reason')?.value;
+    if (!['operator', 'negotiated'].includes(reason)) return false;
+    if (document.getElementById('pr-repeat')?.value) return true;
+    return !!document.getElementById('pr-start-later')?.checked;
   },
 
   async submitPauseRental(id) {
@@ -1981,13 +2000,21 @@ Object.assign(App, {
     const errEl = document.getElementById('pr-err');
     if (!notes) { if (errEl) errEl.textContent = 'Notes are required.'; return; }
     if (!pin) { if (errEl) errEl.textContent = 'PIN is required.'; return; }
+    let sign = {};
+    if (this._pauseNeedsSignatures()) {
+      const customer_signed_name = document.getElementById('pr-cust-name').value.trim();
+      if (!customer_signed_name) { if (errEl) errEl.textContent = 'Enter the name of the person signing for the customer.'; return; }
+      if (!this._sigPadHasDrawn('pr-cust-sig')) { if (errEl) errEl.textContent = 'The customer must sign to agree to the stop.'; return; }
+      sign = { customer_signed_name, customer_signature: this._sigPadDataUrl('pr-cust-sig'),
+        manager_signature: this._sigPadHasDrawn('pr-mgr-sig') ? this._sigPadDataUrl('pr-mgr-sig') : null };
+    }
     try {
       const maintenance_item_ids = Array.from(document.querySelectorAll('.pr-maint-item:checked')).map(cb => parseInt(cb.value));
       if (['repair', 'servicing', 'maintenance'].includes(reason) && !maintenance_item_ids.length) { if (errEl) errEl.textContent = 'Choose the item(s) going in.'; return; }
       const repeat = ['operator', 'negotiated'].includes(reason) ? (document.getElementById('pr-repeat')?.value || '') : '';
       if (repeat) {
         const series = await this.api('POST', `/rentals/agreements/${id}/pause-series`, {
-          reason, notes, override_pin: pin, employee_id: this.currentUser.id, frequency: repeat,
+          reason, notes, override_pin: pin, employee_id: this.currentUser.id, frequency: repeat, ...sign,
           start_day: document.getElementById('pr-s-day').value, start_time: document.getElementById('pr-s-time').value,
           end_day: document.getElementById('pr-e-day').value, end_time: document.getElementById('pr-e-time').value,
           from_date: document.getElementById('pr-from').value, until_date: document.getElementById('pr-until').value || null,
@@ -2003,12 +2030,12 @@ Object.assign(App, {
       const resumeLater = document.getElementById('pr-resume-later')?.checked;
       const starts_at = startLater ? new Date(document.getElementById('pr-start-at').value).toISOString() : null;
       const resume_at = resumeLater ? new Date(document.getElementById('pr-resume-at').value).toISOString() : null;
-      const result = await this.api('POST', `/rentals/agreements/${id}/pause`, { reason, notes, override_pin: pin, employee_id: this.currentUser.id, maintenance_item_ids, starts_at, resume_at });
+      const result = await this.api('POST', `/rentals/agreements/${id}/pause`, { reason, notes, override_pin: pin, employee_id: this.currentUser.id, maintenance_item_ids, starts_at, resume_at, ...(starts_at ? sign : {}) });
       this.closeModal();
       this.alert(result.scheduled ? `${this._pauseReasonLabel(reason)} scheduled` : `Rental paused${resume_at ? ' — it will resume automatically' : ''}`);
       this.renderRentals();
     } catch(e) {
-      if (errEl) errEl.textContent = e.message;
+      if (errEl) errEl.textContent = /saved for your future approvals/.test(e.message) ? "This manager has no saved signature — they need to sign in the Manager signature box." : e.message;
       document.getElementById('pr-pin').value = '';
       document.getElementById('pr-pin').focus();
     }
@@ -2295,6 +2322,13 @@ Object.assign(App, {
           <button class="btn btn-primary" onclick="App.confirmMissedPickupDecision(${id})">Save Decision</button>
         </div>
       </div>`);
+  },
+
+  // Who signed a booked / repeating stop: the customer (name + signature)
+  // and the authorising manager. Nothing for stops booked before signing.
+  _stopSignedHtml(x) {
+    if (!x || (!x.customer_signature && !x.manager_signature)) return '';
+    return `<div style="color:var(--text-muted);font-size:11px;margin-top:2px">✍ Agreed by ${this.escapeAttr(x.customer_signed_name || 'the customer')}${this._sigButton(x.customer_signature, 'Customer Signature')}${x.manager_signature ? ` · authorised by ${this.escapeAttr(x.authorized_by_name || 'manager')}${this._sigButton(x.manager_signature, 'Manager Signature')}` : ''}</div>`;
   },
 
   // Booked and repeating stops that were cancelled, with who and why, plus

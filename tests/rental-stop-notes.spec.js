@@ -10,6 +10,17 @@ const attempt = (page, method, url, data) => page.evaluate(([m, u, d]) => App.ap
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const SIG = 'data:image/png;base64,' + PNG;
 const ADMIN_PIN = '1234';
+// Booked and repeating stops are signed by the customer and the manager.
+const SIGNED = { customer_signed_name: 'Site Foreman', customer_signature: SIG, manager_signature: SIG };
+
+async function drawSig(page, id) {
+  await page.locator(`#${id}`).scrollIntoViewIfNeeded();
+  const box = await page.locator(`#${id}`).boundingBox();
+  await page.mouse.move(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 60, box.y + 30, { steps: 5 });
+  await page.mouse.up();
+}
 
 async function setup(page) {
   const s = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
@@ -79,14 +90,14 @@ test('cancelling a booked or repeating stop needs a reason, shown with who did i
   const a = await active();
   const start = new Date(Date.now() + 2 * 86400000).toISOString();
   const end = new Date(Date.now() + 2 * 86400000 + 4 * 3600000).toISOString();
-  await api(page, 'POST', `/rentals/agreements/${a.id}/pause`, { reason: 'operator', notes: 'Operator on leave', override_pin: ADMIN_PIN, starts_at: start, resume_at: end });
+  await api(page, 'POST', `/rentals/agreements/${a.id}/pause`, { reason: 'operator', notes: 'Operator on leave', override_pin: ADMIN_PIN, starts_at: start, resume_at: end, ...SIGNED });
   let view = await api(page, 'GET', `/rentals/agreements/${a.id}`);
   const sp = view.scheduled_pauses.find(x => x.status === 'scheduled');
   expect(await attempt(page, 'DELETE', `/rentals/agreements/${a.id}/scheduled-pauses/${sp.id}`, {})).toContain('reason');
   await api(page, 'DELETE', `/rentals/agreements/${a.id}/scheduled-pauses/${sp.id}`, { reason: 'Operator back after all' });
 
   const from = await page.evaluate(() => App._storeDay(new Date(Date.now() + 86400000)));
-  const sr = await api(page, 'POST', `/rentals/agreements/${a.id}/pause-series`, { reason: 'negotiated', notes: 'Nights off', frequency: 'daily', start_time: '18:00', end_time: '06:00', from_date: from, override_pin: ADMIN_PIN });
+  const sr = await api(page, 'POST', `/rentals/agreements/${a.id}/pause-series`, { reason: 'negotiated', notes: 'Nights off', frequency: 'daily', start_time: '18:00', end_time: '06:00', from_date: from, override_pin: ADMIN_PIN, ...SIGNED });
   expect(await attempt(page, 'DELETE', `/rentals/agreements/${a.id}/pause-series/${sr.id}`, { reason: '' })).toContain('reason');
   await api(page, 'DELETE', `/rentals/agreements/${a.id}/pause-series/${sr.id}`, { reason: 'Customer now working nights' });
 
@@ -136,4 +147,62 @@ test('cancelling a rental needs a reason, and a manager PIN once it has been pai
   const view = await api(page, 'GET', `/rentals/agreements/${a.id}`);
   expect(view).toMatchObject({ status: 'cancelled', cancellation_reason: 'Site closed by the parish council', cancel_authorized_by: me, cancelled_by: me });
   expect(view.cancel_authorized_by_name).toBeTruthy();
+});
+
+test('a booked or repeating stop is signed by the customer and the authorising manager; a pause starting now is not', async ({ page }) => {
+  const { active, me } = await setup(page);
+  const a = await active();
+  const start = new Date(Date.now() + 2 * 86400000).toISOString();
+  const end = new Date(Date.now() + 2 * 86400000 + 4 * 3600000).toISOString();
+  const book = extra => attempt(page, 'POST', `/rentals/agreements/${a.id}/pause`, { reason: 'negotiated', notes: 'Agreed weekend stop', override_pin: ADMIN_PIN, starts_at: start, resume_at: end, ...extra });
+
+  expect(await book({})).toContain('name of the person signing');
+  expect(await book({ customer_signed_name: 'Site Foreman' })).toContain('customer must sign');
+  // A manager with no saved signature has to draw one; it's then kept for next time.
+  const saved = await api(page, 'GET', '/employees/me/signature').catch(() => null);
+  if (!saved?.approval_signature) expect(await book({ customer_signed_name: 'Site Foreman', customer_signature: SIG })).toContain('Draw your signature');
+  expect(await book(SIGNED)).toBe('accepted');
+  expect(await book({ customer_signed_name: 'Site Foreman', customer_signature: SIG, starts_at: new Date(Date.now() + 5 * 86400000).toISOString(), resume_at: new Date(Date.now() + 5 * 86400000 + 3600000).toISOString() })).toBe('accepted');
+
+  let view = await api(page, 'GET', `/rentals/agreements/${a.id}`);
+  const booked = view.scheduled_pauses.filter(x => x.status === 'scheduled');
+  expect(booked).toHaveLength(2);
+  for (const b of booked) {
+    expect(b).toMatchObject({ customer_signed_name: 'Site Foreman', authorized_by: me });
+    expect(b.customer_signature).toMatch(/rental-signatures/);
+    expect(b.manager_signature).toMatch(/approval-signatures/);
+  }
+
+  // Recurring stops too.
+  const from = await page.evaluate(() => App._storeDay(new Date(Date.now() + 7 * 86400000)));
+  const series = { reason: 'operator', notes: 'Operator off Sundays', frequency: 'weekdays', days: [0], start_time: '07:00', end_time: '18:00', from_date: from, override_pin: ADMIN_PIN };
+  expect(await attempt(page, 'POST', `/rentals/agreements/${a.id}/pause-series`, series)).toContain('name of the person signing');
+  const sr = await api(page, 'POST', `/rentals/agreements/${a.id}/pause-series`, { ...series, ...SIGNED });
+  expect(sr).toMatchObject({ customer_signed_name: 'Site Foreman' });
+
+  await page.evaluate(id => App.viewRentalAgreement(id), a.id);
+  await expect(page.locator('.modal:has-text("Scheduled stops")')).toContainText('Agreed by Site Foreman');
+  await expect(page.locator('.modal:has-text("Recurring stops")').locator('button:has-text("Manager Signature")').first()).toBeVisible();
+  await page.evaluate(() => App.closeModal());
+
+  // A pause starting now needs no signatures.
+  const b = await active();
+  expect(await attempt(page, 'POST', `/rentals/agreements/${b.id}/pause`, { reason: 'relocation', notes: 'Moving site', override_pin: ADMIN_PIN })).toBe('accepted');
+
+  // The dialog: the signing boxes appear only for a booked / repeating stop.
+  const c = await active();
+  await page.evaluate(id => App.showPauseRentalModal(id), c.id);
+  await expect(page.locator('#pr-sign-wrap')).toBeHidden();
+  await page.selectOption('#pr-reason', 'negotiated');
+  await expect(page.locator('#pr-sign-wrap')).toBeHidden();
+  await page.check('#pr-start-later');
+  await expect(page.locator('#pr-sign-wrap')).toBeVisible();
+  await page.fill('#pr-notes', 'Customer site closed for the holiday');
+  await page.fill('#pr-pin', ADMIN_PIN);
+  await page.click('#pr-submit');
+  await expect(page.locator('#pr-err')).toContainText('customer must sign');
+  await page.fill('#pr-pin', ADMIN_PIN);
+  await drawSig(page, 'pr-cust-sig');
+  await page.click('#pr-submit');
+  await expect(page.locator('#pr-sign-wrap')).toHaveCount(0);
 });

@@ -3239,6 +3239,15 @@ async function _init() {
     'ALTER TABLE rental_pause_series ADD COLUMN cancelled_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE rental_pause_series ADD COLUMN cancelled_at DATETIME',
     'ALTER TABLE rental_agreements ADD COLUMN cancel_authorized_by INTEGER REFERENCES employees(id)',
+    // Booked and recurring stops are signed (owner's request, 2026-12-08):
+    // the customer agreeing to the stop schedule (name + pad) and the
+    // authorising manager (their saved approval signature, or one drawn).
+    'ALTER TABLE rental_scheduled_pauses ADD COLUMN customer_signature TEXT',
+    'ALTER TABLE rental_scheduled_pauses ADD COLUMN customer_signed_name TEXT',
+    'ALTER TABLE rental_scheduled_pauses ADD COLUMN manager_signature TEXT',
+    'ALTER TABLE rental_pause_series ADD COLUMN customer_signature TEXT',
+    'ALTER TABLE rental_pause_series ADD COLUMN customer_signed_name TEXT',
+    'ALTER TABLE rental_pause_series ADD COLUMN manager_signature TEXT',
     // Dispatch schedule: when a rental's delivery / pickup is booked to
     // happen (start, optional end of the window), set from Rental Dispatch →
     // Schedule (PATCH /rentals/agreements/:id/schedule-dispatch). The driver
