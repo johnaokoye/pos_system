@@ -1226,6 +1226,22 @@ Object.assign(App, {
     } catch (e) { this.alert(e.message, 'error'); }
   },
 
+  // Receive Payment from a credit customer's History view: the POS Receive
+  // Payment window with them chosen. The money goes in the signed-in
+  // person's open cash drawer, as at the POS.
+  async _custReceivePayment(customerId) {
+    let sessions = [];
+    try { sessions = await this.api('GET', `/drawers/sessions?employee_id=${this.currentUser.id}&status=open`); }
+    catch (e) { this.alert(e.message, 'error'); return; }
+    const mine = (sessions || []).filter(x => !x.employee_id || x.employee_id === this.currentUser.id);
+    const session = (this.currentDrawerSession && mine.find(x => x.id === this.currentDrawerSession.id)) || mine[0];
+    if (!session) { this.alert('Open your cash drawer at the POS first — a payment is counted in your drawer', 'error'); return; }
+    this.currentDrawerSession = session;
+    let c;
+    try { c = await this.api('GET', `/customers/${customerId}`); } catch (e) { this.alert(e.message, 'error'); return; }
+    this.showReceivePaymentModal(c);
+  },
+
   async deleteCustomer(id) {
     if (!confirm('Deactivate this customer?')) return;
     try { await this.api('DELETE', `/customers/${id}`); }
@@ -1264,8 +1280,10 @@ Object.assign(App, {
             </div>
             <div style="flex:1;padding:10px;background:#fff3f3;border-radius:6px;min-width:120px">
               <div style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Outstanding</div>
-              <div style="font-weight:700;font-size:16px;color:#c62828">${this.fmt(c.account_balance||0)}</div>
+              <div style="font-weight:700;font-size:16px;color:${(c.account_balance || 0) < -0.005 ? 'var(--success)' : '#c62828'}">${this.fmt(c.account_balance||0)}</div>
+              ${(c.account_balance || 0) < -0.005 ? '<div style="font-size:11px;color:var(--success)">in credit — paid in advance</div>' : ''}
             </div>
+            ${this.can('pos_receive_payment') && c.active ? `<div style="display:flex;align-items:center"><button class="btn btn-success btn-sm" onclick="App._custReceivePayment(${c.id})" title="Take a payment on this account — counted in your open cash drawer. With nothing owing it stays on account as credit for a future invoice.">💵 Receive Payment</button></div>` : ''}
           </div>` : ''}
           ${!isCredit ? `<div id="cust-credits" style="margin-bottom:16px"></div>` : ''}
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;flex-wrap:wrap">

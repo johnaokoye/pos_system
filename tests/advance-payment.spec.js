@@ -68,3 +68,27 @@ test('a cash customer with nothing owing still has no account to pay toward', as
   const refused = await page.evaluate(([cid, s]) => App.api('POST', '/customer-payments', { customer_id: cid, amount: 100, payment_method: 'cash', payment_mode: 'open', drawer_session_id: s }).then(() => 'accepted', e => e.message), [c.id, session.id]);
   expect(refused).toContain('no account to pay toward');
 });
+
+test('Receive Payment from a credit customer\'s History view, into the open drawer', async ({ page }) => {
+  const c = await newCustomer(page, 'credit');
+  const drawer = await api(page, 'POST', '/drawers', { name: `History drawer ${Date.now()}${++n}`, branch_id: 1 });
+  const session = await page.evaluate(id => App.api('POST', '/drawers/sessions', { drawer_id: id, branch_id: 1, employee_id: App.currentUser.id, opening_float: 0 }), drawer.id);
+  await page.evaluate(() => { App.currentDrawerSession = null; });
+
+  await page.evaluate(id => App.viewCustomer(id), c.id);
+  await page.click('button:has-text("💵 Receive Payment")');
+  await expect(page.locator('.modal-title', { hasText: 'Receive Payment' })).toBeVisible();
+  await expect(page.locator('#rp-body')).toContainText('Nothing is owing on this account');
+  await page.fill('#rp-amount', '1200');
+  await page.click('#rp-submit');
+  await expect(page.locator('#rp-submit')).toHaveCount(0);
+
+  const summary = await api(page, 'GET', `/customer-payments/${c.id}`);
+  expect(summary.unapplied_total).toBeCloseTo(1200, 2);
+  const { report } = await api(page, 'GET', `/drawers/sessions/${session.id}`);
+  expect(report.tenders.find(t => t.key === 'cash').expected).toBeCloseTo(1200, 2);
+  // The History view shows the account in credit.
+  await page.evaluate(() => App.closeModal());
+  await page.evaluate(id => App.viewCustomer(id), c.id);
+  await expect(page.locator('.modal').last()).toContainText('in credit — paid in advance');
+});

@@ -356,12 +356,13 @@ Object.assign(App, {
   // open payment on account, or applied to invoices the cashier picks. It
   // goes into the open drawer session. Open payments waiting to be applied
   // are listed too, and can be applied to invoices here.
-  async showReceivePaymentModal() {
+  async showReceivePaymentModal(customer = null) {
     if (!this.currentDrawerSession) { this.alert('Open a cash drawer before receiving a payment', 'error'); return; }
-    // The ticket's customer comes in already chosen; anyone else is found
-    // with the server-side customer search (name, business name, account #,
-    // phone or email), each result showing what they owe.
-    const preset = this.cartCustomer || null;
+    // The ticket's customer (or the one passed in, from the customer's
+    // History view) comes in already chosen; anyone else is found with the
+    // server-side customer search (name, business name, account #, phone or
+    // email), each result showing what they owe.
+    const preset = (customer && customer.id ? customer : null) || this.cartCustomer || null;
     this._custPickerOnSelect = { ...(this._custPickerOnSelect || {}), 'rp-customer': c => this._rpLoad(c?.id || null) };
     this.showModal(`
       <div class="modal" style="max-width:760px">
