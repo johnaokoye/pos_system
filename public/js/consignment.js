@@ -495,11 +495,60 @@ Object.assign(App, {
     const rows = await this.api('GET', '/consignment/orders');
     const el = document.getElementById('cons-body');
     if (!el) return;
-    el.innerHTML = `<div class="card"><div class="table-wrap"><table>
+    el.innerHTML = `<div id="cons-dup-banner"></div><div class="card"><div class="table-wrap"><table>
       <thead><tr><th>Order #</th><th>Agreement</th><th>Supplier</th><th>Branch</th><th>Expected</th><th>Status</th></tr></thead>
       <tbody>${rows.length ? rows.map(o => `<tr style="cursor:pointer" onclick="App.viewConsOrder(${o.id})"><td class="fw-600">${o.order_number}</td><td>${o.agreement_number}</td>
         <td>${this.escapeAttr(o.supplier_name)}</td><td>${this.escapeAttr(o.branch_name)}</td><td>${o.expected_date ? this.fmtDate(o.expected_date) : '—'}</td><td>${this._consBadge(o.status)}</td></tr>`).join('')
         : '<tr><td colspan="6" class="empty-state">No consignment orders yet</td></tr>'}</tbody></table></div></div>`;
+    this._consPaintDupBanner();
+  },
+  // Duplicate orders (double-click copies) waiting to be cleared away.
+  async _consPaintDupBanner() {
+    const box = document.getElementById('cons-dup-banner');
+    if (!box) return;
+    let d;
+    try { d = await this.api('GET', '/consignment/orders/duplicates'); } catch { return; }
+    box.innerHTML = d.extra_count ? `<div class="card" style="border-left:4px solid #d97706;margin-bottom:12px;display:flex;align-items:center;gap:12px;justify-content:space-between">
+      <span>⚠ <strong>${d.extra_count} possible duplicate order${d.extra_count === 1 ? '' : 's'}</strong> — the same items raised more than once within minutes, nothing received on ${d.extra_count === 1 ? 'it' : 'them'}.</span>
+      <button class="btn btn-sm btn-primary" id="cons-dup-review" onclick="App.showConsDuplicateOrders()">Review duplicates</button></div>` : '';
+  },
+  async showConsDuplicateOrders() {
+    let d;
+    try { d = await this.api('GET', '/consignment/orders/duplicates'); } catch (e) { this.alert(e.message, 'error'); return; }
+    const esc = x => this.escapeAttr(x ?? '');
+    const canDelete = this.can('consignment_agreements');
+    const row = (o, keep) => `<tr style="${keep ? 'background:rgba(22,163,74,.08)' : ''}">
+      <td class="fw-600"><a href="#" onclick="event.preventDefault();App.viewConsOrder(${o.id})">${esc(o.order_number)}</a></td>
+      <td>${this._consBadge(o.status)}</td><td>${this.fmtDateTime(o.created_at)}</td><td>${esc(o.created_by_name)}</td>
+      <td>${keep ? '<span style="color:#16a34a;font-weight:600">Keep</span>'
+        : canDelete ? `<button class="btn btn-sm btn-danger cons-dup-del" data-id="${o.id}" onclick="App._consDeleteOrder(${o.id}, '${esc(o.order_number)}', 'Duplicate of ${esc(d.groups.find(g => g.duplicates.some(x => x.id === o.id))?.keep.order_number)}')">Delete</button>` : 'Duplicate'}</td></tr>`;
+    this.showModal(`
+      <div class="modal" style="max-width:860px;width:96vw">
+        <div class="modal-header"><span class="modal-title">Possible Duplicate Consignment Orders</span><button class="modal-close">✕</button></div>
+        <div class="modal-body" style="font-size:13px">
+          <p style="margin-top:0">Each group is the same agreement, branch, person, items and quantities, raised within 30 minutes of each other, with nothing received. The order furthest along (approved first, then waiting for approval) is kept; the others can be deleted. A deleted order's number is never used again.</p>
+          ${d.groups.length ? d.groups.map(g => `<div class="card" style="margin-bottom:10px">
+            <div style="margin-bottom:6px"><strong>${esc(g.keep.agreement_number)}</strong> — ${esc(g.keep.supplier_name)} → ${esc(g.keep.branch_name)}
+              <div style="color:var(--text-muted);font-size:12px">${(g.keep.items || []).map(i => `${esc(i.product_name)} × ${i.quantity}${i.unit ? ' ' + esc(i.unit) : ''}`).join(' · ')}</div></div>
+            <div class="table-wrap"><table style="font-size:13px"><thead><tr><th>Order #</th><th>Status</th><th>Raised</th><th>By</th><th></th></tr></thead>
+              <tbody>${row(g.keep, true)}${g.duplicates.map(o => row(o, false)).join('')}</tbody></table></div></div>`).join('')
+            : '<div class="empty-state">No duplicate orders found</div>'}
+        </div>
+        <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div>
+      </div>`);
+  },
+  async _consDeleteOrder(id, number, suggested = '') {
+    const reason = prompt(`Delete ${number}? It's removed for good (a copy is kept in the deleted documents log and its number is never reused).\n\nReason:`, suggested);
+    if (reason == null) return;
+    if (!reason.trim()) { this.alert('A reason is required', 'error'); return; }
+    const fromReview = !!document.querySelector('.cons-dup-del');
+    try {
+      await this.api('DELETE', `/consignment/orders/${id}`, { reason: reason.trim() });
+      this.alert(`${number} deleted`, 'success');
+      this.renderConsignment('orders');
+      if (fromReview) this.showConsDuplicateOrders();
+      else this.closeModal();
+    } catch (e) { this.alert(e.message, 'error'); }
   },
 
   async showConsOrderForm() {
@@ -599,7 +648,7 @@ Object.assign(App, {
             <div style="font-size:11px;color:var(--text-muted);margin-top:4px">The stock goes on hand once the GRN is approved.</div>` : ''}
           ${o.grns.length ? `<div style="font-weight:600;margin:12px 0 4px">GRNs</div>${o.grns.map(g => `<div style="border-top:1px solid var(--border);padding:4px 0"><a href="#" onclick="event.preventDefault();App.viewConsGrn(${g.id})">${g.grn_number}</a> · delivery note ${esc(g.delivery_note_number)} · ${this._consBadge(g.status)}</div>`).join('')}` : ''}
         </div>
-        <div class="modal-footer">${o.status === 'pending_approval' && this.can('consignment_order_approve') && Number(o.created_by) !== Number(this.currentUser?.id) ? `<button class="btn btn-danger" id="con-reject" onclick="App._consOrderReject(${o.id})">Reject</button><button class="btn btn-success" id="con-approve" onclick="App._consOrderApprove(${o.id})">Approve Order</button>` : ''}${['open', 'partial', 'pending_approval'].includes(o.status) && this.can('consignment_agreements') ? `<button class="btn btn-outline" onclick="App._consCancelOrder(${o.id})">${o.status === 'partial' ? 'Close (cancel the rest)' : 'Cancel Order'}</button>` : ''}<button class="btn btn-secondary" onclick="App._printServerDocument('/api/email/consignment-order-preview/${o.id}', 'consignment-order', 'consignment order')">🖨️ Print</button><a class="btn btn-secondary" id="con-pdf" href="/api/email/consignment-order-pdf/${o.id}" download="${esc(o.order_number)}.pdf" style="text-decoration:none">⬇️ Download PDF</a>${['open', 'partial', 'received'].includes(o.status) && (this.can('consignment_agreements') || this.can('consignment_receive')) ? `<button class="btn btn-secondary" id="con-email" onclick="App._consEmailDoc('order', ${o.id})">✉️ Email to Supplier</button>` : ''}<button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div>
+        <div class="modal-footer">${o.status === 'pending_approval' && this.can('consignment_order_approve') && Number(o.created_by) !== Number(this.currentUser?.id) ? `<button class="btn btn-danger" id="con-reject" onclick="App._consOrderReject(${o.id})">Reject</button><button class="btn btn-success" id="con-approve" onclick="App._consOrderApprove(${o.id})">Approve Order</button>` : ''}${['open', 'partial', 'pending_approval'].includes(o.status) && this.can('consignment_agreements') ? `<button class="btn btn-outline" onclick="App._consCancelOrder(${o.id})">${o.status === 'partial' ? 'Close (cancel the rest)' : 'Cancel Order'}</button>` : ''}${!o.delete_blocked && this.can('consignment_agreements') ? `<button class="btn btn-outline" id="con-delete" style="color:var(--danger,#dc2626)" title="Remove an order raised by mistake (e.g. a duplicate) — only while nothing was received" onclick="App._consDeleteOrder(${o.id}, '${esc(o.order_number)}')">🗑 Delete</button>` : ''}<button class="btn btn-secondary" onclick="App._printServerDocument('/api/email/consignment-order-preview/${o.id}', 'consignment-order', 'consignment order')">🖨️ Print</button><a class="btn btn-secondary" id="con-pdf" href="/api/email/consignment-order-pdf/${o.id}" download="${esc(o.order_number)}.pdf" style="text-decoration:none">⬇️ Download PDF</a>${['open', 'partial', 'received'].includes(o.status) && (this.can('consignment_agreements') || this.can('consignment_receive')) ? `<button class="btn btn-secondary" id="con-email" onclick="App._consEmailDoc('order', ${o.id})">✉️ Email to Supplier</button>` : ''}<button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div>
       </div>`);
   },
   // Email a consignment order or GRN to the supplier (Email and Email 2

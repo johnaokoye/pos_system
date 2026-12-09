@@ -757,10 +757,112 @@ router.get('/orders', canView, async (req, res) => {
   } catch (e) { send(res, e); }
 });
 
+// Why an order can't be deleted (null = it can): only one nothing was ever
+// received on — no GRN of any status — and not one moved from a PO (that PO's
+// lines were closed short naming it; cancel it instead).
+async function orderDeleteBlocker(executor, o) {
+  if (o.source_po_id) return `${o.order_number} was moved from ${o.source_po_number || 'a purchase order'} — cancel it instead`;
+  if (!['pending_approval', 'open', 'rejected', 'cancelled'].includes(o.status)) return `${o.order_number} is ${o.status} — only an order nothing was received on can be deleted`;
+  const { rows: [u] } = await executor.execute({
+    sql: `SELECT (SELECT COUNT(*) FROM consignment_grns WHERE order_id = ?) AS grns,
+            (SELECT COUNT(*) FROM consignment_order_items WHERE order_id = ? AND COALESCE(quantity_received, 0) > 0) AS received`,
+    args: [o.id, o.id],
+  });
+  if (Number(u.grns) || Number(u.received)) return `${o.order_number} has goods received against it (a GRN) — it can't be deleted`;
+  return null;
+}
+
+// Orders that look like copies of each other — the double-click duplicates:
+// same agreement, branch and person, the same items and quantities, each
+// raised within 30 minutes of the one before. In each group the one furthest
+// along is kept (goods received on it, then open, then waiting for approval,
+// then rejected/cancelled; the earliest on a tie) and the rest nothing was
+// received on are listed to delete.
+const DUP_WINDOW_MS = 30 * 60 * 1000;
+const DUP_RANK = { partial: 0, received: 0, open: 1, pending_approval: 2, rejected: 3, cancelled: 4 };
+const dupRank = o => (Number(o.has_goods) ? 0 : 10) + (DUP_RANK[o.status] ?? 5);
+router.get('/orders/duplicates', canView, async (req, res) => {
+  try {
+    const { rows } = await db.execute({
+      sql: `SELECT * FROM (SELECT x.*,
+              (EXISTS (SELECT 1 FROM consignment_grns g WHERE g.order_id = x.id)
+               OR EXISTS (SELECT 1 FROM consignment_order_items oi WHERE oi.order_id = x.id AND COALESCE(oi.quantity_received, 0) > 0)) AS has_goods
+            FROM (${ORDER_SELECT} WHERE o.source_po_id IS NULL) x) ORDER BY agreement_id, branch_id, created_by, id`,
+      args: [],
+    });
+    if (!rows.length) return res.json({ groups: [], extra_count: 0 });
+    const { rows: lines } = await db.execute({
+      sql: `SELECT oi.order_id, oi.product_id, oi.uom_id, oi.order_qty, oi.quantity_ordered, p.name AS product_name, oi.purchase_unit
+            FROM consignment_order_items oi JOIN products p ON p.id = oi.product_id
+            WHERE oi.order_id IN (${rows.map(() => '?').join(',')}) ORDER BY oi.product_id, oi.id`,
+      args: rows.map(r => r.id),
+    });
+    const byOrder = new Map();
+    for (const l of lines) (byOrder.get(l.order_id) || byOrder.set(l.order_id, []).get(l.order_id)).push(l);
+    const sig = o => [o.agreement_id, o.branch_id, o.created_by ?? '', (byOrder.get(o.id) || [])
+      .map(l => `${l.product_id}:${l.uom_id ?? ''}:${Number(l.order_qty ?? l.quantity_ordered)}`).sort().join('|')].join('#');
+    const time = o => new Date(String(o.created_at).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(o.created_at) ? '' : 'Z')).getTime();
+    const bySig = new Map();
+    for (const o of rows) {
+      o.items = (byOrder.get(o.id) || []).map(l => ({ product_name: l.product_name, quantity: Number(l.order_qty ?? l.quantity_ordered), unit: l.purchase_unit || null }));
+      (bySig.get(sig(o)) || bySig.set(sig(o), []).get(sig(o))).push(o);
+    }
+    const groups = [];
+    for (const list of bySig.values()) {
+      list.sort((a, b) => time(a) - time(b) || a.id - b.id);
+      let run = [list[0]];
+      const flush = () => {
+        if (run.length < 2) return;
+        const keep = [...run].sort((a, b) => (dupRank(a) - dupRank(b)) || (time(a) - time(b)) || (a.id - b.id))[0];
+        const duplicates = run.filter(o => o.id !== keep.id && !Number(o.has_goods) && DUP_RANK[o.status] >= 1);
+        if (duplicates.length) groups.push({ keep, duplicates });
+      };
+      for (const o of list.slice(1)) {
+        if (time(o) - time(run[run.length - 1]) <= DUP_WINDOW_MS) run.push(o);
+        else { flush(); run = [o]; }
+      }
+      flush();
+    }
+    groups.sort((a, b) => b.keep.id - a.keep.id);
+    res.json({ groups, extra_count: groups.reduce((n, g) => n + g.duplicates.length, 0) });
+  } catch (e) { send(res, e); }
+});
+
+// Delete an order nothing was received on (a duplicate, or one raised in
+// error), with a reason. Its snapshot goes in deleted_documents, so its CON-
+// number is never handed out again.
+router.delete('/orders/:id', requirePermission('consignment_agreements'), async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim().slice(0, 400);
+    if (!reason) return res.status(400).json({ error: 'Give the reason for deleting this order (e.g. duplicate of CON-000123)' });
+    const o = await loadOrder(db, req.params.id);
+    if (!o) return res.status(404).json({ error: 'Order not found' });
+    const tx = await db.transaction('write');
+    let committed = false;
+    try {
+      const blocker = await orderDeleteBlocker(tx, o);
+      if (blocker) throw err(400, blocker);
+      await tx.execute({
+        sql: 'INSERT INTO deleted_documents (doc_table, doc_id, doc_number, snapshot, deleted_by) VALUES (?, ?, ?, ?, ?)',
+        args: ['consignment_orders', o.id, o.order_number, JSON.stringify({ ...o, delete_reason: reason }), req.employee?.id ?? null],
+      });
+      await tx.execute({ sql: 'DELETE FROM consignment_order_items WHERE order_id = ?', args: [o.id] });
+      await tx.execute({ sql: 'DELETE FROM consignment_orders WHERE id = ?', args: [o.id] });
+      await tx.commit();
+      committed = true;
+    } catch (e) {
+      if (!committed) await tx.rollback().catch(() => {});
+      throw e;
+    }
+    res.json({ deleted: true, order_number: o.order_number });
+  } catch (e) { send(res, e); }
+});
+
 router.get('/orders/:id', canView, async (req, res) => {
   try {
     const o = await loadOrder(db, req.params.id);
     if (!o) return res.status(404).json({ error: 'Order not found' });
+    o.delete_blocked = await orderDeleteBlocker(db, o);
     res.json(o);
   } catch (e) { send(res, e); }
 });
