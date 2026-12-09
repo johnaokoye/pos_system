@@ -1,5 +1,8 @@
 import { test, expect } from './fixtures.js';
+import { myDrawerSession, closeOpenedDrawers } from './support/drawer.js';
 import salesCredit from '../lib/salesCredit.js';
+
+test.afterEach(async ({ page }) => { await closeOpenedDrawers(page); });
 
 const { sumSalesByPeriod } = salesCredit;
 const api = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d), [method, url, data]);
@@ -217,7 +220,8 @@ test.describe('Sales credit', () => {
     const c = await createCustomer(page, a);
     const full = await api(page, 'GET', `/products/${product.id}`);
     await api(page, 'PUT', `/products/${product.id}`, { ...full, is_layaway_eligible: 1 });
-    const plan = await api(page, 'POST', '/layaway/plans', { customer_id: c.id, branch_id: 1, employee_id: 1, items: [{ product_id: product.id, quantity: 1 }], payment_method: 'cash' });
+    const session = await myDrawerSession(page, 1);
+    const plan = await api(page, 'POST', '/layaway/plans', { drawer_session_id: session.id, customer_id: c.id, branch_id: 1, employee_id: 1, items: [{ product_id: product.id, quantity: 1 }], payment_method: 'cash' });
     const sales = await api(page, 'GET', `/transactions?customer_id=${c.id}`);
     expect(sales.length).toBeGreaterThan(0);
     expect(sales[0].salesperson_id).toBe(a);

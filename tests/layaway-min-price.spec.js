@@ -1,4 +1,7 @@
 import { test, expect } from './fixtures.js';
+import { myDrawerSession, closeOpenedDrawers } from './support/drawer.js';
+
+test.afterEach(async ({ page }) => { await closeOpenedDrawers(page); });
 
 // Settings → Layaway: a minimum item price, and "every item at or above it is
 // eligible"; Settings → Minimum Purchase for a Discount (manual line/ticket
@@ -26,7 +29,7 @@ test('layaway minimum price: cheaper items are refused even if ticked, and with 
   const dearUnticked = await api(page, 'POST', '/products', { sku: `LMD-${s}`, name: `Lay Dear ${s}`, price: 20000, tax_rate: 0, branch_id: branch.id, stock_qty: 3 });
   const dearTicked = await api(page, 'POST', '/products', { sku: `LMT-${s}`, name: `Lay Ticked ${s}`, price: 15000, tax_rate: 0, branch_id: branch.id, stock_qty: 3, is_layaway_eligible: 1 });
   const customer = await api(page, 'POST', '/customers', { address: '1 Test Road', phone: phone(), first_name: 'Lay', last_name: `Min ${s}`, customer_type: 'cash', force: true });
-  const plan = items => ({ customer_id: customer.id, branch_id: branch.id, items, payment_method: 'cash', amount_tendered: 100000, payment_frequency: 'monthly' });
+  const plan = items => ({ customer_id: customer.id, branch_id: branch.id, items, payment_method: 'cash', amount_tendered: 5000, payment_frequency: 'monthly' });
   const eligibleIds = async () => (await api(page, 'GET', `/products?is_layaway_eligible=1&active=1&branch_id=${branch.id}&search=${s}`)).map(p => p.id).sort();
 
   await withSettings(page, { layaway_min_price: '10000', layaway_auto_eligible: '0' }, async () => {
@@ -37,7 +40,9 @@ test('layaway minimum price: cheaper items are refused even if ticked, and with 
 
   await withSettings(page, { layaway_min_price: '10000', layaway_auto_eligible: '1' }, async () => {
     expect(await eligibleIds()).toEqual([dearUnticked.id, dearTicked.id].sort());
-    const made = await api(page, 'POST', '/layaway/plans', plan([{ product_id: dearUnticked.id, quantity: 1 }]));
+    const session = await myDrawerSession(page, branch.id);
+    const made = await api(page, 'POST', '/layaway/plans', { ...plan([{ product_id: dearUnticked.id, quantity: 1 }]), drawer_session_id: session.id });
+    expect(made.status).toBe('active');
     expect(made.plan_number).toMatch(/^LAY-/);
     expect(await apiErr(page, 'POST', '/layaway/plans', plan([{ product_id: cheapTicked.id, quantity: 1 }]))).toMatch(/below the layaway minimum/);
 

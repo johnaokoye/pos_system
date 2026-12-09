@@ -2648,16 +2648,18 @@ router.get('/item-history', requireAnyPermission('reports', 'inventory'), async 
       branch_id: r.branch_id, branch_name: r.branch_name || 'All locations', reference: r.reference || '', link: null, party: '', by: null,
       qty: Number(r.quantity_change), counted: true, notes: r.reason || '' }));
 
-    // Layaways — stock set aside when the plan is made, put back if it's cancelled.
+    // Layaways — stock set aside when the deposit is paid (a plan sent to the
+    // cashier sets nothing aside until then), put back if it's cancelled.
     const { rows: lays } = await db.execute({
-      sql: `SELECT lp.id, lp.plan_number, lp.status, lp.created_at, lp.cancelled_at, lp.branch_id, b.name AS branch_name,
+      sql: `SELECT lp.id, lp.plan_number, lp.status, COALESCE(dt.created_at, lp.created_at) AS created_at, lp.cancelled_at, lp.branch_id, b.name AS branch_name,
               li.quantity * COALESCE(li.units_per, 1) AS units, li.unit_price, li.line_total,
               COALESCE(NULLIF(c.business_name, ''), TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))) AS customer_name,
               e.first_name || ' ' || e.last_name AS by_name
             FROM layaway_plan_items li JOIN layaway_plans lp ON lp.id = li.plan_id
+            LEFT JOIN transactions dt ON dt.id = lp.deposit_transaction_id
             LEFT JOIN branches b ON b.id = lp.branch_id LEFT JOIN customers c ON c.id = lp.customer_id LEFT JOIN employees e ON e.id = lp.employee_id
-            WHERE li.product_id = ?${br('lp.branch_id')}
-              AND (${inRange('lp.created_at')} OR (lp.status = 'cancelled' AND lp.cancelled_at IS NOT NULL AND ${inRange('lp.cancelled_at')}))`,
+            WHERE li.product_id = ?${br('lp.branch_id')} AND lp.deposit_transaction_id IS NOT NULL
+              AND (${inRange('COALESCE(dt.created_at, lp.created_at)')} OR (lp.status = 'cancelled' AND lp.cancelled_at IS NOT NULL AND ${inRange('lp.cancelled_at')}))`,
       args: [pid, ...bArgs, s, e, s, e] });
     for (const r of lays) {
       const base = { branch_id: r.branch_id, branch_name: r.branch_name, reference: r.plan_number, link: null, party: r.customer_name || '', by: r.by_name, counted: true };

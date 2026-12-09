@@ -3047,6 +3047,14 @@ async function _init() {
     // Reopening a completed layaway (PATCH /layaway/plans/:id/reopen): the
     // payment that completed it is refunded and marked reversed, and stops
     // counting towards amount_paid; layaway_reopenings logs each one.
+    // Layaway money goes through a till (2026-12-09): a plan made, or an
+    // installment asked for, by someone with no open drawer waits in POS Hold
+    // Recall — status 'pending_deposit' (nothing set aside yet), or an active
+    // plan with pending_amount set — until a cashier takes it.
+    'ALTER TABLE layaway_plans ADD COLUMN pending_amount REAL',
+    'ALTER TABLE layaway_plans ADD COLUMN pending_requested_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE layaway_plans ADD COLUMN pending_requested_at DATETIME',
+    'ALTER TABLE layaway_plans ADD COLUMN pending_note TEXT',
     'ALTER TABLE layaway_payments ADD COLUMN reversed_at DATETIME',
     'ALTER TABLE layaway_payments ADD COLUMN reversed_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE layaway_payments ADD COLUMN reopening_id INTEGER',

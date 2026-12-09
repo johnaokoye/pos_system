@@ -1,5 +1,8 @@
 import { test, expect } from './fixtures.js';
+import { myDrawerSession, closeOpenedDrawers } from './support/drawer.js';
 import { approveConsOrder } from './consignment-order-approval.js';
+
+test.afterEach(async ({ page }) => { await closeOpenedDrawers(page); });
 
 // Consignment Phase 2, the rest: a layaway sets supplier-owned stock aside
 // but only becomes billable once it's paid off (A4); shop use only reaches a
@@ -48,7 +51,8 @@ test('a layaway sets supplier stock aside and becomes billable only when paid of
   await api(page, 'PUT', `/products/${item.id}`, { ...full, is_layaway_eligible: 1 });
   const cust = await api(page, 'POST', '/customers', { address: '1 Test Road', first_name: 'Lay', last_name: `Away${s}`, phone: `876${s.slice(-7)}` });
 
-  const plan = await api(page, 'POST', '/layaway/plans', { customer_id: cust.id, branch_id: main.id, employee_id: 1, items: [{ product_id: item.id, quantity: 2 }], payment_method: 'cash', amount_tendered: 100 });
+  const session = await myDrawerSession(page, main.id);
+  const plan = await api(page, 'POST', '/layaway/plans', { drawer_session_id: session.id, customer_id: cust.id, branch_id: main.id, employee_id: 1, items: [{ product_id: item.id, quantity: 2 }], payment_method: 'cash', amount_tendered: 100 });
   expect(await lots(page, item.id, main.id)).toEqual([['consignment', 3]]);
   let alloc = await api(page, 'GET', `/consignment/allocations?plan_id=${plan.id}`);
   expect(alloc).toHaveLength(1);
@@ -62,7 +66,7 @@ test('a layaway sets supplier stock aside and becomes billable only when paid of
   expect(alloc[0]).toMatchObject({ unit_cost: 100 });
 
   // A second layaway cancelled: back on the supplier's receipt.
-  const plan2 = await api(page, 'POST', '/layaway/plans', { customer_id: cust.id, branch_id: main.id, employee_id: 1, items: [{ product_id: item.id, quantity: 1 }], payment_method: 'cash', amount_tendered: 100 });
+  const plan2 = await api(page, 'POST', '/layaway/plans', { drawer_session_id: session.id, customer_id: cust.id, branch_id: main.id, employee_id: 1, items: [{ product_id: item.id, quantity: 1 }], payment_method: 'cash', amount_tendered: 100 });
   expect(await lots(page, item.id, main.id)).toEqual([['consignment', 2]]);
   await api(page, 'PATCH', `/layaway/plans/${plan2.id}/cancel`, { reason: 'Changed mind', employee_id: 1 });
   expect(await lots(page, item.id, main.id)).toEqual([['consignment', 3]]);

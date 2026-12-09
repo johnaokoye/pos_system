@@ -3,6 +3,7 @@ Object.assign(App, {
   // ─── Layaway ──────────────────────────────────────────────────────────────
 
   _layawayTabs: [
+    { key: 'awaiting_payment', label: 'Awaiting Payment' },
     { key: 'active',    label: 'Active' },
     { key: 'overdue',   label: 'Overdue' },
     { key: 'completed', label: 'Completed' },
@@ -44,7 +45,7 @@ Object.assign(App, {
     const view = this.layawayTab === 'all' ? '' : this.layawayTab;
     const plans = await this.api('GET', `/layaway/plans${view ? '?view='+view : ''}`);
     if (!document.getElementById('layaway-content')) return;
-    const sc = { active:'badge-info', overdue:'badge-danger', completed:'badge-success', cancelled:'badge-secondary' };
+    const sc = this._layawayStatusBadges;
     document.getElementById('layaway-content').innerHTML = !plans.length ? '<div class="empty-state"><p>No layaway plans found.</p></div>' : `
       <table class="table">
         <thead><tr><th>Plan #</th><th>Customer</th><th>Total</th><th>Paid</th><th>Remaining</th><th>Next Due</th><th>Status</th><th></th></tr></thead>
@@ -58,7 +59,7 @@ Object.assign(App, {
           <td>${this.fmt(p.amount_paid)}</td>
           <td>${this.fmt(remaining)}</td>
           <td>${p.next_due_date ? this.fmtDate(p.next_due_date) : '—'}</td>
-          <td><span class="badge-pill ${sc[displayStatus]||'badge-secondary'}">${displayStatus}</span></td>
+          <td><span class="badge-pill ${sc[displayStatus]||'badge-secondary'}">${this._layawayStatusLabel(displayStatus)}</span>${p.status === 'active' && p.pending_amount != null ? `<div style="font-size:11px;color:#b45309;margin-top:2px">${this.fmt(p.pending_amount)} at the POS</div>` : ''}</td>
           <td style="text-align:right"><button class="btn btn-sm btn-outline" onclick="App.viewLayawayPlan(${p.id})">View</button></td>
         </tr>`;
         }).join('')}</tbody>
@@ -93,7 +94,7 @@ Object.assign(App, {
               <div id="lc-customer-dd" style="display:none;position:absolute;top:100%;left:0;right:0;background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.18);z-index:200;max-height:220px;overflow-y:auto;margin-top:2px"></div>
             </div>
             <div class="form-group"><label>Branch / Location *</label>
-              <select id="lc-branch" onchange="App._refreshLayawayCheckoutBranch()">
+              <select id="lc-branch" onchange="App._refreshLayawayCheckoutBranch();App._refreshLayawayTill()">
                 <option value="">Select location…</option>
                 ${branches.map(b=>`<option value="${b.id}" ${defaultBranch && b.id===defaultBranch.id?'selected':''}>${b.name}</option>`).join('')}
               </select>
@@ -114,8 +115,9 @@ Object.assign(App, {
           </div>
           <div id="layaway-checkout-lines"></div>
           <div id="layaway-totals" style="margin-top:12px;border-top:1px solid var(--border);padding-top:10px;font-size:13px"></div>
+          <div id="lc-till-note" style="display:none;margin-top:10px;padding:8px 10px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;font-size:12px;color:#9a3412">You have no cash drawer open, so this layaway goes to <strong>POS Hold Recall</strong> for a cashier to take the deposit. Nothing is set aside until it's paid.</div>
           <div class="input-row" style="margin-top:8px">
-            <div class="form-group"><label>Payment Method</label>
+            <div class="form-group" id="lc-paymethod-wrap"><label>Payment Method</label>
               <select id="lc-paymethod">
                 <option value="cash">Cash</option>
                 <option value="credit_card">Card</option>
@@ -123,16 +125,17 @@ Object.assign(App, {
                 <option value="tax_exempt_tender">Tax Exempt</option>
               </select>
             </div>
-            <div class="form-group"><label>Deposit Collected (min ${depositPct}%)</label><input type="number" id="lc-tendered" step="0.01" min="0" oninput="this.dataset.touched='1'"></div>
+            <div class="form-group"><label id="lc-tendered-label">Deposit Collected (min ${depositPct}%)</label><input type="number" id="lc-tendered" step="0.01" min="0" oninput="this.dataset.touched='1'"></div>
           </div>
           <div class="form-group"><label>Notes</label><input id="lc-notes" placeholder="Optional"></div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-primary" onclick="App.createLayawayPlan()">Create Layaway</button>
+          <button class="btn btn-primary" id="lc-create-btn" onclick="App.createLayawayPlan()">Create Layaway</button>
         </div>
       </div>`);
     this.addLayawayLine();
+    this._refreshLayawayTill();
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#lc-customer-search') && !e.target.closest('#lc-customer-dd')) {
         const dd = document.getElementById('lc-customer-dd');
@@ -344,13 +347,23 @@ Object.assign(App, {
       if (product_id && quantity > 0) items.push({ product_id, quantity, uom_id });
     });
     if (!items.length) { this.alert('Add at least one item', 'error'); return; }
+    const btn = document.getElementById('lc-create-btn');
+    if (btn) btn.disabled = true;
     try {
+      const till = this._layawayTill ?? await this._myLayawayDrawer(branch_id);
       const plan = await this.api('POST', '/layaway/plans', {
         customer_id, branch_id, employee_id: this.currentUser.id, items,
         payment_method, amount_tendered, payment_frequency, notes,
-        drawer_session_id: this.currentDrawerSession?.id || null,
+        drawer_session_id: till, hold_for_cashier: !till,
       });
       this.closeModal();
+      if (plan.sent_to_cashier) {
+        this.alert(`Layaway ${plan.plan_number} sent to the cashier — the customer pays the ${this.fmt(plan.pending_amount)} deposit at the POS (Hold Recall)`, 'success');
+        if (this._layawayFromPOSCart) { this._layawayFromPOSCart = false; this._dropRecalledHold(); this.clearCart(); }
+        if (typeof this.updateHoldBadge === 'function') this.updateHoldBadge();
+        this.renderLayaway();
+        return;
+      }
       this.alert(`Layaway ${plan.plan_number} created — deposit collected`);
       // Only clear the POS ticket when this plan was seeded from it — a
       // layaway created normally from the Layaway section has no relation
@@ -358,7 +371,130 @@ Object.assign(App, {
       if (this._layawayFromPOSCart) { this._layawayFromPOSCart = false; this._dropRecalledHold(); this.clearCart(); }
       this.renderLayaway();
       this._printLayawayReceipt(plan.deposit_transaction_id);
-    } catch(e) { this.alert(e.message, 'error'); }
+    } catch(e) { if (btn) btn.disabled = false; this.alert(e.message, 'error'); }
+  },
+
+  // ─── Money through the till (owner's request, 2026-12-09) ────────────────
+  // Someone with no open cash drawer can't take layaway money: the deposit or
+  // installment goes to POS Hold Recall for a cashier (POST /plans/:id/collect).
+
+  _layawayStatusBadges: { pending_deposit: 'badge-warning', active: 'badge-info', overdue: 'badge-danger', completed: 'badge-success', cancelled: 'badge-secondary' },
+
+  _layawayStatusLabel(status) {
+    return status === 'pending_deposit' ? 'awaiting deposit' : status;
+  },
+
+  // The signed-in person's open drawer session id at a branch, or null.
+  async _myLayawayDrawer(branchId) {
+    if (this.currentDrawerSession?.id && (!branchId || String(this.currentDrawerSession.branch_id || '') === String(branchId) || !this.currentDrawerSession.branch_id)) return this.currentDrawerSession.id;
+    try { return (await this.api('GET', `/layaway/my-drawer${branchId ? `?branch_id=${branchId}` : ''}`)).drawer_session_id || null; } catch { return null; }
+  },
+
+  async _refreshLayawayTill() {
+    const branchId = document.getElementById('lc-branch')?.value || null;
+    this._layawayTill = await this._myLayawayDrawer(branchId);
+    if (!document.getElementById('lc-branch')) return;
+    const hold = !this._layawayTill;
+    document.getElementById('lc-till-note').style.display = hold ? '' : 'none';
+    document.getElementById('lc-paymethod-wrap').style.display = hold ? 'none' : '';
+    const pct = this.settings?.layaway_deposit_percent || 20;
+    document.getElementById('lc-tendered-label').textContent = hold ? `Deposit to Pay at the POS (min ${pct}%)` : `Deposit Collected (min ${pct}%)`;
+    document.getElementById('lc-create-btn').textContent = hold ? 'Create & Send to Cashier' : 'Create Layaway';
+  },
+
+  // What's waiting at the POS for a plan, for its view.
+  _layawayPendingHtml(p) {
+    if (p.status === 'pending_deposit') return `<div style="margin-bottom:12px;padding:8px 10px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;font-size:13px;color:#9a3412">
+      Waiting at <strong>POS Hold Recall</strong> for the deposit of <strong>${this.fmt(p.pending_amount ?? p.deposit_required)}</strong> (minimum ${this.fmt(p.deposit_required)})${p.pending_requested_by_name ? ` — sent by ${this.escapeAttr(p.pending_requested_by_name)}` : ''}${p.pending_requested_at ? ` ${this._storeDateTime(p.pending_requested_at)}` : ''}. Nothing is set aside until it's paid.</div>`;
+    if (p.status === 'active' && p.pending_amount != null) return `<div style="margin-bottom:12px;padding:8px 10px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;font-size:13px;color:#9a3412;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <span>Installment of <strong>${this.fmt(p.pending_amount)}</strong> waiting at <strong>POS Hold Recall</strong>${p.pending_requested_by_name ? ` — sent by ${this.escapeAttr(p.pending_requested_by_name)}` : ''}.</span>
+      ${this.can('layaway_payments') ? `<button class="btn btn-sm btn-outline" style="flex-shrink:0" onclick="App._takeLayawayPaymentOffHold(${p.id})">Take Off Hold</button>` : ''}</div>`;
+    return '';
+  },
+
+  async _takeLayawayPaymentOffHold(id) {
+    try {
+      await this.api('DELETE', `/layaway/plans/${id}/payment-hold`);
+      this.closeModal();
+      this.alert('Installment taken off Hold Recall');
+      this.renderLayaway();
+      if (typeof this.updateHoldBadge === 'function') this.updateHoldBadge();
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
+  // Hold Recall card for a layaway deposit or installment waiting for the cashier.
+  _layawayRecallCardHtml(p) {
+    const isDeposit = p.status === 'pending_deposit';
+    return `<div style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:8px;cursor:pointer;transition:background 0.15s" onmouseover="this.style.background='#f0f4ff'" onmouseout="this.style.background=''" onclick="App.closeModal();App.showLayawayCollectModal(${p.id})">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <strong style="font-size:14px">${this.escapeAttr(p.customer_name || '—')} <span class="badge-pill badge-warning" style="font-size:10px;margin-left:4px">${isDeposit ? 'LAYAWAY DEPOSIT' : 'LAYAWAY PAYMENT'}</span></strong>
+        <span style="font-size:12px;color:var(--text-muted);font-family:monospace">${this.escapeAttr(p.plan_number)}</span>
+      </div>
+      <div style="font-size:13px;color:var(--text-muted);margin-top:3px">
+        ${isDeposit ? 'Deposit' : 'Installment'}: <strong>${this.fmt(p.pending_amount ?? p.deposit_required)}</strong> &bull; Layaway total ${this.fmt(p.total)}${isDeposit ? '' : ` &bull; Balance ${this.fmt(Math.max(0, p.total - p.amount_paid))}`} &bull; ${this._storeDateTime(p.pending_requested_at || p.created_at)}
+      </div>
+      ${this._recallMetaLine(p.pending_requested_by_name || p.employee_name, p.branch_name)}
+    </div>`;
+  },
+
+  // The cashier takes a layaway deposit or installment into their till.
+  async showLayawayCollectModal(id) {
+    try {
+      const p = await this.api('GET', `/layaway/plans/${id}`);
+      const isDeposit = p.status === 'pending_deposit';
+      if (!isDeposit && !(p.status === 'active' && p.pending_amount != null)) { this.alert(`${p.plan_number} has nothing waiting to be paid`, 'info'); this.updateHoldBadge?.(); return; }
+      const remaining = Math.max(0, Math.round((p.total - p.amount_paid) * 100) / 100);
+      const amount = p.pending_amount ?? (isDeposit ? p.deposit_required : remaining);
+      this.showModal(`
+        <div class="modal" style="max-width:480px">
+          <div class="modal-header"><span class="modal-title">${isDeposit ? 'Layaway Deposit' : 'Layaway Payment'} — ${this.escapeAttr(p.plan_number)}</span><button class="modal-close">✕</button></div>
+          <div class="modal-body">
+            <div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:13px">
+              <div style="display:flex;justify-content:space-between"><span>Customer</span><span>${this.escapeAttr(p.customer_name || '—')}</span></div>
+              ${p.items.map(i => `<div style="display:flex;justify-content:space-between;gap:8px"><span>${i.quantity} × ${this.escapeAttr(i.product_name)}</span><span>${this.fmt(i.line_total)}</span></div>`).join('')}
+              <div style="display:flex;justify-content:space-between;margin-top:4px;border-top:1px solid var(--border);padding-top:4px"><span>Layaway Total</span><strong>${this.fmt(p.total)}</strong></div>
+              ${isDeposit ? `<div style="display:flex;justify-content:space-between"><span>Minimum Deposit</span><span>${this.fmt(p.deposit_required)}</span></div>` : `<div style="display:flex;justify-content:space-between"><span>Paid So Far</span><span>${this.fmt(p.amount_paid)}</span></div><div style="display:flex;justify-content:space-between"><span>Balance</span><span>${this.fmt(remaining)}</span></div>`}
+              ${p.pending_note ? `<div style="color:var(--text-muted);margin-top:4px">${this.escapeAttr(p.pending_note)}</div>` : ''}
+            </div>
+            <div class="form-group"><label>${isDeposit ? 'Deposit' : 'Amount'}</label>
+              <input type="number" id="lcol-amount" step="0.01" min="${isDeposit ? p.deposit_required : 0.01}" max="${remaining}" value="${Number(amount).toFixed(2)}" style="font-size:16px;font-weight:600">
+            </div>
+            <div class="form-group"><label>Payment Method</label>
+              <select id="lcol-method">
+                <option value="cash">Cash</option>
+                <option value="credit_card">Credit Card</option>
+                <option value="debit_card">Debit Card</option>
+                <option value="check">Check</option>
+                <option value="tax_exempt_tender">Tax Exempt</option>
+              </select>
+            </div>
+            ${isDeposit ? `<p style="font-size:12px;color:var(--text-muted);margin:0">Taking the deposit sets the items aside for the customer.</p>` : ''}
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
+            <button class="btn btn-primary" id="lcol-btn" onclick="App._confirmLayawayCollect(${p.id})">Take Payment</button>
+          </div>
+        </div>`);
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
+  async _confirmLayawayCollect(id) {
+    const amount = parseFloat(document.getElementById('lcol-amount')?.value);
+    const payment_method = document.getElementById('lcol-method')?.value;
+    if (!amount || amount <= 0) { this.alert('Enter a valid amount', 'error'); return; }
+    const btn = document.getElementById('lcol-btn');
+    if (btn) btn.disabled = true;
+    try {
+      const plan = await this.api('POST', `/layaway/plans/${id}/collect`, { amount, payment_method, drawer_session_id: this.currentDrawerSession?.id || null });
+      this.closeModal();
+      this.alert(plan.status === 'completed' ? `Layaway ${plan.plan_number} fully paid — ready for pickup!` : `Payment taken on ${plan.plan_number}`, 'success');
+      this.updateHoldBadge?.();
+      if (this.section === 'layaway') this.renderLayaway();
+      this._printLayawayReceipt(plan.collected_transaction_id);
+    } catch (e) {
+      if (btn) btn.disabled = false;
+      this.alert(e.message, 'error');
+    }
   },
 
   // The receipt for a layaway deposit/payment/refund — the transaction's
@@ -375,7 +511,7 @@ Object.assign(App, {
 
   async viewLayawayPlan(id) {
     const p = await this.api('GET', `/layaway/plans/${id}`);
-    const sc = { active:'badge-info', overdue:'badge-danger', completed:'badge-success', cancelled:'badge-secondary' };
+    const sc = this._layawayStatusBadges;
     const displayStatus = p.status === 'active' && p.is_overdue ? 'overdue' : p.status;
     const remaining = Math.max(0, p.total - p.amount_paid);
     this.showModal(`
@@ -388,8 +524,9 @@ Object.assign(App, {
           <div class="input-row" style="margin-bottom:10px">
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Customer</label><div>${p.customer_name||'—'}</div></div>
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Branch</label><div>${p.branch_name||'—'}</div></div>
-            <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Status</label><div><span class="badge-pill ${sc[displayStatus]||'badge-secondary'}">${displayStatus}</span></div></div>
+            <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Status</label><div><span class="badge-pill ${sc[displayStatus]||'badge-secondary'}">${this._layawayStatusLabel(displayStatus)}</span></div></div>
           </div>
+          ${this._layawayPendingHtml(p)}
           <table class="table" style="margin-bottom:12px">
             <thead><tr><th>Item</th><th>Qty</th><th>Unit Price</th><th>Line Total</th></tr></thead>
             <tbody>${p.items.map(i => `<tr><td>${i.product_name}</td><td>${i.quantity}</td><td>${this.fmt(i.unit_price)}${i.base_unit_price != null && i.base_unit_price !== i.unit_price ? `<div style="font-size:11px;color:var(--text-muted)">Regular ${this.fmt(i.base_unit_price)}</div>` : ''}</td><td>${this.fmt(i.line_total)}</td></tr>`).join('')}</tbody>
@@ -412,7 +549,7 @@ Object.assign(App, {
         <div class="modal-footer">
           ${p.status==='completed' && this.can('layaway') ? `<button class="btn btn-outline" onclick="App.closeModal();App.reopenLayawayPlan(${p.id})">↩ Reopen Plan</button>` : ''}
           ${p.status==='active' && this.can('layaway_payments') ? `<button class="btn btn-primary" onclick="App.closeModal();App.showLayawayPaymentModal(${p.id})">Record Payment</button>` : ''}
-          ${p.status==='active' && this.can('layaway_cancel') ? `<button class="btn btn-danger" onclick="App.closeModal();App.cancelLayawayPlan(${p.id})">Cancel Plan</button>` : ''}
+          ${(p.status==='active' || p.status==='pending_deposit') && this.can('layaway_cancel') ? `<button class="btn btn-danger" onclick="App.closeModal();App.cancelLayawayPlan(${p.id}${p.status==='pending_deposit' ? ', true' : ''})">Cancel Plan</button>` : ''}
           <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
         </div>
       </div>`);
@@ -422,6 +559,7 @@ Object.assign(App, {
     const p = await this.api('GET', `/layaway/plans/${id}`);
     if (p.status !== 'active') { this.alert('This plan is not active', 'warning'); return; }
     const remaining = Math.max(0, p.total - p.amount_paid);
+    const till = await this._myLayawayDrawer(p.branch_id);
     this.showModal(`
       <div class="modal" style="max-width:420px">
         <div class="modal-header">
@@ -431,7 +569,8 @@ Object.assign(App, {
         <div class="modal-body">
           <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">Remaining balance: <strong>${this.fmt(remaining)}</strong></p>
           <div class="form-group"><label>Amount</label><input type="number" id="lp-amount" step="0.01" min="0.01" max="${remaining}" value="${remaining.toFixed(2)}"></div>
-          <div class="form-group"><label>Payment Method</label>
+          ${till ? '' : `<div style="margin-bottom:10px;padding:8px 10px;border-radius:6px;background:#fff7ed;border:1px solid #fed7aa;font-size:12px;color:#9a3412">You have no cash drawer open, so this payment goes to <strong>POS Hold Recall</strong> for a cashier to take.</div>`}
+          <div class="form-group" style="${till ? '' : 'display:none'}"><label>Payment Method</label>
             <select id="lp-paymethod">
               <option value="cash">Cash</option>
               <option value="credit_card">Card</option>
@@ -443,20 +582,28 @@ Object.assign(App, {
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-primary" onclick="App.saveLayawayPayment(${id})">Record Payment</button>
+          <button class="btn btn-primary" id="lp-save" onclick="App.saveLayawayPayment(${id}, ${till || 'null'})">${till ? 'Record Payment' : 'Send to Cashier'}</button>
         </div>
       </div>`);
   },
 
-  async saveLayawayPayment(id) {
+  async saveLayawayPayment(id, till = null) {
     const amount = parseFloat(document.getElementById('lp-amount').value);
     const payment_method = document.getElementById('lp-paymethod').value;
     const notes = document.getElementById('lp-notes').value.trim() || null;
     if (!amount || amount <= 0) { this.alert('Enter a valid amount', 'error'); return; }
     try {
+      if (!till) {
+        const held = await this.api('PATCH', `/layaway/plans/${id}/payment-hold`, { amount, notes });
+        this.closeModal();
+        this.alert(`${this.fmt(amount)} on ${held.plan_number} sent to the cashier — the customer pays at the POS (Hold Recall)`, 'success');
+        this.renderLayaway();
+        this.updateHoldBadge?.();
+        return;
+      }
       const plan = await this.api('PATCH', `/layaway/plans/${id}/payments`, {
         amount, payment_method, notes, employee_id: this.currentUser.id,
-        drawer_session_id: this.currentDrawerSession?.id || null,
+        drawer_session_id: till,
       });
       this.closeModal();
       this.alert(plan.status === 'completed' ? `Layaway ${plan.plan_number} fully paid — ready for pickup!` : 'Payment recorded');
@@ -541,7 +688,7 @@ Object.assign(App, {
     }
   },
 
-  cancelLayawayPlan(id) {
+  cancelLayawayPlan(id, pending = false) {
     this.showModal(`
       <div class="modal" style="max-width:400px">
         <div class="modal-header">
@@ -549,7 +696,7 @@ Object.assign(App, {
           <button class="modal-close">✕</button>
         </div>
         <div class="modal-body">
-          <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">Items will be restocked. Any cancellation fee configured in Settings → Layaway will be forfeited from what's already been paid; the rest is refunded automatically.</p>
+          <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">${pending ? "This layaway's deposit was never paid, so nothing was set aside and there's nothing to refund — it's taken off Hold Recall." : `Items will be restocked. Any cancellation fee configured in Settings → Layaway will be forfeited from what's already been paid; the rest is refunded automatically.`}</p>
           <div class="form-group"><label>Reason (optional)</label>
             <input type="text" id="cancel-layaway-reason" placeholder="e.g. Customer no longer wants the item...">
           </div>
@@ -566,7 +713,8 @@ Object.assign(App, {
     try {
       const plan = await this.api('PATCH', `/layaway/plans/${id}/cancel`, { reason, employee_id: this.currentUser?.id || null });
       this.closeModal();
-      this.alert(`Layaway cancelled — forfeited ${this.fmt(plan.forfeited_amount)}, refunded ${this.fmt(plan.refunded_amount)}`);
+      this.alert(plan.deposit_transaction_id ? `Layaway cancelled — forfeited ${this.fmt(plan.forfeited_amount)}, refunded ${this.fmt(plan.refunded_amount)}` : `Layaway ${plan.plan_number} cancelled`);
+      this.updateHoldBadge?.();
       this.renderLayaway();
     } catch(e) { this.alert(e.message, 'error'); }
   },

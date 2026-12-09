@@ -2560,8 +2560,12 @@ Object.assign(App, {
     // A Special Project's rental charges billed to a cash customer
     // (lib/spRentalCharges.js) wait here for the payment.
     const spChargesUrl = `/sp-rental-charges/bills?status=awaiting_payment&limit=50${customerId ? `&customer_id=${customerId}` : ''}`;
+    // Layaway deposits and installments sent to the cashier by someone with
+    // no open drawer (routes/layaway.js).
+    const layawayUrl = `/layaway/plans?view=awaiting_payment&limit=50${customerId ? `&customer_id=${customerId}` : ''}`;
     try {
       const spBills = await this.api('GET', spChargesUrl).catch(() => []);
+      const layaways = await this.api('GET', layawayUrl).catch(() => []);
       const [held, pendingRentals, pendingRentalBalances, pendingWOs, pendingExchanges] = await Promise.all([
         this.api('GET', ordersUrl),
         this.can('rentals') ? this.api('GET', rentalsUrl).catch(() => []) : Promise.resolve([]),
@@ -2569,7 +2573,7 @@ Object.assign(App, {
         this.can('work_orders') ? this.api('GET', woUrl).catch(() => []) : Promise.resolve([]),
         this.api('GET', exchangesUrl).catch(() => []),
       ]).then(([h, pr, ...rest]) => [h, pr.filter(r => !r.quotation_id), ...rest]);
-      if (!held.length && !pendingRentals.length && !pendingRentalBalances.length && !pendingWOs.length && !pendingExchanges.length && !spBills.length) {
+      if (!held.length && !pendingRentals.length && !pendingRentalBalances.length && !pendingWOs.length && !pendingExchanges.length && !spBills.length && !layaways.length) {
         this.alert(customerId ? `No held orders for ${this.cartCustomer.first_name} ${this.cartCustomer.last_name}` : 'No held orders', 'info');
         return;
       }
@@ -2580,6 +2584,7 @@ Object.assign(App, {
         ...pendingWOs.map(w => ({ type: 'work_order', created_at: w.cashier_hold_at || w.created_at, data: w })),
         ...pendingExchanges.map(r => ({ type: 'exchange', created_at: r.created_at, data: r })),
         ...spBills.map(b => ({ type: 'sp_charges', created_at: b.billed_at, data: b })),
+        ...layaways.map(p => ({ type: 'layaway', created_at: p.pending_requested_at || p.created_at, data: p })),
       ].sort((a, b) => this._utcDate(b.created_at) - this._utcDate(a.created_at));
       this._holdRecallList = held;
       this.showModal(`
@@ -2590,7 +2595,7 @@ Object.assign(App, {
           </div>
           <div class="modal-body" style="padding:0">
             <div style="max-height:420px;overflow-y:auto;padding:14px">
-              ${combined.map(entry => entry.type === 'sp_charges' ? this._spChargesRecallCardHtml(entry.data) : entry.type === 'order' ? (h => `
+              ${combined.map(entry => entry.type === 'sp_charges' ? this._spChargesRecallCardHtml(entry.data) : entry.type === 'layaway' ? this._layawayRecallCardHtml(entry.data) : entry.type === 'order' ? (h => `
                 <div style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin-bottom:8px;cursor:pointer;transition:background 0.15s" onmouseover="this.style.background='#f0f4ff'" onmouseout="this.style.background=''" onclick="App.loadHeldOrder(${h.id})">
                   <div style="display:flex;justify-content:space-between;align-items:center">
                     <strong style="font-size:14px">${h.customer_name || 'Walk-in Customer'} <span class="badge-pill badge-success" style="font-size:10px;margin-left:4px">RETAIL</span>${h.source_quote_number ? ` <span class="badge-pill badge-info" style="font-size:10px;margin-left:2px">QUOTE</span>` : ''}${h.source_return_id ? ` <span class="badge-pill badge-info" style="font-size:10px;margin-left:2px">EXCHANGE</span>` : ''}</strong>
@@ -2803,7 +2808,8 @@ Object.assign(App, {
         this.api('GET', '/transactions/pending-exchanges').catch(() => []),
       ]).then(([h, pr, ...rest]) => [h, pr.filter(r => !r.quotation_id), ...rest]);
       const spBills = await this.api('GET', '/sp-rental-charges/bills?status=awaiting_payment&limit=50').catch(() => []);
-      const count = held.length + pendingRentals.length + pendingRentalBalances.length + pendingWOs.length + pendingExchanges.length + spBills.length;
+      const layaways = await this.api('GET', '/layaway/plans?view=awaiting_payment&limit=50').catch(() => []);
+      const count = held.length + pendingRentals.length + pendingRentalBalances.length + pendingWOs.length + pendingExchanges.length + spBills.length + layaways.length;
       const badge = document.getElementById('hold-count-badge');
       if (!badge) return;
       if (count > 0) {

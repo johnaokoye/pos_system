@@ -1,4 +1,7 @@
 import { test, expect } from './fixtures.js';
+import { myDrawerSession, closeOpenedDrawers } from './support/drawer.js';
+
+test.afterEach(async ({ page }) => { await closeOpenedDrawers(page); });
 
 // A layaway completed by mistake is reopened: the payment that completed it is
 // refunded (a manager with layaway_reverse authorizes with their PIN), the plan
@@ -23,7 +26,8 @@ async function completedPlan(page) {
   const branch = home || (await api(page, 'GET', '/branches')).find(b => b.active !== 0 && !b.is_warehouse);
   const item = await api(page, 'POST', '/products', { sku: `LRO-${s}`, name: `Reopen Chair ${s}`, price: 1000, tax_rate: 0, branch_id: branch.id, stock_qty: 3, is_layaway_eligible: 1 });
   const customer = await api(page, 'POST', '/customers', { address: '1 Test Road', phone: `8${String(Math.random()).slice(2, 11)}`, first_name: 'Re', last_name: `Open ${s}`, customer_type: 'cash', force: true });
-  const plan = await api(page, 'POST', '/layaway/plans', { customer_id: customer.id, branch_id: branch.id, items: [{ product_id: item.id, quantity: 1 }], payment_method: 'cash', amount_tendered: 400, payment_frequency: 'monthly' });
+  const session = await myDrawerSession(page, branch.id);
+  const plan = await api(page, 'POST', '/layaway/plans', { drawer_session_id: session.id, customer_id: customer.id, branch_id: branch.id, items: [{ product_id: item.id, quantity: 1 }], payment_method: 'cash', amount_tendered: 400, payment_frequency: 'monthly' });
   const done = await api(page, 'PATCH', `/layaway/plans/${plan.id}/payments`, { amount: plan.total - 400, payment_method: 'credit_card' });
   expect(done.status).toBe('completed');
   return { plan: done, item, customer, branch };
