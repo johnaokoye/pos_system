@@ -505,6 +505,9 @@ Object.assign(App, {
   async showConsOrderForm() {
     const [agreements, branches] = await Promise.all([this.api('GET', '/consignment/agreements?status=approved'), this.api('GET', '/branches')]);
     if (!agreements.length) { this.alert('There are no approved consignment agreements to order on yet', 'warning'); return; }
+    // One key per opened form: a second Create Order click gets the same order back.
+    this._consOrderKey = `co-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}${Math.random().toString(36).slice(2, 10)}`;
+    this._consOrderSaving = false;
     this.showModal(`
       <div class="modal" style="max-width:640px">
         <div class="modal-header"><span class="modal-title">New Consignment Order</span><button class="modal-close">✕</button></div>
@@ -517,7 +520,7 @@ Object.assign(App, {
           <div id="co-items" style="font-size:13px;color:var(--text-muted)">Choose the agreement to list its items.</div>
           <div class="form-group" style="margin-top:8px"><label>Notes</label><input id="co-notes"></div>
         </div>
-        <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button><button class="btn btn-primary" onclick="App._consSaveOrder()">Create Order</button></div>
+        <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button><button class="btn btn-primary" id="co-save" onclick="App._consSaveOrder()">Create Order</button></div>
       </div>`);
   },
   async _consOrderAgreementChanged() {
@@ -547,13 +550,22 @@ Object.assign(App, {
     if (item && cell) cell.innerHTML = this._consOrderCostText(item, sel.value);
   },
   async _consSaveOrder() {
+    if (this._consOrderSaving) return;
     const items = [...document.querySelectorAll('.co-qty')].map(i => ({ product_id: i.dataset.product, uom_id: document.querySelector(`.co-unit[data-product="${i.dataset.product}"]`)?.value || null, quantity: parseFloat(i.value) || 0 })).filter(i => i.quantity > 0);
+    const btn = document.getElementById('co-save');
+    this._consOrderSaving = true;
+    if (btn) { btn.disabled = true; btn.textContent = 'Creating…'; }
     try {
-      const o = await this.api('POST', '/consignment/orders', { agreement_id: document.getElementById('co-agr').value, branch_id: document.getElementById('co-branch').value, expected_date: document.getElementById('co-date').value, notes: document.getElementById('co-notes').value, items });
-      this.alert(`${o.order_number} created — waiting for approval`, 'success');
+      const o = await this.api('POST', '/consignment/orders', { agreement_id: document.getElementById('co-agr').value, branch_id: document.getElementById('co-branch').value, expected_date: document.getElementById('co-date').value, notes: document.getElementById('co-notes').value, items, client_key: this._consOrderKey });
+      this.alert(`${o.order_number} ${o.already_created ? 'was already created' : 'created'} — waiting for approval`, 'success');
+      this.closeModal();
       this.renderConsignment('orders');
       this.viewConsOrder(o.id);
-    } catch (e) { this.alert(e.message, 'error'); }
+    } catch (e) {
+      this._consOrderSaving = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'Create Order'; }
+      this.alert(e.message, 'error');
+    }
   },
 
   async viewConsOrder(id) {

@@ -4115,6 +4115,10 @@ async function _init() {
     // retry after the submit step failed — returns the request already made.
     'ALTER TABLE purchase_requests ADD COLUMN client_key TEXT',
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_purchase_requests_client_key ON purchase_requests(client_key) WHERE client_key IS NOT NULL',
+    // Same for a new consignment order (POST /consignment/orders client_key):
+    // a double click on Create Order returns the order already made.
+    'ALTER TABLE consignment_orders ADD COLUMN client_key TEXT',
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_consignment_orders_client_key ON consignment_orders(client_key) WHERE client_key IS NOT NULL',
     // Cycle counts allow for stock that moves while a count is open: each
     // upload line records the system on-hand when it was saved, and the line's
     // variance is measured against that (expected_at_count) rather than the

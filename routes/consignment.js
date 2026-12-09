@@ -767,6 +767,18 @@ router.get('/orders/:id', canView, async (req, res) => {
 
 // { agreement_id, branch_id, expected_date, notes, items: [{ product_id, quantity }] }
 router.post('/orders', requirePermission('consignment_agreements'), async (req, res) => {
+  // Same form sent again (double click while the first is still saving, or a
+  // retry): hand back the order it already made instead of a duplicate.
+  const clientKey = String(req.body.client_key || '').trim().slice(0, 100) || null;
+  const existing = async () => {
+    if (!clientKey) return null;
+    const { rows: [o] } = await db.execute({ sql: 'SELECT id FROM consignment_orders WHERE client_key = ?', args: [clientKey] });
+    return o ? { ...(await loadOrder(db, o.id)), already_created: true } : null;
+  };
+  try {
+    const again = await existing();
+    if (again) return res.json(again);
+  } catch (e) { return send(res, e); }
   const tx = await db.transaction('write');
   let committed = false;
   try {
@@ -792,8 +804,8 @@ router.post('/orders', requirePermission('consignment_agreements'), async (req, 
     }
     const number = await nextNumber(tx, 'consignment_orders', 'order_number', 'CON-', 6);
     const r = await tx.execute({
-      sql: "INSERT INTO consignment_orders (order_number, agreement_id, supplier_id, branch_id, expected_date, notes, created_by, status) VALUES (?,?,?,?,?,?,?,'pending_approval')",
-      args: [number, a.id, a.supplier_id, b.id, isDay(req.body.expected_date) ? req.body.expected_date : null, String(req.body.notes || '').trim() || null, req.employee?.id || null],
+      sql: "INSERT INTO consignment_orders (order_number, agreement_id, supplier_id, branch_id, expected_date, notes, created_by, status, client_key) VALUES (?,?,?,?,?,?,?,'pending_approval',?)",
+      args: [number, a.id, a.supplier_id, b.id, isDay(req.body.expected_date) ? req.body.expected_date : null, String(req.body.notes || '').trim() || null, req.employee?.id || null, clientKey],
     });
     const id = Number(r.lastInsertRowid);
     for (const i of items) {
@@ -805,6 +817,11 @@ router.post('/orders', requirePermission('consignment_agreements'), async (req, 
     res.status(201).json(await loadOrder(db, id));
   } catch (e) {
     if (!committed) await tx.rollback().catch(() => {});
+    // Two copies of the same form at once: the other one won the key.
+    if (!committed && clientKey && /UNIQUE/i.test(e.message) && /client_key/i.test(e.message)) {
+      const won = await existing().catch(() => null);
+      if (won) return res.json(won);
+    }
     send(res, e);
   }
 });

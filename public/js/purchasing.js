@@ -2408,12 +2408,18 @@ Object.assign(App, {
   async _confirmPOToConsignment(id) {
     const reason = document.getElementById('po-cons-reason')?.value.trim();
     if (!reason) { this.alert('Enter the reason', 'warning'); return; }
+    const btn = document.getElementById('po-cons-confirm');
+    if (btn?.disabled) return;
+    if (btn) { btn.disabled = true; btn.textContent = 'Moving…'; }
     try {
       const out = await this.api('POST', `/purchase-orders/${id}/convert-to-consignment`, { reason });
       this.closeModal();
       this.alert(`Consignment order ${out.orders.map(o => o.order_number).join(', ')} raised${out.status === 'cancelled' ? ' — the PO had nothing else on it and is cancelled' : ''}. Receive the delivery under Purchasing → Consignment.`, 'success');
       this.viewPO(id);
-    } catch (e) { this.alert(e.message, 'error'); }
+    } catch (e) {
+      if (btn) { btn.disabled = false; btn.textContent = 'Move to Consignment Order'; }
+      this.alert(e.message, 'error');
+    }
   },
 
   async showReceivePO(id) {
