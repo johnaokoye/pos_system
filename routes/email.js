@@ -184,6 +184,12 @@ function lineDiscountTotal(tx) {
 // The items on layaway behind a layaway deposit/payment/refund receipt
 // (tx.layaway from lib/layawayReceipt.js), with where the plan stands.
 function layawaySummaryRows(l) {
+  if (l.kind === 'reopen_refund') return [
+    ['Layaway Total', fmt(l.total)],
+    ['Payment Refunded', fmt(l.refund_amount)],
+    ['Paid to Date', fmt(l.paid_to_date)],
+    ['Balance Remaining', fmt(l.balance)],
+  ];
   return [
     ['Layaway Total', fmt(l.total)],
     l.kind === 'refund' ? null : ['Paid to Date', fmt(l.paid_to_date)],
@@ -194,7 +200,7 @@ function layawaySummaryRows(l) {
 function layawayItemsHtml(tx) {
   const l = tx.layaway;
   if (!l) return '';
-  const note = l.kind === 'refund' ? 'Layaway cancelled — items returned to stock.' : l.completed ? 'Paid in full — ready for pickup.' : 'Items are held for you until the layaway is paid in full.';
+  const note = l.kind === 'reopen_refund' ? 'Payment refunded — layaway reopened. Items are still held until it is paid in full.' : l.kind === 'refund' ? 'Layaway cancelled — items returned to stock.' : l.completed ? 'Paid in full — ready for pickup.' : 'Items are held for you until the layaway is paid in full.';
   return `
       <div style="margin-top:16px;font-size:13px;font-weight:700;color:${BRAND.black}">Items on Layaway ${l.plan_number}</div>
       <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e8e8e8;border-radius:6px;font-size:13px;margin-top:6px">

@@ -3044,6 +3044,27 @@ async function _init() {
     // the regular shelf price it was marked up from.
     'ALTER TABLE layaway_plans ADD COLUMN markup_percent REAL NOT NULL DEFAULT 0',
     'ALTER TABLE layaway_plan_items ADD COLUMN base_unit_price REAL',
+    // Reopening a completed layaway (PATCH /layaway/plans/:id/reopen): the
+    // payment that completed it is refunded and marked reversed, and stops
+    // counting towards amount_paid; layaway_reopenings logs each one.
+    'ALTER TABLE layaway_payments ADD COLUMN reversed_at DATETIME',
+    'ALTER TABLE layaway_payments ADD COLUMN reversed_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE layaway_payments ADD COLUMN reopening_id INTEGER',
+    `CREATE TABLE IF NOT EXISTS layaway_reopenings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      plan_id INTEGER NOT NULL REFERENCES layaway_plans(id),
+      payment_id INTEGER NOT NULL REFERENCES layaway_payments(id),
+      completion_transaction_id INTEGER REFERENCES transactions(id),
+      amount REAL NOT NULL,
+      refund_method TEXT,
+      refund_transaction_id INTEGER REFERENCES transactions(id),
+      drawer_session_id INTEGER REFERENCES drawer_sessions(id),
+      amount_paid_after REAL NOT NULL,
+      reason TEXT NOT NULL,
+      authorized_by INTEGER REFERENCES employees(id),
+      employee_id INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
     // Rental issue/dispatch phase — an agreement now sits at 'awaiting_issue'
     // between payment (checkout) and the rental clock actually starting;
     // checkout_datetime/checkout_date are left unset until PATCH .../issue
@@ -5065,6 +5086,14 @@ async function _init() {
       // Administrator and Manager.
       if (!('returns_override' in perms)) {
         perms.returns_override = /^(administrator|manager)$/i.test(String(g.name || '').trim());
+        changed = true;
+      }
+      // Authorizing, with a PIN, the reopening of a completed layaway (its
+      // completing payment refunded, plan back to Active) — standalone (not
+      // inherited with the Layaway module); starts on Administrator only
+      // (owner's choice, 2026-12-09).
+      if (!('layaway_reverse' in perms)) {
+        perms.layaway_reverse = /^administrator$/i.test(String(g.name || '').trim());
         changed = true;
       }
       if (changed) await db.execute({ sql: 'UPDATE security_groups SET permissions = ? WHERE id = ?', args: [JSON.stringify(perms), g.id] });

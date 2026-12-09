@@ -39,6 +39,12 @@ async function attachItemsAndPayments(plan) {
   plan.items = items;
   const { rows: payments } = await db.execute({ sql: 'SELECT lpay.*, e.first_name || \' \' || e.last_name as employee_name FROM layaway_payments lpay LEFT JOIN employees e ON lpay.employee_id = e.id WHERE lpay.plan_id = ? ORDER BY lpay.created_at ASC', args: [plan.id] });
   plan.payments = payments;
+  const { rows: reopenings } = await db.execute({ sql: `SELECT r.*, lp.payment_number, t.transaction_number AS refund_transaction_number,
+      a.first_name || ' ' || a.last_name AS authorized_by_name, e.first_name || ' ' || e.last_name AS employee_name
+    FROM layaway_reopenings r LEFT JOIN layaway_payments lp ON lp.id = r.payment_id LEFT JOIN transactions t ON t.id = r.refund_transaction_id
+    LEFT JOIN employees a ON a.id = r.authorized_by LEFT JOIN employees e ON e.id = r.employee_id
+    WHERE r.plan_id = ? ORDER BY r.id`, args: [plan.id] });
+  plan.reopenings = reopenings;
   return plan;
 }
 
@@ -277,6 +283,140 @@ router.patch('/plans/:id/cancel', requirePermission('layaway_cancel'), async (re
       // Once committed, the cancellation is saved — rolling back a closed transaction
       // throws and would crash the process (unhandled rejection), so only
       // roll back if the commit itself never happened.
+      if (!committed) await tx.rollback();
+      res.status(committed ? 500 : 400).json({ error: e.message });
+    }
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── Reopen a completed plan ───────────────────────────────────────────────
+// A plan completed by mistake (owner's request, 2026-12-09): the payment that
+// completed it is refunded from the till and marked reversed, and the plan
+// goes back to Active with that amount owing again. The items stay held
+// (they were set aside when the plan was made), so nothing moves in stock;
+// Cancel Plan works on it afterwards as usual. Anyone who can open Layaway
+// can start it; a reason and the PIN of someone with the standalone
+// `layaway_reverse` permission are required.
+
+const REOPEN_REFUND_METHODS = ['cash', 'credit_card', 'debit_card', 'check'];
+
+async function layawayReverseAuthorizer(pinValue) {
+  const pin = String(pinValue || '').trim();
+  if (!pin) return { error: 'A manager must enter their PIN to reopen a completed layaway', code: 'override_required' };
+  const { rows } = await db.execute({ sql: 'SELECT e.id, e.first_name, e.last_name, sg.permissions FROM employees e LEFT JOIN security_groups sg ON e.security_group_id = sg.id WHERE e.active = 1 AND e.pin = ?', args: [pin] });
+  const who = rows.find(r => { try { return JSON.parse(r.permissions || '{}').layaway_reverse === true; } catch { return false; } });
+  return who ? { id: who.id, name: `${who.first_name} ${who.last_name}` } : { error: "That PIN isn't someone who can reopen completed layaways", code: 'override_invalid' };
+}
+
+// The till the refund comes out of: the one sent if still open, else the
+// person's own open one. Cash needs one, and no more than it holds; other
+// methods take the person's drawer if they have one open (so it comes off
+// that tender on the drawer report), else none.
+async function reopenRefundDrawer({ method, drawerSessionId, employeeId, amount }) {
+  let session = null;
+  if (drawerSessionId) ({ rows: [session] } = await db.execute({ sql: "SELECT id FROM drawer_sessions WHERE id = ? AND status = 'open'", args: [drawerSessionId] }));
+  if (!session && employeeId) {
+    const { rows } = await db.execute({ sql: "SELECT id FROM drawer_sessions WHERE employee_id = ? AND status = 'open' ORDER BY opened_at DESC", args: [employeeId] });
+    if (rows.length > 1 && method === 'cash') return { error: 'You have more than one cash drawer open. Refund the cash from the POS, on the drawer it comes out of.', code: 'drawer_ambiguous' };
+    session = rows[0] || null;
+  }
+  if (method === 'cash') {
+    if (!session) return { error: 'A cash refund comes out of a cash drawer. Open one first, or refund by card or cheque.', code: 'drawer_required' };
+    const { loadDrawerSession } = require('../lib/drawerReport');
+    const r = (await loadDrawerSession(db, session.id)).report;
+    const inDrawer = Math.round((r.float.opening + r.cash_sales - r.payouts_total - r.cash_refunds) * 100) / 100;
+    if (amount > inDrawer + 0.001) return { error: `Only ${inDrawer.toFixed(2)} cash is in this drawer — refund by card or cheque instead`, code: 'drawer_short' };
+  }
+  return { sessionId: session ? session.id : null };
+}
+
+// Supplier-owned goods on a paid-off layaway became billable when it was paid
+// off; once that's been queued for Books or the month's reconciliation is
+// approved, it can't quietly stop being a sale.
+async function consignmentReopenBlock(planId) {
+  const { rows } = await db.execute({ sql: "SELECT id, agreement_id, qualified_on FROM layaway_lot_allocations WHERE plan_id = ? AND owner = 'consignment' AND qualified_on IS NOT NULL", args: [planId] });
+  if (!rows.length) return null;
+  const { rows: posted } = await db.execute({ sql: `SELECT 1 FROM consignment_postings WHERE source_key IN (${rows.map(() => '?').join(',')}) LIMIT 1`, args: rows.map(r => `layaway:${r.id}`) });
+  if (posted.length) return 'Supplier-owned items on this layaway have already been sent to the accounts as sold, so it can\'t be reopened. Cancel it with a return instead, or ask Finance.';
+  const { periodBounds } = require('../lib/consignmentRecon');
+  for (const a of rows) {
+    const { rows: recons } = await db.execute({ sql: "SELECT recon_number, period FROM consignment_reconciliations WHERE agreement_id = ? AND status = 'approved'", args: [a.agreement_id] });
+    const locked = recons.find(r => a.qualified_on <= periodBounds(r.period).last);
+    if (locked) return `Supplier-owned items on this layaway were billed on consignment reconciliation ${locked.recon_number}, which is approved, so it can't be reopened.`;
+  }
+  return null;
+}
+
+router.patch('/plans/:id/reopen', requirePermission('layaway'), async (req, res) => {
+  try {
+    const reason = String(req.body.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Enter the reason for reopening this layaway', code: 'reason_required' });
+    const { rows: [plan] } = await db.execute({ sql: 'SELECT * FROM layaway_plans WHERE id = ?', args: [req.params.id] });
+    if (!plan) return res.status(404).json({ error: 'Not found' });
+    if (plan.status !== 'completed') return res.status(400).json({ error: `Only a completed layaway can be reopened — this one is ${plan.status}` });
+
+    const authorizer = await layawayReverseAuthorizer(req.body.pin);
+    if (authorizer.error) return res.status(403).json({ error: authorizer.error, code: authorizer.code });
+
+    // The payment that completed it: the one on its completion transaction,
+    // else (older data) the latest one not reversed.
+    const { rows: [payment] } = await db.execute({
+      sql: `SELECT * FROM layaway_payments WHERE plan_id = ? AND reversed_at IS NULL
+            ORDER BY CASE WHEN transaction_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`,
+      args: [plan.id, plan.completion_transaction_id || 0],
+    });
+    if (!payment) return res.status(400).json({ error: 'No payment on this layaway to reverse' });
+    if (payment.is_deposit) return res.status(400).json({ error: 'This layaway was paid off with its deposit — cancel it instead of reopening it' });
+
+    const blocked = await consignmentReopenBlock(plan.id);
+    if (blocked) return res.status(400).json({ error: blocked, code: 'consignment_billed' });
+
+    const amount = Math.round(Number(payment.amount) * 100) / 100;
+    // A payment whose sale was already voided has had its money taken back
+    // there — nothing to refund again.
+    const { rows: [payTx] } = payment.transaction_id
+      ? await db.execute({ sql: 'SELECT id, status FROM transactions WHERE id = ?', args: [payment.transaction_id] })
+      : { rows: [] };
+    const alreadyVoided = payTx?.status === 'voided';
+
+    const employeeId = req.employee?.id || req.body.employee_id || null;
+    let method = null, drawerSessionId = null, refundTxNumber = null;
+    if (!alreadyVoided && amount > 0) {
+      method = String(req.body.refund_method || '');
+      if (!REOPEN_REFUND_METHODS.includes(method)) return res.status(400).json({ error: 'Choose how the payment is refunded: cash, card or cheque', code: 'refund_method_required' });
+      const drawer = await reopenRefundDrawer({ method, drawerSessionId: req.body.drawer_session_id, employeeId, amount });
+      if (drawer.error) return res.status(400).json({ error: drawer.error, code: drawer.code });
+      drawerSessionId = drawer.sessionId;
+      refundTxNumber = await nextNumber(db, 'transactions', 'transaction_number', 'TXN-', 6);
+    }
+
+    const amountPaidAfter = Math.max(0, Math.round((Number(plan.amount_paid) - amount) * 100) / 100);
+    const nextDue = addInterval(storeToday(), plan.payment_frequency);
+
+    const tx = await db.transaction('write');
+    let committed = false;
+    try {
+      let refundTxId = null;
+      if (refundTxNumber) {
+        const r = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?)`, args: [refundTxNumber, plan.customer_id, employeeId, plan.customer_id, plan.branch_id, drawerSessionId, -amount, 0, -amount, method, 0, 0, `Layaway reopened ${plan.plan_number} — refund of ${payment.payment_number}`, 'pos'] });
+        refundTxId = Number(r.lastInsertRowid);
+        await tx.execute({ sql: `INSERT INTO transaction_items (transaction_id,product_id,product_name,sku,quantity,unit_price,tax_amount,total) VALUES (?,?,?,?,?,?,?,?)`, args: [refundTxId, null, `Layaway Payment Refund — ${plan.plan_number}`, 'LAYAWAY-REFUND', 1, -amount, 0, -amount] });
+      }
+      const ins = await tx.execute({ sql: `INSERT INTO layaway_reopenings (plan_id, payment_id, completion_transaction_id, amount, refund_method, refund_transaction_id, drawer_session_id, amount_paid_after, reason, authorized_by, employee_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, args: [plan.id, payment.id, plan.completion_transaction_id || null, amount, method, refundTxId, drawerSessionId, amountPaidAfter, reason, authorizer.id, employeeId] });
+      const reopeningId = Number(ins.lastInsertRowid);
+      await tx.execute({ sql: 'UPDATE layaway_payments SET reversed_at = CURRENT_TIMESTAMP, reversed_by = ?, reopening_id = ? WHERE id = ?', args: [authorizer.id, reopeningId, payment.id] });
+      await tx.execute({ sql: "UPDATE layaway_plans SET status = 'active', amount_paid = ?, completed_at = NULL, completion_transaction_id = NULL, next_due_date = ? WHERE id = ?", args: [amountPaidAfter, nextDue, plan.id] });
+      // Take back what completing it added to the customer.
+      await tx.execute({ sql: 'UPDATE customers SET loyalty_points = MAX(0, loyalty_points - ?), total_spent = total_spent - ? WHERE id = ?', args: [Math.floor(plan.total * 0.5), plan.total, plan.customer_id] });
+      // Not paid off any more: nothing on it is billable to a supplier until it is again.
+      await tx.execute({ sql: 'UPDATE layaway_lot_allocations SET qualified_on = NULL, unit_cost = NULL, transaction_id = NULL WHERE plan_id = ?', args: [plan.id] });
+      await tx.commit();
+      committed = true;
+
+      const { rows: [updated] } = await db.execute({ sql: detailJoin() + ' WHERE lp.id = ?', args: [plan.id] });
+      await attachItemsAndPayments(updated);
+      res.json({ ...updated, reopened: { amount, refund_method: method, refund_transaction_id: refundTxId, already_voided: alreadyVoided, authorized_by_name: authorizer.name } });
+    } catch(e) {
       if (!committed) await tx.rollback();
       res.status(committed ? 500 : 400).json({ error: e.message });
     }

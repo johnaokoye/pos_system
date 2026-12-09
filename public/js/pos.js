@@ -3075,6 +3075,12 @@ Object.assign(App, {
   // printout lists what's on the plan and where it stands. Mirrors
   // layawayItemsHtml() in routes/email.js.
   _layawaySummaryRows(l) {
+    if (l.kind === 'reopen_refund') return [
+      ['Layaway Total', this.fmt(l.total)],
+      ['Payment Refunded', this.fmt(l.refund_amount)],
+      ['Paid to Date', this.fmt(l.paid_to_date)],
+      ['Balance Remaining', this.fmt(l.balance)],
+    ];
     return [
       ['Layaway Total', this.fmt(l.total)],
       l.kind === 'refund' ? null : ['Paid to Date', this.fmt(l.paid_to_date)],
@@ -3084,6 +3090,7 @@ Object.assign(App, {
   },
 
   _layawayReceiptNote(l) {
+    if (l.kind === 'reopen_refund') return 'Payment refunded — layaway reopened. Items are still held until it is paid in full.';
     return l.kind === 'refund' ? 'Layaway cancelled — items returned to stock.' : l.completed ? 'Paid in full — ready for pickup.' : 'Items are held for you until the layaway is paid in full.';
   },
 

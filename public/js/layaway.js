@@ -405,10 +405,12 @@ Object.assign(App, {
           <strong>Payment History</strong>
           <table class="table">
             <thead><tr><th>Payment #</th><th>Date</th><th>Amount</th><th>Method</th><th>Type</th><th></th></tr></thead>
-            <tbody>${p.payments.map(pay => `<tr><td>${pay.payment_number}</td><td>${this.fmtDateTime(pay.created_at)}</td><td>${this.fmt(pay.amount)}</td><td>${(pay.payment_method||'').replace(/_/g, ' ')}</td><td>${pay.is_deposit ? 'Deposit' : 'Installment'}</td><td>${pay.transaction_id ? `<button class="btn btn-sm btn-outline" onclick="App._printLayawayReceipt(${pay.transaction_id})">🧾 Receipt</button>` : ''}</td></tr>`).join('')}</tbody>
+            <tbody>${p.payments.map(pay => `<tr${pay.reversed_at ? ' style="color:var(--text-muted)"' : ''}><td>${pay.payment_number}</td><td>${this.fmtDateTime(pay.created_at)}</td><td>${pay.reversed_at ? `<s>${this.fmt(pay.amount)}</s>` : this.fmt(pay.amount)}</td><td>${(pay.payment_method||'').replace(/_/g, ' ')}</td><td>${pay.is_deposit ? 'Deposit' : 'Installment'}${pay.reversed_at ? ` <span class="badge-pill badge-secondary">Refunded ${this.fmtDate(pay.reversed_at)}</span>` : ''}</td><td>${pay.transaction_id ? `<button class="btn btn-sm btn-outline" onclick="App._printLayawayReceipt(${pay.transaction_id})">🧾 Receipt</button>` : ''}</td></tr>`).join('')}</tbody>
           </table>
+          ${this._layawayReopeningsHtml(p)}
         </div>
         <div class="modal-footer">
+          ${p.status==='completed' && this.can('layaway') ? `<button class="btn btn-outline" onclick="App.closeModal();App.reopenLayawayPlan(${p.id})">↩ Reopen Plan</button>` : ''}
           ${p.status==='active' && this.can('layaway_payments') ? `<button class="btn btn-primary" onclick="App.closeModal();App.showLayawayPaymentModal(${p.id})">Record Payment</button>` : ''}
           ${p.status==='active' && this.can('layaway_cancel') ? `<button class="btn btn-danger" onclick="App.closeModal();App.cancelLayawayPlan(${p.id})">Cancel Plan</button>` : ''}
           <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
@@ -461,6 +463,82 @@ Object.assign(App, {
       this.renderLayaway();
       this._printLayawayReceipt([...(plan.payments || [])].sort((a, b) => b.id - a.id)[0]?.transaction_id);
     } catch(e) { this.alert(e.message, 'error'); }
+  },
+
+  // Reopenings of a plan completed in error (PATCH /layaway/plans/:id/reopen).
+  _layawayReopeningsHtml(p) {
+    const list = p.reopenings || [];
+    if (!list.length) return '';
+    const how = { cash: 'Cash', credit_card: 'Card', debit_card: 'Debit card', check: 'Cheque' };
+    return `<div style="margin-top:12px"><strong>Reopened</strong>
+      <table class="table" style="margin-top:4px">
+        <thead><tr><th>Date</th><th>Payment</th><th>Refunded</th><th>Reason</th><th>Authorized By</th><th></th></tr></thead>
+        <tbody>${list.map(r => `<tr>
+          <td>${this.fmtDateTime(r.created_at)}</td>
+          <td>${this.escapeAttr(r.payment_number || '')}</td>
+          <td>${r.refund_transaction_id ? `${this.fmt(r.amount)} · ${how[r.refund_method] || r.refund_method}` : `<span style="color:var(--text-muted)">none — payment already voided</span>`}</td>
+          <td>${this.escapeAttr(r.reason || '')}</td>
+          <td>${this.escapeAttr(r.authorized_by_name || '')}${r.employee_name && r.employee_name !== r.authorized_by_name ? `<div style="font-size:11px;color:var(--text-muted)">by ${this.escapeAttr(r.employee_name)}</div>` : ''}</td>
+          <td>${r.refund_transaction_id ? `<button class="btn btn-sm btn-outline" onclick="App._printLayawayReceipt(${r.refund_transaction_id})">🧾 Receipt</button>` : ''}</td>
+        </tr>`).join('')}</tbody>
+      </table></div>`;
+  },
+
+  async reopenLayawayPlan(id) {
+    const p = await this.api('GET', `/layaway/plans/${id}`);
+    if (p.status !== 'completed') { this.alert('Only a completed layaway can be reopened', 'warning'); return; }
+    const pay = (p.payments || []).find(x => x.transaction_id && x.transaction_id === p.completion_transaction_id)
+      || [...(p.payments || [])].filter(x => !x.reversed_at).sort((a, b) => b.id - a.id)[0];
+    if (!pay) { this.alert('No payment on this layaway to reverse', 'error'); return; }
+    const methods = [['cash', 'Cash'], ['credit_card', 'Card'], ['debit_card', 'Debit card'], ['check', 'Cheque']];
+    const dflt = methods.some(([k]) => k === pay.payment_method) ? pay.payment_method : 'cash';
+    this.showModal(`
+      <div class="modal" style="max-width:440px">
+        <div class="modal-header">
+          <span class="modal-title">Reopen Layaway ${this.escapeAttr(p.plan_number)}</span>
+          <button class="modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">The payment that completed this plan — <strong>${this.escapeAttr(pay.payment_number)}</strong>, ${this.fmt(pay.amount)} on ${this.fmtDate(pay.created_at)} — is refunded to the customer, and the plan goes back to <strong>Active</strong> with ${this.fmt(pay.amount)} owing again. The items stay held for the customer. If the plan shouldn't exist at all, cancel it once it's reopened.</p>
+          <div class="form-group"><label>Reason *</label>
+            <input type="text" id="lr-reason" placeholder="e.g. Final payment entered on the wrong plan">
+          </div>
+          <div class="form-group"><label>Refund Method</label>
+            <select id="lr-method">${methods.map(([k, l]) => `<option value="${k}" ${k === dflt ? 'selected' : ''}>${l}</option>`).join('')}</select>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:4px">A cash refund comes out of your open cash drawer. If the payment's sale was already voided, nothing is refunded again.</div>
+          </div>
+          <div class="form-group"><label>Manager PIN *</label>
+            <input type="password" id="lr-pin" autocomplete="off" placeholder="PIN of someone who can reopen layaways">
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.closeModal()">Back</button>
+          <button class="btn btn-danger" id="lr-save" onclick="App._confirmReopenLayaway(${id})">Refund &amp; Reopen</button>
+        </div>
+      </div>`);
+  },
+
+  async _confirmReopenLayaway(id) {
+    const reason = document.getElementById('lr-reason')?.value.trim();
+    const refund_method = document.getElementById('lr-method')?.value;
+    const pin = document.getElementById('lr-pin')?.value.trim();
+    if (!reason) { this.alert('Enter the reason for reopening this layaway', 'error'); return; }
+    if (!pin) { this.alert('A manager must enter their PIN', 'error'); return; }
+    const btn = document.getElementById('lr-save');
+    if (btn) btn.disabled = true;
+    try {
+      const plan = await this.api('PATCH', `/layaway/plans/${id}/reopen`, {
+        reason, refund_method, pin, drawer_session_id: this.currentDrawerSession?.id || null,
+      });
+      this.closeModal();
+      const r = plan.reopened || {};
+      this.alert(r.refund_transaction_id ? `Layaway ${plan.plan_number} reopened — ${this.fmt(r.amount)} refunded` : `Layaway ${plan.plan_number} reopened`);
+      this.renderLayaway();
+      if (r.refund_transaction_id) this._printLayawayReceipt(r.refund_transaction_id);
+    } catch(e) {
+      if (btn) btn.disabled = false;
+      this.alert(e.message, 'error');
+    }
   },
 
   cancelLayawayPlan(id) {
