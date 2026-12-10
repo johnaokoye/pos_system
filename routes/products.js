@@ -13,7 +13,7 @@ const { getOutstandingQty, getOutOfServiceQty } = require('../lib/rentalAvailabi
 const { mergeProducts } = require('../lib/productMerge');
 const { HAS_ISSUE_SQL, ISSUE_LABEL_SQL, csvEscape, rowsToCsv } = require('../lib/productIssues');
 const { getSetting } = require('../lib/settings');
-const { storeToday } = require('../lib/storeTime');
+const { storeToday, storeOffsetModifier } = require('../lib/storeTime');
 const { layawayRules, layawayEligibleSql } = require('../lib/layawayEligibility');
 const { EACH, unitsByProduct, unitLabel, productUnits } = require('../lib/units');
 
@@ -360,6 +360,45 @@ router.get('/movements', requirePermission('inventory'), async (req, res) => {
 });
 
 // GET export filtered products as CSV
+// Non-Inventory Items tab, "Received on purchase orders": typed-in, internal
+// use and service PO lines with something received that were never linked to
+// an item (so they aren't products and the list above can't show them), with
+// the department of the purchase request the PO came from. `q` searches
+// item/PO/request/department/supplier.
+router.get('/non-inventory-received', requireAnyPermission('inventory', 'purchasing'), async (req, res) => {
+  try {
+    const q = String(req.query.q || '').trim();
+    const args = [];
+    let where = '';
+    if (q) {
+      where = ` AND (poi.product_name LIKE ? OR poi.sku LIKE ? OR po.po_number LIKE ? OR s.name LIKE ? OR pr.pr_number LIKE ? OR pr.department LIKE ? OR b.name LIKE ?)`;
+      const like = `%${q}%`;
+      args.push(like, like, like, like, like, like, like);
+    }
+    const { rows } = await db.execute({ sql: `
+      SELECT poi.id, poi.po_id, po.po_number, po.status AS po_status, s.name AS supplier_name, b.name AS branch_name,
+        pr.id AS pr_id, pr.pr_number, NULLIF(TRIM(pr.department), '') AS department,
+        TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS requested_by,
+        poi.product_name, poi.sku, CASE WHEN poi.item_type = 'service' THEN 'service' ELSE 'item' END AS kind,
+        COALESCE(poi.purchase_unit, 'Each') AS unit, poi.quantity_ordered, poi.quantity_received,
+        poi.unit_cost, po.currency, poi.notes,
+        (SELECT MAX(COALESCE(r.received_date, date(r.received_at, ?))) FROM po_receipt_items ri JOIN po_receipts r ON r.id = ri.receipt_id
+          WHERE ri.po_item_id = poi.id AND r.status <> 'reversed') AS received_date
+      FROM purchase_order_items poi
+      JOIN purchase_orders po ON po.id = poi.po_id
+      LEFT JOIN suppliers s ON s.id = po.supplier_id
+      LEFT JOIN branches b ON b.id = po.branch_id
+      LEFT JOIN purchase_requests pr ON pr.id = (SELECT MIN(pr2.id) FROM purchase_requests pr2 WHERE pr2.converted_to_po_id = po.id)
+      LEFT JOIN employees e ON e.id = pr.employee_id
+      WHERE poi.product_id IS NULL AND COALESCE(poi.quantity_received, 0) > 0${where}
+      ORDER BY received_date DESC, po.id DESC, poi.id
+      LIMIT 500`, args: [storeOffsetModifier(), ...args] });
+    const showCost = req.apiKey || canSeeInventoryCost(req.employee?.permissions) || can(req.employee?.permissions, 'purchasing');
+    if (!showCost) for (const r of rows) delete r.unit_cost;
+    res.json(rows);
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 router.get('/export', requirePermission('inventory_export'), async (req, res) => {
   try {
     const { search, category, brand, active, low_stock, branch_id, supplier_id, is_rental, is_service, is_non_inventory, consignment } = req.query;

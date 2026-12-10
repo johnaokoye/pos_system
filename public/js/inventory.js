@@ -160,7 +160,11 @@ Object.assign(App, {
   // quote/PR pickers, so they can be reused or ordered again later.
   async renderNonInventoryTab(tabsHtml, filters = null) {
     const initialSearch = filters?.search || '';
-    const products = await this.api('GET', `/products?is_non_inventory=1${initialSearch ? `&search=${encodeURIComponent(initialSearch)}` : ''}`);
+    const qs = initialSearch ? encodeURIComponent(initialSearch) : '';
+    const [products, received] = await Promise.all([
+      this.api('GET', `/products?is_non_inventory=1${qs ? `&search=${qs}` : ''}`),
+      this._nonInvReceived(qs),
+    ]);
     if (this.section !== 'inventory') return;
     document.getElementById('content').innerHTML = `
       <div class="section-header">
@@ -174,12 +178,21 @@ Object.assign(App, {
         </div>
       </div>
       <p style="color:var(--text-muted);font-size:13px;margin:-8px 0 14px">
-        Items purchased to fulfill a specific quotation. They're still searchable when building a new quote or purchase request —
+        Items purchased to fulfill a specific quotation or work order. They're still searchable when building a new quote or purchase request —
         use "Add to Warehouse Inventory" once you're stocking one for general sale.
       </p>
       <div class="card">
         <div class="table-wrap" id="noninv-table-wrap" style="max-height:65vh;overflow-y:auto">
           ${this.buildNonInventoryTable(products)}
+        </div>
+      </div>
+      <h3 style="margin:22px 0 4px">Received on Purchase Orders</h3>
+      <p style="color:var(--text-muted);font-size:13px;margin:0 0 10px">
+        Typed-in, internal-use and service lines received on a purchase order that were never added to inventory, with the department whose purchase request asked for them.
+      </p>
+      <div class="card">
+        <div class="table-wrap" id="noninv-received-wrap" style="max-height:65vh;overflow-y:auto">
+          ${this._nonInvReceivedTable(received)}
         </div>
       </div>`;
 
@@ -190,9 +203,14 @@ Object.assign(App, {
     const refilter = async () => {
       const seq = ++refilterSeq;
       const q = searchEl.value.trim();
-      const filtered = await this.api('GET', `/products?is_non_inventory=1${q ? `&search=${encodeURIComponent(q)}` : ''}`);
+      const [filtered, rec] = await Promise.all([
+        this.api('GET', `/products?is_non_inventory=1${q ? `&search=${encodeURIComponent(q)}` : ''}`),
+        this._nonInvReceived(q ? encodeURIComponent(q) : ''),
+      ]);
       if (seq !== refilterSeq || !document.getElementById('noninv-table-wrap')) return;
       document.getElementById('noninv-table-wrap').innerHTML = this.buildNonInventoryTable(filtered);
+      const recWrap = document.getElementById('noninv-received-wrap');
+      if (recWrap) recWrap.innerHTML = this._nonInvReceivedTable(rec);
     };
     searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(refilter, 250); });
     searchEl.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchTimer); refilter(); } });
@@ -218,6 +236,35 @@ Object.assign(App, {
           </td>
         </tr>`).join('')}
       </tbody>
+    </table>`;
+  },
+
+  // Received PO lines never linked to an item (GET /products/non-inventory-received).
+  async _nonInvReceived(q) {
+    try { return await this.api('GET', `/products/non-inventory-received${q ? `?q=${q}` : ''}`); }
+    catch (e) { return { error: e.message }; }
+  },
+
+  _nonInvReceivedTable(rows) {
+    if (rows?.error) return `<div class="empty-state"><p>${this.escapeAttr(rows.error)}</p></div>`;
+    if (!rows?.length) return '<div class="empty-state"><p>Nothing received on a purchase order outside inventory</p></div>';
+    const showCost = rows.some(r => r.unit_cost !== undefined);
+    const esc = v => this.escapeAttr(v);
+    const canPo = this.can('purchasing');
+    return `<table class="sticky-table">
+      <thead><tr><th>Received</th><th>Item</th><th>Department</th><th>Requested By</th><th>PO #</th><th>Request #</th><th>Supplier</th><th>Branch</th><th style="text-align:right">Qty Received</th>${showCost ? '<th style="text-align:right">Unit Cost</th>' : ''}</tr></thead>
+      <tbody>${rows.map(r => `<tr>
+        <td style="white-space:nowrap">${r.received_date ? this.fmtDate(r.received_date) : '<span style="color:var(--text-muted)">—</span>'}</td>
+        <td><span class="fw-600">${esc(r.product_name)}</span>${r.kind === 'service' ? ' <span class="badge-pill badge-info" style="font-size:10px">Service</span>' : ''}${r.notes ? `<div style="font-size:12px;color:var(--text-muted)">${esc(r.notes)}</div>` : ''}</td>
+        <td>${r.department ? esc(r.department) : `<span style="color:var(--text-muted)">${r.pr_number ? 'Not given on request' : 'No request (PO raised directly)'}</span>`}</td>
+        <td>${esc(r.requested_by) || '—'}</td>
+        <td style="white-space:nowrap">${canPo ? `<a href="#" onclick="App.viewPO(${r.po_id});return false">${esc(r.po_number)}</a>` : esc(r.po_number)}</td>
+        <td style="white-space:nowrap">${esc(r.pr_number) || '—'}</td>
+        <td>${esc(r.supplier_name) || '—'}</td>
+        <td>${esc(r.branch_name) || '—'}</td>
+        <td style="text-align:right;white-space:nowrap">${r.quantity_received} ${esc(r.unit)}</td>
+        ${showCost ? `<td style="text-align:right">${r.currency ? esc(r.currency) + ' ' + this._n2(r.unit_cost) : this.fmt(r.unit_cost)}</td>` : ''}
+      </tr>`).join('')}</tbody>
     </table>`;
   },
 
