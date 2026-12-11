@@ -2079,6 +2079,25 @@ async function _init() {
     // started (mode 'go_live', entered on the Start screen) or found after it
     // ('after_go_live', moved off Total Tools-owned receipts with a reason).
     // lot_id is the supplier-owned receipt it became.
+    // A consignment-agreement item received from its supplier on a PO or a
+    // receipt without a PO as Total Tools' own stock, past the consignment
+    // receive block, with a manager's PIN (lib/consignmentOwnedReceipts.js).
+    // One row per item per receipt; quantity in stock units.
+    { sql: `CREATE TABLE IF NOT EXISTS consignment_owned_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      source_type TEXT NOT NULL,
+      receipt_id INTEGER NOT NULL,
+      po_id INTEGER REFERENCES purchase_orders(id),
+      supplier_id INTEGER REFERENCES suppliers(id),
+      product_id INTEGER NOT NULL REFERENCES products(id),
+      agreement_id INTEGER REFERENCES consignment_agreements(id),
+      agreement_number TEXT,
+      quantity REAL NOT NULL DEFAULT 0,
+      reason TEXT NOT NULL,
+      authorized_by INTEGER REFERENCES employees(id),
+      received_by INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
     { sql: `CREATE TABLE IF NOT EXISTS consignment_opening_stock (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       agreement_id INTEGER NOT NULL REFERENCES consignment_agreements(id),
@@ -5102,6 +5121,13 @@ async function _init() {
       // (owner's choice, 2026-12-09).
       if (!('layaway_reverse' in perms)) {
         perms.layaway_reverse = /^administrator$/i.test(String(g.name || '').trim());
+        changed = true;
+      }
+      // Authorizing, with a PIN, receiving a consignment-agreement item as our
+      // own stock on a PO / receipt without a PO — standalone; Administrator
+      // only to start (owner's choice, 2026-12-11).
+      if (!('consignment_receive_owned' in perms)) {
+        perms.consignment_receive_owned = /^administrator$/i.test(String(g.name || '').trim());
         changed = true;
       }
       if (changed) await db.execute({ sql: 'UPDATE security_groups SET permissions = ? WHERE id = ?', args: [JSON.stringify(perms), g.id] });

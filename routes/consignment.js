@@ -84,6 +84,25 @@ router.get('/opening-stock', canView, async (req, res) => {
   } catch (e) { send(res, e); }
 });
 
+// Agreement items received from their supplier as our own stock, past the
+// consignment receive block with a manager's PIN (lib/consignmentOwnedReceipts.js).
+// supplier_id, agreement_id, q (item/SKU/receipt #/PO #/reason).
+router.get('/owned-receipts', canView, async (req, res) => {
+  try {
+    const { ownedSelect } = require('../lib/consignmentOwnedReceipts');
+    const where = [], args = [];
+    if (req.query.supplier_id) { where.push('o.supplier_id = ?'); args.push(Number(req.query.supplier_id)); }
+    if (req.query.agreement_id) { where.push('o.agreement_id = ?'); args.push(Number(req.query.agreement_id)); }
+    const q = String(req.query.q || '').trim();
+    if (q) {
+      where.push('(p.name LIKE ? OR p.sku LIKE ? OR pr.receipt_number LIKE ? OR dr.receipt_number LIKE ? OR po.po_number LIKE ? OR o.reason LIKE ? OR o.agreement_number LIKE ?)');
+      args.push(...Array(7).fill(`%${q}%`));
+    }
+    const { rows } = await db.execute({ sql: `${ownedSelect()}${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY o.id DESC LIMIT 500`, args });
+    res.json(rows);
+  } catch (e) { send(res, e); }
+});
+
 // After go-live: units recorded as Total Tools' that are really a supplier's.
 // Needs consignment_opening_record; { lines: [{ agreement_id, product_id,
 // branch_id, qty }], note } — all or none, one reason for the lot — or a

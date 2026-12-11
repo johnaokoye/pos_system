@@ -1884,6 +1884,7 @@ Object.assign(App, {
                   </div>
                 </div>
                 <div style="font-size:12px;color:var(--text-muted);margin-top:3px">${r.items.map(i => `${this.escapeAttr(i.product_name)} × ${i.quantity}${i.landed_cost > 0 ? ` <span title="Duty, freight etc. added to the item's cost">(+ ${this.fmt(i.landed_cost)} landed each → cost ${this.fmt(i.new_cost)})</span>` : ''}`).join(' · ')}</div>
+                ${this._receivedAsOwnedHtml(r.received_as_owned)}
                 ${(r.price_changes || []).length ? `<div style="font-size:12px;margin-top:3px">${r.price_changes.map(c => `<div>💲 ${this.escapeAttr(c.product_name)}: ${c.new_unit_cost != null ? `cost ${this._fmtPO(c.old_unit_cost, po)} → <strong>${this._fmtPO(c.new_unit_cost, po)}</strong>` : ''}${c.new_unit_cost != null && c.new_price != null ? ' · ' : ''}${c.new_price != null ? `price ${c.old_price != null ? this.fmt(c.old_price) : '—'} → <strong>${this.fmt(c.new_price)}</strong>` : ''}${c.changed_by_name ? ` <span style="color:var(--text-muted)">(${this.escapeAttr(c.changed_by_name)})</span>` : ''}</div>`).join('')}</div>` : ''}
                 ${r.details_updated_at ? `<div style="font-size:11px;color:var(--text-muted);margin-top:3px">Invoice details updated ${this.fmtDateTime(r.details_updated_at)}${r.details_updated_by_name ? ` by ${this.escapeAttr(r.details_updated_by_name)}` : ''}</div>` : ''}
                 ${r.status === 'reversed' ? `<div style="font-size:12px;color:var(--text-muted);margin-top:3px">Reversed ${this.fmtDateTime(r.reversed_at)}${r.reversed_by_name ? ` by ${this.escapeAttr(r.reversed_by_name)}` : ''} — ${this.escapeAttr(r.reverse_reason)}</div>` : ''}
@@ -2800,11 +2801,11 @@ Object.assign(App, {
       </div>`);
   },
 
-  async submitReceivePO() {
+  async submitReceivePO(owned) {
     const { poId, items, substitutes, received_date, vendor_invoice_number, invoice_date } = this._pendingPOReceipt || {};
     if (!poId) return;
     try {
-      await this.api('PATCH', `/purchase-orders/${poId}/receive`, { items, substitutes: substitutes || [], received_date, vendor_invoice_number: vendor_invoice_number || null, invoice_date: invoice_date || null });
+      await this.api('PATCH', `/purchase-orders/${poId}/receive`, { items, substitutes: substitutes || [], received_date, vendor_invoice_number: vendor_invoice_number || null, invoice_date: invoice_date || null, ...(owned ? { receive_as_owned: owned } : {}) });
       this._pendingPOReceipt = null;
       this._recvPO = null;
       this._recvSubs = [];
@@ -2812,9 +2813,68 @@ Object.assign(App, {
       this.closeSecondaryModal();
       this.closeModal();
       const changed = items.filter(i => i.unit_cost !== undefined || i.selling_price !== undefined).length;
-      this.alert(`Items received and stock updated${changed ? ` — ${changed} price change${changed > 1 ? 's' : ''} applied` : ''}`);
+      this.alert(`Items received and stock updated${changed ? ` — ${changed} price change${changed > 1 ? 's' : ''} applied` : ''}${owned ? ' — consignment items received as our own stock' : ''}`);
       this.renderPurchasing();
-    } catch(e) { this.alert(e.message, 'error'); }
+    } catch(e) {
+      if (this._consOwnedHandled(e, o => this.submitReceivePO(o))) return;
+      this.alert(e.message, 'error');
+    }
+  },
+
+  // A consignment-agreement item refused on a PO / receipt without a PO
+  // (code consignment_item): if it was bought outright, a manager lets this
+  // delivery in as our own stock — reason + PIN of someone with
+  // consignment_receive_owned (lib/consignmentOwnedReceipts.js). Returns true
+  // when the error was this one (the prompt is open or stays open).
+  _consOwnedHandled(e, retry) {
+    const code = e.data?.code;
+    if (code === 'consignment_item' && e.data.override_allowed) { this._showConsOwnedPrompt(e, retry); return true; }
+    if (['owned_reason_required', 'override_required', 'override_invalid'].includes(code) && document.getElementById('cor-pin')) {
+      const btn = document.getElementById('cor-submit');
+      if (btn) btn.disabled = false;
+      this.alert(e.message, 'error');
+      return true;
+    }
+    return false;
+  },
+
+  _showConsOwnedPrompt(e, retry) {
+    this._consOwnedRetry = retry;
+    const items = e.data.items || [];
+    const esc = v => this.escapeAttr(v ?? '');
+    this.showSecondaryModal(`
+      <div class="modal" style="max-width:600px">
+        <div class="modal-header"><span class="modal-title">Consignment Item${items.length === 1 ? '' : 's'} on This Delivery</span><button class="modal-close">✕</button></div>
+        <div class="modal-body" style="font-size:13px">
+          <p style="margin-top:0">${items.length === 1 ? 'This item is' : 'These items are'} on the supplier's consignment agreement, so ${items.length === 1 ? 'it normally comes' : 'they normally come'} in through Purchasing → Consignment as the supplier's stock:</p>
+          <ul style="margin:0 0 12px 18px">${items.map(i => `<li><strong>${esc(i.name)}</strong> <span style="color:var(--text-muted)">— ${esc(i.agreement_number)}</span></li>`).join('')}</ul>
+          <p>If ${items.length === 1 ? 'it was' : 'they were'} bought outright on this order, a manager can receive ${items.length === 1 ? 'it' : 'them'} as <strong>our own stock</strong>: the item's cost and the A/P bill are set as for any receipt, and the agreement stays as it is for later consignment deliveries. The reason and the manager are recorded.</p>
+          <div class="form-group"><label>Reason *</label>
+            <textarea id="cor-reason" rows="2" placeholder="e.g. bought outright on this PO, not on consignment"></textarea></div>
+          <div class="form-group"><label>Manager PIN *</label>
+            <input type="password" id="cor-pin" autocomplete="off" placeholder="PIN of someone who can authorize this"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.closeSecondaryModal()">Cancel</button>
+          <button class="btn btn-success" id="cor-submit" onclick="App._submitConsOwned()">Receive as Our Own Stock</button>
+        </div>
+      </div>`);
+    document.getElementById('cor-reason')?.focus();
+  },
+
+  _submitConsOwned() {
+    const reason = document.getElementById('cor-reason')?.value.trim();
+    const pin = document.getElementById('cor-pin')?.value.trim();
+    if (!reason) return this.alert('Enter why these are being received as our own stock', 'error');
+    if (!pin) return this.alert('A manager must enter their PIN', 'error');
+    const btn = document.getElementById('cor-submit');
+    if (btn) btn.disabled = true;
+    this._consOwnedRetry?.({ reason, pin });
+  },
+
+  _receivedAsOwnedHtml(rows) {
+    if (!(rows || []).length) return '';
+    return `<div style="font-size:12px;margin-top:3px">${rows.map(o => `<div>📦 <strong>${this.escapeAttr(o.product_name)}</strong> (${this.escapeAttr(o.agreement_number || 'consignment agreement')}) received as our own stock — ${o.quantity}, authorized by ${this.escapeAttr(o.authorized_by_name || '?')}: ${this.escapeAttr(o.reason)}</div>`).join('')}</div>`;
   },
 
   // ── Receive Without PO (routes/direct-receipts.js) ─────────────
@@ -3084,13 +3144,13 @@ Object.assign(App, {
       </div>`);
   },
 
-  async _drSubmit(allowDuplicate) {
+  async _drSubmit(allowDuplicate, owned) {
     const body = this._drPending;
     if (!body) return;
     const btn = document.getElementById('dr-submit-btn');
     if (btn) btn.disabled = true;
     try {
-      const r = await this.api('POST', '/direct-receipts', { ...body, allow_duplicate_invoice: !!allowDuplicate });
+      const r = await this.api('POST', '/direct-receipts', { ...body, allow_duplicate_invoice: !!allowDuplicate, ...(owned ? { receive_as_owned: owned } : {}) });
       this._drPending = null;
       this.closeSecondaryModal();
       this.closeModal();
@@ -3099,6 +3159,7 @@ Object.assign(App, {
       this.viewDirectReceipt(r.id);
     } catch (e) {
       if (btn) btn.disabled = false;
+      if (this._consOwnedHandled(e, o => this._drSubmit(allowDuplicate, o))) return;
       if (/already on/.test(e.message) && !allowDuplicate) {
         if (confirm(`${e.message}\n\nReceive it anyway?`)) return this._drSubmit(true);
         return;
@@ -3139,6 +3200,7 @@ Object.assign(App, {
           </table>
           <div style="text-align:right;margin-top:10px">Subtotal ${this.fmt(r.subtotal)} · GCT ${this.fmt(r.tax_amount)} · <strong>Total ${this.fmt(r.total)}</strong></div>
           ${r.notes ? `<div style="margin-top:12px;font-size:13px"><span style="color:var(--text-muted)">Notes</span><div style="white-space:pre-wrap">${this.escapeAttr(r.notes)}</div></div>` : ''}
+          ${(r.received_as_owned || []).length ? `<div style="margin-top:12px">${this._receivedAsOwnedHtml(r.received_as_owned)}</div>` : ''}
         </div>
         <div class="modal-footer">
           ${r.status === 'received' && !r.po_id ? `<button class="btn btn-primary" onclick="App.showLinkDirectReceiptPO(${r.id})">Link to PO</button>` : ''}

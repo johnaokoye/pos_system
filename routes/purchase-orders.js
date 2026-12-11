@@ -5,7 +5,8 @@ const { db } = require('../database');
 const { resolvePurchaseUnit, lineName, stockUnits, orderLineUnit } = require('../lib/units');
 const { syncBinQty } = require('../lib/binSync');
 const { syncToBranch } = require('../lib/stockLots');
-const { addOwnedLot, consignmentReceiveError } = require('../lib/stockLots');
+const { addOwnedLot } = require('../lib/stockLots');
+const { checkConsignmentReceive, logOwnedReceipt, ownedReceiptsFor } = require('../lib/consignmentOwnedReceipts');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -454,15 +455,18 @@ router.patch('/:id/receive', requirePermission('purchasing_receive'), async (req
     if (missingRate(po)) return res.status(400).json({ error: `This PO is in ${po.currency} with no exchange rate — it's needed to cost the stock and the A/P bill` });
     // Stock cost and A/P are in base currency; the PO may not be
     const rate = poRate(po);
-    // Consignment items come in through Consignment, never a PO (owner's rule).
+    // Consignment items come in through Consignment, never a PO (owner's rule),
+    // unless a manager lets this delivery in as our own stock (receive_as_owned).
+    let consCheck;
     {
       const lineIds = (items || []).filter(i => (Number(i.quantity_received) || 0) > 0).map(i => Number(i.item_id)).filter(Boolean);
       const { rows: lineProducts } = lineIds.length
         ? await db.execute({ sql: `SELECT product_id FROM purchase_order_items WHERE po_id = ? AND id IN (${lineIds.map(() => '?').join(',')})`, args: [po.id, ...lineIds] })
         : { rows: [] };
       const subIds = (Array.isArray(req.body.substitutes) ? req.body.substitutes : []).filter(x => (Number(x.quantity) || 0) > 0).map(x => x.product_id);
-      const consErr = await consignmentReceiveError(db, po.supplier_id, [...lineProducts.map(r => r.product_id), ...subIds]);
-      if (consErr) return res.status(400).json({ error: `${consErr}. Move to Consignment Order on this PO raises the consignment order for what's still to come`, code: 'consignment_item' });
+      consCheck = await checkConsignmentReceive(db, po.supplier_id, [...lineProducts.map(r => r.product_id), ...subIds], req.body.receive_as_owned,
+        { suffix: ". Move to Consignment Order on this PO raises the consignment order for what's still to come — or, if it was bought outright, a manager can receive it as our own stock" });
+      if (consCheck.body) return res.status(consCheck.status).json(consCheck.body);
     }
 
     const perms = req.employee?.permissions;
@@ -651,6 +655,7 @@ router.patch('/:id/receive', requirePermission('purchasing_receive'), async (req
         });
         await tx.execute({ sql: 'UPDATE po_receipts SET bill_id = ? WHERE id = ?', args: [billId, receiptId] });
       }
+      await logOwnedReceipt(tx, { kind: 'po_receipt', receiptId, poId: po.id, supplierId: po.supplier_id, items: consCheck.items, override: consCheck.override, employeeId: req.employee?.id });
       await tx.commit();
     } catch(e) {
       await tx.rollback();
@@ -1052,9 +1057,11 @@ async function poReceipts(poId) {
           WHERE c.po_id = ? ORDER BY c.id`,
     args: [poId],
   });
+  const owned = await ownedReceiptsFor(db, 'po_receipt', receipts.map(r => r.id));
   for (const r of receipts) {
     r.items = items.filter(i => i.receipt_id === r.id);
     r.price_changes = changes.filter(c => c.receipt_id === r.id);
+    r.received_as_owned = owned.filter(o => o.receipt_id === r.id);
   }
   return receipts;
 }

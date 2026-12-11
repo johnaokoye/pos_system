@@ -13,7 +13,8 @@ const { nextNumber } = require('../lib/nextNumber');
 const { resolvePurchaseUnit, lineName, parseQty, stockUnits } = require('../lib/units');
 const { syncBinQty } = require('../lib/binSync');
 const { syncToBranch } = require('../lib/stockLots');
-const { addOwnedLot, consignmentReceiveError } = require('../lib/stockLots');
+const { addOwnedLot } = require('../lib/stockLots');
+const { checkConsignmentReceive, logOwnedReceipt, ownedReceiptsFor } = require('../lib/consignmentOwnedReceipts');
 const { autoBills, createBill, applyPoAdvances, dueDateFor, today, PAID_SQL, round2 } = require('../lib/payables');
 const { localTaxRate, defaultTaxOption, priceLine, poTotals } = require('../lib/poLines');
 
@@ -44,6 +45,7 @@ async function loadReceipt(id) {
     args: [id],
   });
   r.po_links = links;
+  r.received_as_owned = await ownedReceiptsFor(db, 'direct_receipt', [r.id]);
   return r;
 }
 
@@ -278,7 +280,11 @@ router.post('/', async (req, res) => {
       lines.push({ p, unit, qty, priced, singles: stockUnits(qty, unit.units_per) });
     }
     const totals = poTotals(lines.map(l => l.priced));
-    { const consErr = await consignmentReceiveError(db, supplier.id, lines.map(l => l.p.id)); if (consErr) return res.status(400).json({ error: consErr, code: 'consignment_item' }); }
+    // Consignment items come in through Consignment, unless a manager lets this
+    // delivery in as our own stock (receive_as_owned).
+    const consCheck = await checkConsignmentReceive(db, supplier.id, lines.map(l => l.p.id), req.body.receive_as_owned,
+      { suffix: ' — or, if it was bought outright, a manager can receive it as our own stock' });
+    if (consCheck.body) return res.status(consCheck.status).json(consCheck.body);
 
     const tx = await db.transaction('write');
     let committed = false, receiptId;
@@ -321,6 +327,7 @@ router.post('/', async (req, res) => {
         });
         await tx.execute({ sql: 'UPDATE direct_receipts SET bill_id = ? WHERE id = ?', args: [billId, receiptId] });
       }
+      await logOwnedReceipt(tx, { kind: 'direct_receipt', receiptId, poId: null, supplierId: supplier.id, items: consCheck.items, override: consCheck.override, employeeId: req.employee?.id });
       await tx.commit();
       committed = true;
     } catch (e) {

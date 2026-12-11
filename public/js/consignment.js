@@ -1056,7 +1056,7 @@ Object.assign(App, {
     if (!el) return;
     const filtered = Object.values(f).some(v => v);
     if (head) head.innerHTML = data.go_live ? `<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px"><div style="font-size:12px;color:var(--text-muted);flex:1">Stock receipts tracked since ${this.fmtDateTime(data.go_live)}. Supplier-owned stock is not part of Total Tools' inventory value.</div>
-          <button class="btn btn-sm btn-outline" onclick="App.showConsOpeningLog()">Supplier stock found on hand</button>${this.can('consignment_opening_record') ? '<button class="btn btn-sm btn-outline" onclick="App.showConsOpeningStock()">+ Record supplier-owned stock</button>' : ''}</div>`
+          <button class="btn btn-sm btn-outline" onclick="App.showConsOpeningLog()">Supplier stock found on hand</button><button class="btn btn-sm btn-outline" onclick="App.showConsOwnedReceipts()">Received as our own stock</button>${this.can('consignment_opening_record') ? '<button class="btn btn-sm btn-outline" onclick="App.showConsOpeningStock()">+ Record supplier-owned stock</button>' : ''}</div>`
         : `<div class="card" style="border-color:var(--warning, #d97706);margin-bottom:12px"><strong>Consignment tracking hasn't started.</strong>
             <div style="font-size:13px;margin:4px 0 8px">Starting it records the stock on hand now: anything you list as already belonging to a supplier becomes theirs, and the rest one Total Tools-owned receipt dated today, so it sells before any consignment stock received later. Consignment GRNs can be approved after that. It can't be undone.</div>
             ${this.can('consignment_go_live') ? '<button class="btn btn-sm btn-primary" onclick="App._consGoLive()">Start Consignment Tracking</button>' : '<span style="font-size:12px;color:var(--text-muted)">Started by someone with the Start Consignment Tracking permission.</span>'}</div>`;
@@ -1131,6 +1131,23 @@ Object.assign(App, {
       <tbody>${rows.length ? rows.map(r => `<tr><td>${this.fmtDateTime(r.entered_at)}</td><td>${this.escapeAttr(r.supplier_name || '')}</td><td>${r.agreement_number}</td><td>${this.escapeAttr(r.product_name)}</td><td>${this.escapeAttr(r.branch_name)}</td>
         <td style="text-align:right">${r.qty}</td><td>${r.mode === 'go_live' ? 'When tracking started' : `Later: ${this.escapeAttr(r.note || '')}`}<div style="font-size:11px;color:var(--text-muted)">${this.escapeAttr(r.entered_by_name || '')}</div></td></tr>`).join('')
         : '<tr><td colspan="7" class="empty-state">None — all stock on hand when tracking started was Total Tools\'</td></tr>'}</tbody></table></div></div>
+      <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div></div>`);
+  },
+
+  // Agreement items let in on a PO / receipt without a PO as Total Tools'
+  // stock with a manager's PIN (GET /consignment/owned-receipts).
+  async showConsOwnedReceipts() {
+    let rows;
+    try { rows = await this.api('GET', '/consignment/owned-receipts'); } catch (e) { this.alert(e.message, 'error'); return; }
+    const esc = v => this.escapeAttr(v ?? '');
+    this.showModal(`<div class="modal" style="max-width:980px"><div class="modal-header"><span class="modal-title">Consignment Items Received as Our Own Stock</span><button class="modal-close">✕</button></div>
+      <div class="modal-body"><p style="font-size:13px;color:var(--text-muted);margin-top:0">Items on a supplier's consignment agreement that were bought outright and received on a purchase order or a receipt without a PO, authorized by a manager's PIN. They're Total Tools' stock with an A/P bill, not the supplier's.</p>
+      <div class="table-wrap"><table style="font-size:13px"><thead><tr><th>Received</th><th>Supplier</th><th>Agreement</th><th>Item</th><th style="text-align:right">Qty</th><th>Receipt</th><th>Authorized By</th><th>Reason</th></tr></thead>
+      <tbody>${rows.length ? rows.map(r => `<tr><td style="white-space:nowrap">${r.received_date ? this.fmtDate(r.received_date) : this.fmtDateTime(r.created_at)}</td><td>${esc(r.supplier_name)}</td><td>${esc(r.agreement_number)}</td>
+        <td>${esc(r.product_name)}${r.sku ? `<div style="font-size:11px;color:var(--text-muted)">${esc(r.sku)}</div>` : ''}</td><td style="text-align:right">${r.quantity}</td>
+        <td style="white-space:nowrap">${esc(r.receipt_number)}${r.po_number ? ` <span style="color:var(--text-muted)">on ${esc(r.po_number)}</span>` : ''}${r.receipt_status === 'reversed' ? ' <span class="badge-pill badge-secondary" style="font-size:10px">Reversed</span>' : ''}</td>
+        <td>${esc(r.authorized_by_name)}<div style="font-size:11px;color:var(--text-muted)">received by ${esc(r.received_by_name || '—')}</div></td><td>${esc(r.reason)}</td></tr>`).join('')
+        : '<tr><td colspan="8" class="empty-state">None yet</td></tr>'}</tbody></table></div></div>
       <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div></div>`);
   },
 
