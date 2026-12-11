@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { test, expect } from './fixtures.js';
 
 // Retail Inventory → Non-Inventory Items → Received on Purchase Orders:
@@ -40,7 +41,8 @@ test('received typed-in PO lines are listed with the ordering department', async
   const mouse = po.items.find(i => i.product_name === `USB Mouse ${s}`);
   expect(mouse.product_id).toBeNull();
   // Only the mouse arrives so far: the keyboard isn't listed.
-  await api(page, 'PATCH', `/purchase-orders/${poId}/receive`, { items: [{ item_id: mouse.id, quantity_received: 6 }] });
+  await api(page, 'PATCH', `/purchase-orders/${poId}/receive`, { items: [{ item_id: mouse.id, quantity_received: 2 }], received_date: '2026-01-10' });
+  await api(page, 'PATCH', `/purchase-orders/${poId}/receive`, { items: [{ item_id: mouse.id, quantity_received: 4 }], received_date: '2026-02-20' });
 
   const rows = await api(page, 'GET', `/products/non-inventory-received?q=${encodeURIComponent(s)}`);
   expect(rows).toHaveLength(1);
@@ -49,16 +51,59 @@ test('received typed-in PO lines are listed with the ordering department', async
   // Searching by department finds it too.
   expect((await api(page, 'GET', `/products/non-inventory-received?q=${encodeURIComponent(dept)}`)).map(r => r.id)).toEqual([mouse.id]);
 
+  // Every word has to match, each anywhere on the line.
+  const list = params => api(page, 'GET', `/products/non-inventory-received?${new URLSearchParams({ q: s, ...params })}`);
+  expect(await list({ q: `mouse supplier ${s}` })).toHaveLength(1);
+  expect(await list({ q: `mouse nosuchword ${s}` })).toHaveLength(0);
+  // Filters, each matching and not matching.
+  expect(await list({ department: dept.toLowerCase(), branch_id: 1, supplier_id: sup.id, kind: 'item' })).toHaveLength(1);
+  for (const miss of [{ department: 'none' }, { department: 'Elsewhere' }, { branch_id: 999999 }, { branch_id: 'none' }, { supplier_id: 999999 }, { requester_id: 999999 }, { kind: 'service' }]) {
+    expect(await list(miss), JSON.stringify(miss)).toHaveLength(0);
+  }
+  // Dates: any delivery in the range, with that range's quantity and day.
+  expect((await list({}))[0]).toMatchObject({ received_date: '2026-02-20', quantity_received: 6 });
+  expect((await list({ start: '2026-01-01', end: '2026-01-31' }))[0]).toMatchObject({ received_date: '2026-01-10', quantity_in_range: 2, quantity_received: 6 });
+  expect((await list({ start: '2026-01-10' }))[0]).toMatchObject({ received_date: '2026-02-20', quantity_in_range: 6 });
+  expect(await list({ start: '2026-01-11', end: '2026-02-19' })).toHaveLength(0);
+  await expect(list({ start: '2026-03-01', end: '2026-02-01' })).rejects.toThrow(/after the To date/);
+  const filters = await api(page, 'GET', '/products/non-inventory-received/filters');
+  expect(filters.departments).toContain(dept);
+  expect(filters.branches.map(b => b.id)).toContain(1);
+  expect(filters.suppliers.map(x => x.id)).toContain(sup.id);
+
   // On the Non-Inventory Items tab.
   await page.evaluate(() => App.showSection('inventory'));
   await page.evaluate(() => App.renderInventory('non-inventory'));
   const wrap = page.locator('#noninv-received-wrap');
   await expect(wrap).toContainText(`USB Mouse ${s}`);
-  await page.fill('#noninv-search', s);
+  await page.fill('#nir-q', s);
   await expect(wrap.locator('tbody tr')).toHaveCount(1);
   const row = wrap.locator('tbody tr').first();
   await expect(row).toContainText(dept);
   await expect(row).toContainText(po.po_number);
   await expect(row).toContainText('6 Each');
   await expect(wrap).not.toContainText(`Keyboard ${s}`);
+
+  await page.selectOption('#nir-dept', 'none');
+  await expect(wrap).toContainText('Nothing matches these filters');
+  await page.selectOption('#nir-dept', dept);
+  await page.selectOption('#nir-branch', '1');
+  await page.fill('#nir-start', '2026-01-01');
+  await page.fill('#nir-end', '2026-01-31');
+  await expect(row).toContainText('2 Each');
+  await expect(row).toContainText('of 6 in all');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.click('button:has-text("Export CSV")')]);
+  const csv = fs.readFileSync(await download.path(), 'utf8');
+  expect(csv.split('\n')).toHaveLength(2);
+  expect(csv).toContain(`"USB Mouse ${s}"`);
+  await page.screenshot({ path: test.info().outputPath('filters.png'), fullPage: true });
+
+  // Coming back to the tab keeps the filters; Clear empties them.
+  await page.evaluate(() => App.renderInventory('all'));
+  await page.evaluate(() => App.renderInventory('non-inventory'));
+  await expect(page.locator('#nir-dept')).toHaveValue(dept);
+  await expect(wrap.locator('tbody tr')).toHaveCount(1);
+  await page.click('button:has-text("Clear filters")');
+  await expect(page.locator('#nir-start')).toHaveValue('');
+  await expect(row).not.toContainText('in all');
 });

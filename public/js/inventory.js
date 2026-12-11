@@ -161,9 +161,9 @@ Object.assign(App, {
   async renderNonInventoryTab(tabsHtml, filters = null) {
     const initialSearch = filters?.search || '';
     const qs = initialSearch ? encodeURIComponent(initialSearch) : '';
-    const [products, received] = await Promise.all([
+    const [products, recFilters] = await Promise.all([
       this.api('GET', `/products?is_non_inventory=1${qs ? `&search=${qs}` : ''}`),
-      this._nonInvReceived(qs),
+      this.api('GET', '/products/non-inventory-received/filters').catch(() => ({})),
     ]);
     if (this.section !== 'inventory') return;
     document.getElementById('content').innerHTML = `
@@ -190,9 +190,10 @@ Object.assign(App, {
       <p style="color:var(--text-muted);font-size:13px;margin:0 0 10px">
         Typed-in, internal-use and service lines received on a purchase order that were never added to inventory, with the department whose purchase request asked for them.
       </p>
+      ${this._nonInvReceivedFilterBar(recFilters)}
       <div class="card">
         <div class="table-wrap" id="noninv-received-wrap" style="max-height:65vh;overflow-y:auto">
-          ${this._nonInvReceivedTable(received)}
+          <div class="empty-state"><p>Loading...</p></div>
         </div>
       </div>`;
 
@@ -203,17 +204,18 @@ Object.assign(App, {
     const refilter = async () => {
       const seq = ++refilterSeq;
       const q = searchEl.value.trim();
-      const [filtered, rec] = await Promise.all([
-        this.api('GET', `/products?is_non_inventory=1${q ? `&search=${encodeURIComponent(q)}` : ''}`),
-        this._nonInvReceived(q ? encodeURIComponent(q) : ''),
-      ]);
+      const filtered = await this.api('GET', `/products?is_non_inventory=1${q ? `&search=${encodeURIComponent(q)}` : ''}`);
       if (seq !== refilterSeq || !document.getElementById('noninv-table-wrap')) return;
       document.getElementById('noninv-table-wrap').innerHTML = this.buildNonInventoryTable(filtered);
-      const recWrap = document.getElementById('noninv-received-wrap');
-      if (recWrap) recWrap.innerHTML = this._nonInvReceivedTable(rec);
     };
     searchEl.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(refilter, 250); });
     searchEl.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(searchTimer); refilter(); } });
+
+    let recTimer;
+    const recSearch = document.getElementById('nir-q');
+    recSearch.addEventListener('input', () => { clearTimeout(recTimer); recTimer = setTimeout(() => this._loadNonInvReceived(), 250); });
+    recSearch.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(recTimer); this._loadNonInvReceived(); } });
+    await this._loadNonInvReceived();
   },
 
   buildNonInventoryTable(products) {
@@ -240,21 +242,93 @@ Object.assign(App, {
   },
 
   // Received PO lines never linked to an item (GET /products/non-inventory-received).
-  async _nonInvReceived(q) {
-    try { return await this.api('GET', `/products/non-inventory-received${q ? `?q=${q}` : ''}`); }
-    catch (e) { return { error: e.message }; }
+  // Filter box id → query parameter; the choices are kept in _nirFilters so
+  // coming back to the tab (e.g. from a PO) finds the same list.
+  _nirFields: { 'nir-q': 'q', 'nir-dept': 'department', 'nir-branch': 'branch_id', 'nir-supplier': 'supplier_id', 'nir-requester': 'requester_id', 'nir-kind': 'kind', 'nir-start': 'start', 'nir-end': 'end' },
+  _nirFilters: {},
+
+  _nonInvReceivedFilterBar({ departments = [], branches = [], suppliers = [], requesters = [] } = {}) {
+    const f = this._nirFilters;
+    const esc = v => this.escapeAttr(v);
+    const select = (id, width, label, options) => {
+      const cur = String(f[this._nirFields[id]] || '');
+      return `<select id="${id}" style="width:${width}px" aria-label="${label}" onchange="App._loadNonInvReceived()">
+        ${options.map(([v, t]) => `<option value="${esc(v)}"${String(v) === cur ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
+    };
+    const rows = list => list.map(x => [x.id, x.name]);
+    const date = (id, label) => `<label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);margin:0">${label}
+      <input type="date" id="${id}" style="width:145px" value="${esc(f[this._nirFields[id]] || '')}" onchange="App._loadNonInvReceived()"></label>`;
+    return `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <input type="text" id="nir-q" placeholder="Search item, PO #, request #, person..." style="width:260px" value="${esc(f.q || '')}">
+        ${select('nir-dept', 170, 'Department', [['', 'All Departments'], ...departments.map(d => [d, d]), ['none', 'No department']])}
+        ${select('nir-branch', 160, 'Location', [['', 'All Locations'], ...rows(branches), ['none', 'No location']])}
+        ${select('nir-supplier', 170, 'Supplier', [['', 'All Suppliers'], ...rows(suppliers)])}
+        ${select('nir-requester', 195, 'Requested by', [['', 'Requested by anyone'], ...rows(requesters)])}
+        ${select('nir-kind', 160, 'Type', [['', 'Items & services'], ['item', 'Items only'], ['service', 'Services only']])}
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap">
+        ${date('nir-start', 'Received from')} ${date('nir-end', 'to')}
+        <button class="btn btn-outline btn-sm" onclick="App._clearNonInvReceived()">Clear filters</button>
+        ${this.can('inventory_export') ? '<button class="btn btn-outline btn-sm" onclick="App._nonInvReceivedCsv()">Export CSV</button>' : ''}
+        <span id="nir-count" style="font-size:13px;color:var(--text-muted)"></span>
+      </div>`;
+  },
+
+  _nonInvReceivedQuery(extra = {}) {
+    return new URLSearchParams({ ...Object.fromEntries(Object.entries(this._nirFilters).filter(([, v]) => v)), ...extra }).toString();
+  },
+
+  async _loadNonInvReceived() {
+    if (!document.getElementById('nir-q')) return;
+    this._nirFilters = Object.fromEntries(Object.entries(this._nirFields).map(([id, key]) => [key, document.getElementById(id).value.trim()]));
+    const seq = this._nirSeq = (this._nirSeq || 0) + 1;
+    let rows;
+    try { rows = await this.api('GET', `/products/non-inventory-received?${this._nonInvReceivedQuery()}`); }
+    catch (e) { rows = { error: e.message }; }
+    const wrap = document.getElementById('noninv-received-wrap');
+    if (seq !== this._nirSeq || !wrap) return;
+    wrap.innerHTML = this._nonInvReceivedTable(rows);
+    document.getElementById('nir-count').textContent = rows.error ? ''
+      : rows.length >= 500 ? 'Showing the latest 500 — narrow the filters to see older ones'
+      : `${rows.length} line${rows.length === 1 ? '' : 's'}`;
+  },
+
+  _clearNonInvReceived() {
+    for (const id of Object.keys(this._nirFields)) document.getElementById(id).value = '';
+    this._loadNonInvReceived();
+  },
+
+  // Everything the filters match (up to 5,000), not just the 500 on screen.
+  async _nonInvReceivedCsv() {
+    let rows;
+    try { rows = await this.api('GET', `/products/non-inventory-received?${this._nonInvReceivedQuery({ limit: 5000 })}`); }
+    catch (e) { return this.alert(e.message, 'error'); }
+    if (!rows.length) return this.alert('Nothing to export', 'error');
+    const showCost = rows.some(r => r.unit_cost !== undefined);
+    const q = v => {
+      const t = String(v ?? '');
+      return `"${(typeof v === 'string' && /^[=+\-@]/.test(t) ? `'${t}` : t).replace(/"/g, '""')}"`;
+    };
+    const lines = [['Received', 'Item', 'Type', 'Notes', 'Department', 'Requested By', 'PO #', 'Request #', 'Supplier', 'Location', 'Qty Received', 'Unit', ...(showCost ? ['Unit Cost', 'Currency'] : [])].map(q).join(',')];
+    for (const r of rows) lines.push([r.received_date, r.product_name, r.kind === 'service' ? 'Service' : 'Item', r.notes, r.department, r.requested_by, r.po_number, r.pr_number, r.supplier_name, r.branch_name,
+      r.quantity_in_range ?? r.quantity_received, r.unit, ...(showCost ? [r.unit_cost, r.currency || this.settings?.currency] : [])].map(q).join(','));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/csv' }));
+    link.download = `non-inventory-received-${this._storeDay(new Date())}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
   },
 
   _nonInvReceivedTable(rows) {
     if (rows?.error) return `<div class="empty-state"><p>${this.escapeAttr(rows.error)}</p></div>`;
-    if (!rows?.length) return '<div class="empty-state"><p>Nothing received on a purchase order outside inventory</p></div>';
+    if (!rows?.length) return `<div class="empty-state"><p>${Object.values(this._nirFilters).some(Boolean) ? 'Nothing matches these filters' : 'Nothing received on a purchase order outside inventory'}</p></div>`;
     const showCost = rows.some(r => r.unit_cost !== undefined);
     const esc = v => this.escapeAttr(v);
     const canPo = this.can('purchasing');
     return `<table class="sticky-table">
-      <thead><tr><th>Received</th><th>Item</th><th>Department</th><th>Requested By</th><th>PO #</th><th>Request #</th><th>Supplier</th><th>Branch</th><th style="text-align:right">Qty Received</th>${showCost ? '<th style="text-align:right">Unit Cost</th>' : ''}</tr></thead>
+      <thead><tr><th>Received</th><th>Item</th><th>Department</th><th>Requested By</th><th>PO #</th><th>Request #</th><th>Supplier</th><th>Location</th><th style="text-align:right">Qty Received</th>${showCost ? '<th style="text-align:right">Unit Cost</th>' : ''}</tr></thead>
       <tbody>${rows.map(r => `<tr>
-        <td style="white-space:nowrap">${r.received_date ? this.fmtDate(r.received_date) : '<span style="color:var(--text-muted)">—</span>'}</td>
+        <td style="white-space:nowrap">${r.received_date ? this.fmtDate(r.received_date) + (r.received_date_approx ? '<div style="font-size:11px;color:var(--text-muted)" title="Received before receipts were logged: this is the day the whole PO was received">PO completed</div>' : '') : '<span style="color:var(--text-muted)">—</span>'}</td>
         <td><span class="fw-600">${esc(r.product_name)}</span>${r.kind === 'service' ? ' <span class="badge-pill badge-info" style="font-size:10px">Service</span>' : ''}${r.notes ? `<div style="font-size:12px;color:var(--text-muted)">${esc(r.notes)}</div>` : ''}</td>
         <td>${r.department ? esc(r.department) : `<span style="color:var(--text-muted)">${r.pr_number ? 'Not given on request' : 'No request (PO raised directly)'}</span>`}</td>
         <td>${esc(r.requested_by) || '—'}</td>
@@ -262,7 +336,7 @@ Object.assign(App, {
         <td style="white-space:nowrap">${esc(r.pr_number) || '—'}</td>
         <td>${esc(r.supplier_name) || '—'}</td>
         <td>${esc(r.branch_name) || '—'}</td>
-        <td style="text-align:right;white-space:nowrap">${r.quantity_received} ${esc(r.unit)}</td>
+        <td style="text-align:right;white-space:nowrap">${r.quantity_in_range ?? r.quantity_received} ${esc(r.unit)}${r.quantity_in_range !== undefined && r.quantity_in_range !== r.quantity_received ? `<div style="font-size:11px;color:var(--text-muted)">of ${r.quantity_received} in all</div>` : ''}</td>
         ${showCost ? `<td style="text-align:right">${r.currency ? esc(r.currency) + ' ' + this._n2(r.unit_cost) : this.fmt(r.unit_cost)}</td>` : ''}
       </tr>`).join('')}</tbody>
     </table>`;

@@ -359,46 +359,100 @@ router.get('/movements', requirePermission('inventory'), async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// GET export filtered products as CSV
 // Non-Inventory Items tab, "Received on purchase orders": typed-in, internal
 // use and service PO lines with something received that were never linked to
 // an item (so they aren't products and the list above can't show them), with
-// the department of the purchase request the PO came from. `q` searches
-// item/PO/request/department/supplier.
-router.get('/non-inventory-received', requireAnyPermission('inventory', 'purchasing'), async (req, res) => {
+// the department of the purchase request the PO came from.
+const NON_INV_RECEIVED_FROM = `
+  FROM purchase_order_items poi
+  JOIN purchase_orders po ON po.id = poi.po_id
+  LEFT JOIN suppliers s ON s.id = po.supplier_id
+  LEFT JOIN branches b ON b.id = po.branch_id
+  LEFT JOIN purchase_requests pr ON pr.id = (SELECT MIN(pr2.id) FROM purchase_requests pr2 WHERE pr2.converted_to_po_id = po.id)
+  LEFT JOIN employees e ON e.id = pr.employee_id`;
+const NON_INV_RECEIVED_WHERE = 'poi.product_id IS NULL AND COALESCE(poi.quantity_received, 0) > 0';
+const NON_INV_REQUESTER_SQL = `TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, ''))`;
+
+// What the filter boxes offer: only values that are on a listed line.
+router.get('/non-inventory-received/filters', requireAnyPermission('inventory', 'purchasing'), async (req, res) => {
   try {
-    const q = String(req.query.q || '').trim();
-    const args = [];
-    let where = '';
-    if (q) {
-      where = ` AND (poi.product_name LIKE ? OR poi.sku LIKE ? OR po.po_number LIKE ? OR s.name LIKE ? OR pr.pr_number LIKE ? OR pr.department LIKE ? OR b.name LIKE ?)`;
-      const like = `%${q}%`;
-      args.push(like, like, like, like, like, like, like);
-    }
-    const { rows } = await db.execute({ sql: `
-      SELECT poi.id, poi.po_id, po.po_number, po.status AS po_status, s.name AS supplier_name, b.name AS branch_name,
-        pr.id AS pr_id, pr.pr_number, NULLIF(TRIM(pr.department), '') AS department,
-        TRIM(COALESCE(e.first_name, '') || ' ' || COALESCE(e.last_name, '')) AS requested_by,
-        poi.product_name, poi.sku, CASE WHEN poi.item_type = 'service' THEN 'service' ELSE 'item' END AS kind,
-        COALESCE(poi.purchase_unit, 'Each') AS unit, poi.quantity_ordered, poi.quantity_received,
-        poi.unit_cost, po.currency, poi.notes,
-        (SELECT MAX(COALESCE(r.received_date, date(r.received_at, ?))) FROM po_receipt_items ri JOIN po_receipts r ON r.id = ri.receipt_id
-          WHERE ri.po_item_id = poi.id AND r.status <> 'reversed') AS received_date
-      FROM purchase_order_items poi
-      JOIN purchase_orders po ON po.id = poi.po_id
-      LEFT JOIN suppliers s ON s.id = po.supplier_id
-      LEFT JOIN branches b ON b.id = po.branch_id
-      LEFT JOIN purchase_requests pr ON pr.id = (SELECT MIN(pr2.id) FROM purchase_requests pr2 WHERE pr2.converted_to_po_id = po.id)
-      LEFT JOIN employees e ON e.id = pr.employee_id
-      WHERE poi.product_id IS NULL AND COALESCE(poi.quantity_received, 0) > 0${where}
-      ORDER BY received_date DESC, po.id DESC, poi.id
-      LIMIT 500`, args: [storeOffsetModifier(), ...args] });
-    const showCost = req.apiKey || canSeeInventoryCost(req.employee?.permissions) || can(req.employee?.permissions, 'purchasing');
-    if (!showCost) for (const r of rows) delete r.unit_cost;
-    res.json(rows);
+    const { rows } = await db.execute(`SELECT DISTINCT NULLIF(TRIM(pr.department), '') AS department, po.branch_id, b.name AS branch_name,
+      po.supplier_id, s.name AS supplier_name, pr.employee_id AS requester_id, ${NON_INV_REQUESTER_SQL} AS requester_name
+      ${NON_INV_RECEIVED_FROM} WHERE ${NON_INV_RECEIVED_WHERE}`);
+    const byName = (x, y) => x.name.localeCompare(y.name, undefined, { sensitivity: 'base' });
+    const list = (id, name) => [...new Map(rows.filter(r => r[id] && r[name]).map(r => [r[id], { id: r[id], name: r[name] }])).values()].sort(byName);
+    // The same department typed in another case is one choice.
+    const departments = [...new Map(rows.filter(r => r.department).map(r => [r.department.toLowerCase(), { name: r.department }])).values()].sort(byName).map(d => d.name);
+    res.json({ departments, branches: list('branch_id', 'branch_name'), suppliers: list('supplier_id', 'supplier_name'), requesters: list('requester_id', 'requester_name') });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// `q`: every word must be found somewhere on the line (item, SKU, notes, PO #,
+// request #, supplier, department, branch, requester). `department` (name or
+// 'none'), `branch_id` (or 'none'), `supplier_id`, `requester_id`, `kind`
+// item|service. `start`/`end` (store days, either alone): something on the
+// line was received in the range — received_date and quantity_in_range are then
+// that range's. A line received before receipts were logged goes by the day its
+// PO was fully received (received_date_approx); with neither it has no date and
+// a date range leaves it out.
+router.get('/non-inventory-received', requireAnyPermission('inventory', 'purchasing'), async (req, res) => {
+  try {
+    const { department, branch_id, supplier_id, requester_id, kind, start, end } = req.query;
+    for (const [v, label] of [[start, 'From'], [end, 'To']]) {
+      if (v && !/^\d{4}-\d{2}-\d{2}$/.test(v)) return res.status(400).json({ error: `${label} date must be YYYY-MM-DD` });
+    }
+    if (start && end && start > end) return res.status(400).json({ error: 'The From date is after the To date' });
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 500, 1), 5000);
+    const tz = storeOffsetModifier();
+
+    const where = [NON_INV_RECEIVED_WHERE], args = [];
+    for (const word of String(req.query.q || '').trim().split(/\s+/).filter(Boolean).slice(0, 10)) {
+      const cols = ['poi.product_name', 'poi.sku', 'poi.notes', 'po.po_number', 's.name', 'pr.pr_number', 'pr.department', 'b.name', NON_INV_REQUESTER_SQL];
+      where.push(`(${cols.map(c => `${c} LIKE ?`).join(' OR ')})`);
+      args.push(...cols.map(() => `%${word}%`));
+    }
+    if (department === 'none') where.push(`NULLIF(TRIM(pr.department), '') IS NULL`);
+    else if (department) { where.push('TRIM(pr.department) = ? COLLATE NOCASE'); args.push(String(department).trim()); }
+    if (branch_id === 'none') where.push('po.branch_id IS NULL');
+    else if (branch_id) { where.push('po.branch_id = ?'); args.push(Number(branch_id)); }
+    if (supplier_id) { where.push('po.supplier_id = ?'); args.push(Number(supplier_id)); }
+    if (requester_id) { where.push('pr.employee_id = ?'); args.push(Number(requester_id)); }
+    if (kind === 'service') where.push(`poi.item_type = 'service'`);
+    else if (kind === 'item') where.push(`COALESCE(poi.item_type, '') <> 'service'`);
+
+    const from = start || '0000-01-01', to = end || '9999-12-31';
+    const dated = start || end;
+    const { rows } = await db.execute({ sql: `
+      WITH receipts AS (
+        SELECT ri.po_item_id, ri.quantity, COALESCE(r.received_date, date(r.received_at, ?)) AS day
+        FROM po_receipt_items ri JOIN po_receipts r ON r.id = ri.receipt_id WHERE r.status <> 'reversed'
+      ), in_range AS (
+        SELECT po_item_id, MAX(day) AS day, SUM(quantity) AS qty FROM receipts WHERE day BETWEEN ? AND ? GROUP BY po_item_id
+      ), lines AS (
+        SELECT poi.id, poi.po_id, po.po_number, po.status AS po_status, s.name AS supplier_name, b.name AS branch_name,
+          pr.id AS pr_id, pr.pr_number, NULLIF(TRIM(pr.department), '') AS department,
+          ${NON_INV_REQUESTER_SQL} AS requested_by,
+          poi.product_name, poi.sku, CASE WHEN poi.item_type = 'service' THEN 'service' ELSE 'item' END AS kind,
+          COALESCE(poi.purchase_unit, 'Each') AS unit, poi.quantity_ordered, poi.quantity_received,
+          poi.unit_cost, po.currency, poi.notes, ir.qty AS range_qty,
+          CASE WHEN poi.id IN (SELECT po_item_id FROM receipts) THEN ir.day ELSE date(po.received_at, ?) END AS received_date,
+          CASE WHEN po.received_at IS NOT NULL AND poi.id NOT IN (SELECT po_item_id FROM receipts) THEN 1 ELSE 0 END AS received_date_approx
+        ${NON_INV_RECEIVED_FROM}
+        LEFT JOIN in_range ir ON ir.po_item_id = poi.id
+        WHERE ${where.join(' AND ')}
+      )
+      SELECT * FROM lines${dated ? ' WHERE received_date BETWEEN ? AND ?' : ''}
+      ORDER BY received_date DESC, po_id DESC, id
+      LIMIT ?`, args: [tz, from, to, tz, ...args, ...(dated ? [from, to] : []), limit] });
+    const showCost = req.apiKey || canSeeInventoryCost(req.employee?.permissions) || can(req.employee?.permissions, 'purchasing');
+    res.json(rows.map(({ range_qty, ...r }) => {
+      if (!showCost) delete r.unit_cost;
+      return dated ? { ...r, quantity_in_range: range_qty ?? r.quantity_received } : r;
+    }));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// GET export filtered products as CSV
 router.get('/export', requirePermission('inventory_export'), async (req, res) => {
   try {
     const { search, category, brand, active, low_stock, branch_id, supplier_id, is_rental, is_service, is_non_inventory, consignment } = req.query;
