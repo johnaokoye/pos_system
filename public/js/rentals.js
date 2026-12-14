@@ -802,6 +802,22 @@ Object.assign(App, {
             </tr>`).join('');
   },
 
+  // The Rental Item form's image box. Redrawn on its own after an upload or
+  // removal so the rest of the form (typed but not yet saved) is kept.
+  _rentalItemImageHtml(id, imagePath) {
+    return `${imagePath ? `<img src="${this.escapeAttr(imagePath)}" class="prod-img-thumb" id="rf-img-preview" alt="">` : `<div class="prod-img-placeholder" id="rf-img-preview" onclick="document.getElementById('rf-img-input').click()">📷</div>`}
+          <div>
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">Upload Image<input type="file" id="rf-img-input" accept="image/*" style="display:none" onchange="App.uploadRentalItemImage(${id},this)"></label>
+            ${imagePath ? `<button class="btn btn-danger btn-sm" style="margin-left:6px" onclick="App.deleteRentalItemImage(${id})">Remove</button>` : ''}
+          </div>`;
+  },
+
+  _refreshRentalItemImage(id, imagePath) {
+    const box = document.getElementById('rf-img-box');
+    if (box) box.innerHTML = this._rentalItemImageHtml(id, imagePath);
+    else this.showRentalItemForm(id);
+  },
+
   async showRentalItemForm(id) {
     const [categories, allAccessories, currentAccessories, branches] = await Promise.all([
       this.api('GET', '/categories'),
@@ -873,13 +889,7 @@ Object.assign(App, {
             <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0">Shows this item on the website's Rentals catalog, where customers can request a rental period. Requests still come to sales as a lead — nothing books automatically.</p>
           </div>
           ${id ? `<div class="form-group" style="margin-top:4px"><label>Rental Item Image</label>
-        <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
-          ${p.image_path ? `<img src="${p.image_path}" class="prod-img-thumb" id="rf-img-preview" alt="">` : `<div class="prod-img-placeholder" id="rf-img-preview" onclick="document.getElementById('rf-img-input').click()">📷</div>`}
-          <div>
-            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">Upload Image<input type="file" id="rf-img-input" accept="image/*" style="display:none" onchange="App.uploadRentalItemImage(${id},this)"></label>
-            ${p.image_path ? `<button class="btn btn-danger btn-sm" style="margin-left:6px" onclick="App.deleteRentalItemImage(${id})">Remove</button>` : ''}
-          </div>
-        </div>
+        <div id="rf-img-box" style="display:flex;align-items:center;gap:10px;margin-top:4px">${this._rentalItemImageHtml(id, p.image_path)}</div>
       </div>` : ''}
           <div class="input-row-3">
             <div class="form-group" id="rf-stock-wrap" style="${p.is_accessory ? 'display:none' : ''}"><label>Stock Qty *</label><input type="number" id="rf-stock" value="${p.stock_qty??0}" min="0"></div>

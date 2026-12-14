@@ -1112,7 +1112,7 @@ Object.assign(App, {
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Upload failed');
       this.alert('Image uploaded');
-      this.showRentalItemForm(productId);
+      this._refreshRentalItemImage(productId, json.image_path + (json.image_path.startsWith('/') ? `?v=${Date.now()}` : ''));
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
@@ -1121,7 +1121,7 @@ Object.assign(App, {
     try {
       await this.api('DELETE', `/products/${productId}/image`);
       this.alert('Image removed');
-      this.showRentalItemForm(productId);
+      this._refreshRentalItemImage(productId, null);
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
