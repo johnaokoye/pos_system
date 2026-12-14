@@ -56,11 +56,26 @@ const canSeeSpecialProjects = req => can(req.employee && req.employee.permission
 
 router.get('/', async (req, res) => {
   try {
-    const { status, customer_id, quote_number, quote_type, start, end, special_order, q: search, employee_id, branch_id, converted, rentals, limit = 100 } = req.query;
+    const { status, customer_id, quote_number, quote_type, types, customer, start, end, special_order, q: search, employee_id, assigned_employee_id, reassigned, branch_id, converted, rentals, limit = 100 } = req.query;
     let sql = `SELECT q.*, ${projectRentalCountsSql('q')}, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE 1=1`;
     const params = [];
     if (status) { sql += ' AND q.status = ?'; params.push(status); }
     if (quote_type) { sql += ' AND q.quote_type = ?'; params.push(quote_type); }
+    // types: several kinds at once (Quotations screen: retail,rental) — so
+    // Special Projects don't use up the list's limit. NULL = retail.
+    if (types) {
+      const list = String(types).split(',').map(t => t.trim()).filter(Boolean);
+      if (list.length) { sql += ` AND COALESCE(q.quote_type, 'retail') IN (${list.map(() => '?').join(',')})`; params.push(...list); }
+    }
+    // customer: name, business name, account # or phone (Quotations screen).
+    if (customer && String(customer).trim()) {
+      const like = `%${String(customer).trim()}%`;
+      sql += " AND ((c.first_name || ' ' || c.last_name) LIKE ? OR c.business_name LIKE ? OR c.customer_number LIKE ? OR c.phone LIKE ?)";
+      params.push(like, like, like, like);
+    }
+    // assigned_employee_id: the quote's current salesperson only (My Quotes).
+    if (assigned_employee_id) { sql += ' AND q.employee_id = ?'; params.push(Number(assigned_employee_id)); }
+    if (reassigned === '1') sql += ' AND q.original_employee_id IS NOT NULL AND q.original_employee_id != COALESCE(q.employee_id, 0)';
     if (customer_id) { sql += ' AND q.customer_id = ?'; params.push(customer_id); }
     if (quote_number) { sql += ' AND q.quote_number LIKE ?'; params.push(`%${quote_number}%`); }
     if (start) { sql += ' AND date(q.created_at, ?) >= ?'; params.push(storeOffsetModifier(), start); }
@@ -91,7 +106,7 @@ router.get('/', async (req, res) => {
     // opened. req.apiKey callers (e-commerce integrations) never have an
     // employee/permissions object, so canSeeSpecialProjects is always false
     // for them too — correct, they shouldn't see internal special projects.
-    if (!canSeeSpecialProjects(req)) { sql += " AND q.quote_type != 'special_project'"; }
+    if (!canSeeSpecialProjects(req)) { sql += " AND COALESCE(q.quote_type, 'retail') != 'special_project'"; }
     sql += ' ORDER BY q.created_at DESC LIMIT ?';
     params.push(Math.min(1000, Math.max(1, parseInt(limit) || 100)));
     const { rows } = await db.execute({ sql, args: params });

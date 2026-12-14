@@ -9,19 +9,23 @@ Object.assign(App, {
     // POS's "Create Quote" grid button while still on the POS screen; without
     // this check it would blow away the POS kiosk layout underneath the
     // closing modal.
-    if (this.section === 'quotations') c.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
-    // Special Projects live on their own screen (renderSpecialProjects) —
-    // filtered out here even for employees who can see both, so this list
-    // stays retail+rental only.
-    const quotes = (await this.api('GET', '/quotations?limit=100')).filter(q => q.quote_type !== 'special_project');
     if (this.section !== 'quotations') return;
-    this._quotesAll = quotes;
     // Salespeople get a "My Quotes" / "All Quotes" split so they can find
     // what they're currently working on (including anything reassigned to
     // them) without scrolling past the whole store's quotes — everyone else
     // just sees the flat list they always have.
     const isSalesperson = !!this.currentUser.is_salesperson;
     if (isSalesperson && !this.quoteTab) this.quoteTab = 'mine';
+    // Filters are kept while you move around the app. Every search runs on
+    // the server over all quotes (it used to load only the latest 100 and
+    // filter those, so older quotes never showed — only Quote Recall,
+    // which searches the server, found them).
+    const f = this._qtFilters || (this._qtFilters = {});
+    const chk = (id, label) => `
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text)">
+          <input type="checkbox" id="${id}" ${f[id] ? 'checked' : ''} onchange="App.filterQuotationsList()" style="width:16px;height:16px;cursor:pointer">
+          ${label}
+        </label>`;
     c.innerHTML = `
       <div class="section-header">
         <h2>Quotations</h2>
@@ -32,40 +36,71 @@ Object.assign(App, {
         <button class="crm-tab ${this.quoteTab==='all'?'active':''}" onclick="App.switchQuoteTab('all')">All Quotes</button>
       </div>` : ''}
       <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center">
-        <input type="text" id="qt-list-number" placeholder="Quote # search…" style="width:150px" oninput="App.filterQuotationsList()">
-        <input type="text" id="qt-list-customer" placeholder="Customer name…" style="width:160px" oninput="App.filterQuotationsList()">
-        <input type="date" id="qt-list-date" style="width:150px" onchange="App.filterQuotationsList()" title="Filter by the date the quote was created">
+        <input type="text" id="qt-list-number" placeholder="Quote # search…" style="width:150px" value="${this.escapeAttr(f.number || '')}" oninput="App.filterQuotationsList(true)">
+        <input type="text" id="qt-list-customer" placeholder="Customer name, account # or phone…" style="width:230px" value="${this.escapeAttr(f.customer || '')}" oninput="App.filterQuotationsList(true)">
+        <input type="date" id="qt-list-date" style="width:150px" value="${this.escapeAttr(f.date || '')}" onchange="App.filterQuotationsList()" title="Filter by the date the quote was created">
         <select id="qt-list-status" onchange="App.filterQuotationsList()" style="width:150px">
-          <option value="">All Statuses</option>
-          <option value="draft">Draft</option>
-          <option value="sent">Sent</option>
-          <option value="accepted">Accepted</option>
-          <option value="declined">Declined</option>
-          <option value="converted">Converted</option>
+          ${[['', 'All Statuses'], ['draft', 'Draft'], ['sent', 'Sent'], ['accepted', 'Accepted'], ['declined', 'Declined'], ['converted', 'Converted']]
+            .map(([v, l]) => `<option value="${v}" ${(f.status || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
         </select>
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text)">
-          <input type="checkbox" id="qt-list-mine" onchange="App.filterQuotationsList()" style="width:16px;height:16px;cursor:pointer">
-          My Quotes Only
-        </label>
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text)">
-          <input type="checkbox" id="qt-list-reassigned" onchange="App.filterQuotationsList()" style="width:16px;height:16px;cursor:pointer">
-          Reassigned only
-        </label>
-        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:normal;font-size:13px;text-transform:none;color:var(--text)">
-          <input type="checkbox" id="qt-list-special" onchange="App.filterQuotationsList()" style="width:16px;height:16px;cursor:pointer">
-          Special orders only
-        </label>
+        ${chk('qt-list-mine', 'My Quotes Only')}
+        ${chk('qt-list-reassigned', 'Reassigned only')}
+        ${chk('qt-list-special', 'Special orders only')}
       </div>
       <div class="card">
         <div class="table-wrap">
           <table>
             <thead><tr><th>Quote #</th><th>Type</th><th>Customer</th><th>Employee</th><th>Total</th><th>Valid Until / Due</th><th>Status</th><th>Invoice #</th><th>Date</th><th>Actions</th></tr></thead>
-            <tbody id="quotes-tbody">
-              ${this.buildQuoteRows(isSalesperson && this.quoteTab === 'mine' ? quotes.filter(q => q.employee_id === this.currentUser.id) : quotes)}
-            </tbody>
+            <tbody id="quotes-tbody"><tr><td colspan="10" class="empty-state">Loading...</td></tr></tbody>
           </table>
         </div>
+        <div id="qt-list-more" style="display:none;font-size:12px;color:var(--text-muted);padding:8px 12px"></div>
       </div>`;
+    await this._loadQuotationsList();
+  },
+
+  _QT_LIST_LIMIT: 500,
+
+  // Reads the filter boxes into App._qtFilters and asks the server for the
+  // matching retail + rental quotes (Special Projects have their own screen).
+  _readQuotationFilters() {
+    const val = id => document.getElementById(id);
+    const f = this._qtFilters || (this._qtFilters = {});
+    if (!val('quotes-tbody')) return f;
+    f.number = (val('qt-list-number')?.value || '').trim();
+    f.customer = (val('qt-list-customer')?.value || '').trim();
+    f.date = val('qt-list-date')?.value || '';
+    f.status = val('qt-list-status')?.value || '';
+    for (const id of ['qt-list-mine', 'qt-list-reassigned', 'qt-list-special']) f[id] = !!val(id)?.checked;
+    return f;
+  },
+
+  async _loadQuotationsList() {
+    const val = id => document.getElementById(id);
+    if (!val('quotes-tbody')) return;
+    const f = this._readQuotationFilters();
+    const mine = f['qt-list-mine'] || (!!this.currentUser.is_salesperson && this.quoteTab === 'mine');
+    const p = new URLSearchParams({ types: 'retail,rental', limit: String(this._QT_LIST_LIMIT) });
+    if (f.number) p.set('quote_number', f.number);
+    if (f.customer) p.set('customer', f.customer);
+    if (f.date) { p.set('start', f.date); p.set('end', f.date); }
+    if (f.status) p.set('status', f.status);
+    if (mine) p.set('assigned_employee_id', String(this.currentUser.id));
+    if (f['qt-list-reassigned']) p.set('reassigned', '1');
+    if (f['qt-list-special']) p.set('special_order', '1');
+    const seq = (this._qtListSeq = (this._qtListSeq || 0) + 1);
+    let quotes;
+    try { quotes = await this.api('GET', `/quotations?${p}`); }
+    catch (e) { if (seq === this._qtListSeq && val('quotes-tbody')) val('quotes-tbody').innerHTML = `<tr><td colspan="10" class="empty-state">${this.escapeAttr(e.message)}</td></tr>`; return; }
+    if (seq !== this._qtListSeq || !val('quotes-tbody')) return; // a newer search or another screen
+    this._quotesAll = quotes;
+    val('quotes-tbody').innerHTML = this.buildQuoteRows(quotes);
+    const more = val('qt-list-more');
+    if (more) {
+      const full = quotes.length >= this._QT_LIST_LIMIT;
+      more.style.display = full ? '' : 'none';
+      more.textContent = full ? `Showing the latest ${this._QT_LIST_LIMIT} matching quotes — search by quote #, customer or date to find older ones.` : '';
+    }
   },
 
   buildQuoteRows(quotes) {
@@ -100,32 +135,12 @@ Object.assign(App, {
     this.renderQuotations();
   },
 
-  filterQuotationsList() {
-    const status = document.getElementById('qt-list-status')?.value || '';
-    const reassignedOnly = document.getElementById('qt-list-reassigned')?.checked || false;
-    // Separate from the Salesperson-only "My Quotes"/"All Quotes" tabs above
-    // (mineOnly) — this checkbox is open to anyone, so staff who aren't
-    // flagged as a formal Salesperson can still narrow the list down to
-    // just the quotes logged in under their own name.
-    const myQuotesOnly = document.getElementById('qt-list-mine')?.checked || false;
-    const mineOnly = !!this.currentUser.is_salesperson && this.quoteTab === 'mine';
-    const numberSearch = (document.getElementById('qt-list-number')?.value || '').trim().toLowerCase();
-    const customerSearch = (document.getElementById('qt-list-customer')?.value || '').trim().toLowerCase();
-    const dateSearch = document.getElementById('qt-list-date')?.value || '';
-    const specialOnly = document.getElementById('qt-list-special')?.checked || false;
-    const filtered = (this._quotesAll||[]).filter(q => {
-      if (specialOnly && !q.is_special_order) return false;
-      if (mineOnly && q.employee_id !== this.currentUser.id) return false;
-      if (myQuotesOnly && q.employee_id !== this.currentUser.id) return false;
-      if (status && q.status !== status) return false;
-      if (reassignedOnly && !(q.original_employee_name && q.employee_name !== q.original_employee_name)) return false;
-      if (numberSearch && !q.quote_number.toLowerCase().includes(numberSearch)) return false;
-      if (customerSearch && !(q.customer_name || '').toLowerCase().includes(customerSearch)) return false;
-      if (dateSearch && (!q.created_at || q.created_at.slice(0,10) !== dateSearch)) return false;
-      return true;
-    });
-    const tbody = document.getElementById('quotes-tbody');
-    if (tbody) tbody.innerHTML = this.buildQuoteRows(filtered);
+  // Any filter change searches again on the server (typing waits a moment).
+  filterQuotationsList(typed = false) {
+    clearTimeout(this._qtListTimer);
+    this._readQuotationFilters(); // kept at once, even if you leave before the search runs
+    if (typed) this._qtListTimer = setTimeout(() => this._loadQuotationsList(), 300);
+    else this._loadQuotationsList();
   },
 
   // ─── Special Projects ───────────────────────────────────────────────────
