@@ -391,6 +391,7 @@ Object.assign(App, {
             ${t.dropped_off_at ? `<div><strong>Dropped off by:</strong> ${this.escapeAttr(t.dropped_off_by_name || '-')} · ${this.fmtDateTime(t.dropped_off_at)}${t.dropoff_note ? ` <span style="color:var(--text-muted)">— ${this.escapeAttr(t.dropoff_note)}</span>` : ''}</div>` : ''}
           </div>
           ${this._transferCustomerOrderBanner(t)}
+          ${this._transferCancelReopenHtml(t)}
           ${t.notes ? `<p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">${t.notes}</p>` : ''}
           <div class="table-wrap">
             <table>
@@ -423,6 +424,7 @@ Object.assign(App, {
           ${t.status!=='cancelled' ? `<button class="btn btn-outline" onclick="App.printTransferPickList(${t.id})">🗒 Print Pick List</button>` : ''}
           ${t.status==='pending' && this.can('transfers_pickup') ? `<button class="btn btn-secondary" onclick="App.dispatchTransfer(${t.id})">Mark In-Transit</button>` : ''}
           ${t.status!=='cancelled'&&t.status!=='received' ? `<button class="btn btn-danger" onclick="App.cancelTransfer(${t.id})">Cancel</button>` : ''}
+          ${t.status==='cancelled' && (this.can('transfers_create') || this.can('transfers_approve')) && !t.items.some(i => Number(i.quantity_received) > 0) ? `<button class="btn btn-primary" onclick="App.showReopenTransfer(${t.id})">↺ Reopen Transfer</button>` : ''}
           ${t.status==='in_transit' && !t.dropped_off_at && this.can('transfers_dropoff') ? `<button class="btn btn-secondary" onclick="App.closeModal();App.markTransferDroppedOff(${t.id})">Mark Dropped Off</button>` : ''}
           ${(t.status==='pending'||t.status==='in_transit') && this.can('transfers_receive') ? `<button class="btn btn-success" onclick="App.closeModal();App.showReceiveTransfer(${t.id})">Receive Items</button>` : ''}
           <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
@@ -506,6 +508,54 @@ Object.assign(App, {
       this.alert(isRequest ? 'Transfer request cancelled' : 'Transfer cancelled — stock restored to source branch');
       this._refreshTransferView();
     } catch(e) { this.alert(e.message, 'error'); }
+  },
+
+  // Cancelled by / when on a cancelled transfer, and every earlier
+  // cancellation it was reopened from (PATCH /transfers/:id/reopen).
+  _transferCancelReopenHtml(t) {
+    const stage = s => this._transferStatusLabel(s) || s;
+    const parts = [];
+    if (t.status === 'cancelled') {
+      parts.push(`<div><strong>Cancelled</strong>${t.cancelled_by_name ? ` by ${this.escapeAttr(t.cancelled_by_name)}` : ''}${t.cancelled_at ? ` · ${this.fmtDateTime(t.cancelled_at)}` : ''}${t.cancelled_from_status ? ` (while ${this.escapeAttr(stage(t.cancelled_from_status))})` : ''}</div>`);
+      if (t.items.some(i => Number(i.quantity_received) > 0)) parts.push('<div style="color:var(--text-muted)">Part of it was received, so it can\'t be reopened — raise a new transfer request for the rest.</div>');
+    }
+    for (const r of t.reopenings || []) {
+      parts.push(`<div>↺ <strong>Reopened</strong> by ${this.escapeAttr(r.reopened_by_name || '—')} · ${this.fmtDateTime(r.reopened_at)} — ${this.escapeAttr(r.reason)}
+        <span style="color:var(--text-muted)">(had been cancelled${r.cancelled_by_name ? ` by ${this.escapeAttr(r.cancelled_by_name)}` : ''}${r.cancelled_at ? ` ${this.fmtDateTime(r.cancelled_at)}` : ''}${r.cancelled_from_status ? ` while ${this.escapeAttr(stage(r.cancelled_from_status))}` : ''})</span></div>`);
+    }
+    return parts.length ? `<div style="font-size:13px;margin-bottom:12px;padding:8px 10px;border:1px solid var(--border);border-radius:6px">${parts.join('')}</div>` : '';
+  },
+
+  // Reopen a cancelled transfer: it goes back to a request under the same
+  // number for the inventory team to review and send again.
+  async showReopenTransfer(id) {
+    const t = await this.api('GET', `/transfers/${id}`);
+    this.showModal(`
+      <div class="modal" style="max-width:480px">
+        <div class="modal-header"><span class="modal-title">Reopen Transfer — ${this.escapeAttr(t.transfer_number)}</span><button class="modal-close">✕</button></div>
+        <div class="modal-body">
+          <p style="font-size:13px;margin-top:0">This puts the transfer back as a <strong>request</strong> from <strong>${this.escapeAttr(t.from_branch_name)}</strong> to <strong>${this.escapeAttr(t.to_branch_name)}</strong>. Nothing moves now: the inventory team reviews it and sends it again, then it's picked up and received as usual.</p>
+          <p style="font-size:12px;color:var(--text-muted)">Items asked for: ${t.items.map(i => `${this.escapeAttr(i.product_name)} × ${i.quantity_asked ?? i.quantity_requested}`).join(', ')}${t.transaction_id ? ' — for a customer\'s sale, only what the sale is still short of is asked for.' : ''}</p>
+          <div class="form-group"><label>Why is it being reopened? *</label><textarea id="treopen-reason" rows="3" placeholder="e.g. Cancelled by mistake — the branch still needs the stock"></textarea></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
+          <button class="btn btn-primary" id="treopen-btn" onclick="App.confirmReopenTransfer(${t.id})">Reopen Transfer</button>
+        </div>
+      </div>`);
+  },
+
+  async confirmReopenTransfer(id) {
+    const reason = document.getElementById('treopen-reason').value.trim();
+    if (!reason) { this.alert('Enter why this transfer is being reopened', 'error'); return; }
+    const btn = document.getElementById('treopen-btn');
+    btn.disabled = true;
+    try {
+      const t = await this.api('PATCH', `/transfers/${id}/reopen`, { reason });
+      this.closeModal();
+      this.alert(`${t.transfer_number} reopened — it's waiting to be sent`);
+      this._refreshTransferView();
+    } catch(e) { btn.disabled = false; this.alert(e.message, 'error'); }
   },
 
   // Inventory team: set what's actually being sent for each requested line

@@ -4264,6 +4264,24 @@ async function _init() {
     'ALTER TABLE branch_transfers ADD COLUMN dropped_off_at DATETIME',
     'ALTER TABLE branch_transfers ADD COLUMN dropped_off_by INTEGER REFERENCES employees(id)',
     'ALTER TABLE branch_transfers ADD COLUMN dropoff_note TEXT',
+    // Who cancelled a transfer, when, and from which stage (PATCH /:id/cancel),
+    // and its reopening (PATCH /:id/reopen puts a cancelled transfer back to a
+    // request; each reopening logged with what it had before).
+    'ALTER TABLE branch_transfers ADD COLUMN cancelled_at DATETIME',
+    'ALTER TABLE branch_transfers ADD COLUMN cancelled_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE branch_transfers ADD COLUMN cancelled_from_status TEXT',
+    `CREATE TABLE IF NOT EXISTS branch_transfer_reopenings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      transfer_id INTEGER NOT NULL REFERENCES branch_transfers(id),
+      reopened_by INTEGER REFERENCES employees(id),
+      reopened_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      reason TEXT NOT NULL,
+      cancelled_at DATETIME,
+      cancelled_by INTEGER REFERENCES employees(id),
+      cancelled_from_status TEXT,
+      previous_json TEXT
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_branch_transfer_reopenings_transfer ON branch_transfer_reopenings(transfer_id)',
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_discount_pct', '15')",
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_purchase_limit_staff', '45000')",
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_purchase_limit_manager', '150000')",

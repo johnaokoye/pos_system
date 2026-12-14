@@ -299,3 +299,23 @@ test('Settings → Branch Transfers sets the not-received reminder days', async 
   await expect.poll(async () => (await api(page, 'GET', '/transfers/not-received')).days).toBe(3);
   await api(page, 'PUT', '/settings', { transfer_not_received_days: '2' });
 });
+
+test('a cancelled sale transfer reopened asks only for what the sale is still short of', async ({ page }) => {
+  const s = await setup(page);
+  const sale = await sell(page, s);
+  const trf = (await api(page, 'GET', `/transactions/${sale.id}`)).sale_transfers[0];
+  await api(page, 'PATCH', `/transfers/${trf.id}/cancel`, {});
+  const reopened = await api(page, 'PATCH', `/transfers/${trf.id}/reopen`, { reason: 'Customer still wants them' });
+  expect(reopened.status).toBe('requested');
+  expect(reopened.items[0].quantity_requested).toBe(2);
+  const row = (await api(page, 'GET', `/transactions/collections?branch_id=${s.here.id}`)).find(r => r.id === sale.id);
+  expect(row.short).toBe(false);
+
+  // Voided after a second cancel: nothing is owed, so it can't be reopened.
+  const group = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Manager');
+  const pin = `${Date.now()}`.slice(-6);
+  await api(page, 'POST', '/employees', { first_name: 'Void', last_name: 'Mgr', username: `vr${Date.now()}`, pin, password: 'pw-123456', must_change_password: 0, security_group_id: group.id, active: 1 });
+  await api(page, 'PATCH', `/transactions/${sale.id}/void`, { pin, reason: 'Customer changed mind' });
+  expect((await api(page, 'GET', `/transfers/${trf.id}`)).status).toBe('cancelled');
+  expect(await refused(page, 'PATCH', `/transfers/${trf.id}/reopen`, { reason: 'again' })).toMatch(/no longer a completed sale/);
+});

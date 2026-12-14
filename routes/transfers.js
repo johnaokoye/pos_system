@@ -1,9 +1,9 @@
 const express = require('express');
-const { arrive: arriveForSale } = require('../lib/saleTransfers');
+const { arrive: arriveForSale, shortfalls: saleShortfalls } = require('../lib/saleTransfers');
 const router = express.Router();
 const { db } = require('../database');
 const { createTransfer, deductTransferStock, addTransferStock } = require('../lib/transfers');
-const { receiveTransferLots, returnTransferLots, releaseTransferReservations } = require('../lib/stockLots');
+const { receiveTransferLots, returnTransferLots, releaseTransferReservations, reserveForTransfer } = require('../lib/stockLots');
 const { requirePermission, requireAnyPermission, requireAuth, requireTransfersManage, can } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 
@@ -148,7 +148,8 @@ router.get('/:id', requireTransfersManage, async (req, res) => {
     const { rows: [transfer] } = await db.execute({ sql: `SELECT t.*, fb.name as from_branch_name, tb.name as to_branch_name, e.first_name || ' ' || e.last_name as employee_name,
       se.first_name || ' ' || se.last_name as sent_by_name,
       COALESCE(dr.first_name || ' ' || dr.last_name, t.driver_name) as driver_display_name,
-      dp.first_name || ' ' || dp.last_name as dispatched_by_name, (SELECT first_name || ' ' || last_name FROM employees WHERE id = t.dropped_off_by) as dropped_off_by_name, st.transaction_number AS sale_number, st.status AS sale_status, sc.first_name || ' ' || sc.last_name AS sale_customer_name
+      dp.first_name || ' ' || dp.last_name as dispatched_by_name, (SELECT first_name || ' ' || last_name FROM employees WHERE id = t.dropped_off_by) as dropped_off_by_name,
+      (SELECT first_name || ' ' || last_name FROM employees WHERE id = t.cancelled_by) as cancelled_by_name, st.transaction_number AS sale_number, st.status AS sale_status, sc.first_name || ' ' || sc.last_name AS sale_customer_name
       FROM branch_transfers t LEFT JOIN branches fb ON t.from_branch_id = fb.id LEFT JOIN branches tb ON t.to_branch_id = tb.id LEFT JOIN employees e ON t.employee_id = e.id LEFT JOIN employees se ON t.sent_by = se.id
       LEFT JOIN employees dr ON dr.id = t.driver_id LEFT JOIN employees dp ON dp.id = t.dispatched_by LEFT JOIN transactions st ON st.id = t.transaction_id LEFT JOIN customers sc ON sc.id = st.customer_id WHERE t.id = ?`, args: [req.params.id] });
     if (!transfer) return res.status(404).json({ error: 'Not found' });
@@ -161,6 +162,12 @@ router.get('/:id', requireTransfersManage, async (req, res) => {
       WHERE r.transfer_id = ? ORDER BY r.received_at, r.id`, args: [req.params.id] });
     for (const r of receipts) r.lines = JSON.parse(r.lines || '[]');
     transfer.receipts = receipts;
+    // Each time it was reopened after being cancelled (PATCH /:id/reopen).
+    const { rows: reopenings } = await db.execute({ sql: `SELECT r.id, r.reopened_at, r.reason, r.cancelled_at, r.cancelled_from_status,
+        rb.first_name || ' ' || rb.last_name AS reopened_by_name, cb.first_name || ' ' || cb.last_name AS cancelled_by_name
+      FROM branch_transfer_reopenings r LEFT JOIN employees rb ON rb.id = r.reopened_by LEFT JOIN employees cb ON cb.id = r.cancelled_by
+      WHERE r.transfer_id = ? ORDER BY r.reopened_at, r.id`, args: [req.params.id] });
+    transfer.reopenings = reopenings;
     // Each line also carries what the sending branch holds (source_stock)
     // and where it's shelved there (bins, primary first) — for Review & Send
     // and the printed pick list.
@@ -400,7 +407,8 @@ router.patch('/:id/cancel', requireTransfersManage, async (req, res) => {
 
     // A request that was never sent took no stock — nothing to put back.
     if (transfer.status === 'requested') {
-      await db.execute({ sql: "UPDATE branch_transfers SET status = 'cancelled' WHERE id = ?", args: [req.params.id] });
+      await db.execute({ sql: "UPDATE branch_transfers SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancelled_from_status = ? WHERE id = ?",
+        args: [new Date().toISOString(), req.employee?.id || null, transfer.status, req.params.id] });
       await releaseTransferReservations(db, transfer.id); // any stock it held (A5)
       const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM branch_transfers WHERE id = ?', args: [req.params.id] });
       return res.json(row);
@@ -416,7 +424,8 @@ router.patch('/:id/cancel', requireTransfersManage, async (req, res) => {
         await addTransferStock(tx, transfer.from_branch_id, item.product_id, unreceived);
         await returnTransferLots(tx, { transfer_id: transfer.id, transfer_number: transfer.transfer_number, product_id: item.product_id, branch_id: transfer.from_branch_id, qty: unreceived, employee_id: req.employee?.id || null });
       }
-      await tx.execute({ sql: 'UPDATE branch_transfers SET status = ? WHERE id = ?', args: ['cancelled', req.params.id] });
+      await tx.execute({ sql: "UPDATE branch_transfers SET status = 'cancelled', cancelled_at = ?, cancelled_by = ?, cancelled_from_status = ? WHERE id = ?",
+        args: [new Date().toISOString(), req.employee?.id || null, transfer.status, req.params.id] });
       await tx.commit();
     } catch(e) {
       await tx.rollback();
@@ -424,6 +433,101 @@ router.patch('/:id/cancel', requireTransfersManage, async (req, res) => {
     }
 
     const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM branch_transfers WHERE id = ?', args: [req.params.id] });
+    res.json(row);
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// PATCH reopen — a cancelled transfer goes back to being a request, under
+// its own number: nothing moves now; the inventory team reviews and sends it
+// again (Review & Send re-checks the sending branch's stock), then it's
+// picked up and received as usual. Each line asks for what was first asked.
+// Reason required; who cancelled it, what it had (sent / picked up by…) and
+// who reopened it are logged in branch_transfer_reopenings. Refused once
+// anything on it was received (raise a new request for the rest), when
+// either branch is inactive, and — for a transfer raised by a sale — unless
+// the sale is still completed and is still short of those items from that
+// branch (the lines are capped at what's short; the stock is held for the
+// customer again, A5).
+router.patch('/:id/reopen', requireAnyPermission('transfers_create', 'transfers_approve'), async (req, res) => {
+  try {
+    const reason = String(req.body?.reason || '').trim();
+    if (!reason) return res.status(400).json({ error: 'Enter why this transfer is being reopened' });
+    const { rows: [transfer] } = await db.execute({ sql: 'SELECT * FROM branch_transfers WHERE id = ?', args: [req.params.id] });
+    if (!transfer) return res.status(404).json({ error: 'Not found' });
+    if (transfer.status !== 'cancelled') return res.status(400).json({ error: 'Only a cancelled transfer can be reopened' });
+    const { rows: items } = await db.execute({ sql: 'SELECT * FROM branch_transfer_items WHERE transfer_id = ? ORDER BY id', args: [transfer.id] });
+    if (items.some(i => Number(i.quantity_received) > 0)) {
+      return res.status(400).json({ error: 'Part of this transfer was received before it was cancelled — raise a new transfer request for the rest' });
+    }
+    const { rows: branches } = await db.execute({ sql: 'SELECT id, name, active FROM branches WHERE id IN (?, ?)', args: [transfer.from_branch_id, transfer.to_branch_id] });
+    for (const id of [transfer.from_branch_id, transfer.to_branch_id]) {
+      const b = branches.find(x => x.id === id);
+      if (!b || !b.active) return res.status(400).json({ error: `${b?.name || 'One of the branches'} isn't an active branch any more` });
+    }
+
+    // What each line asks for again: the original ask (quantity_asked, set
+    // when it was sent), else what it asked for.
+    const ask = new Map(items.map(i => [i.id, Number(i.quantity_asked ?? i.quantity_requested) || 0]));
+    if (transfer.transaction_id) {
+      const { rows: [sale] } = await db.execute({ sql: 'SELECT status, transaction_number FROM transactions WHERE id = ?', args: [transfer.transaction_id] });
+      if (!sale || sale.status !== 'completed') return res.status(400).json({ error: `Sale ${sale?.transaction_number || ''} is no longer a completed sale — nothing is owed to the customer` });
+      // Short from the sale's other transfers (this one, cancelled, counts nothing).
+      const { rows: lines } = await db.execute({ sql: `SELECT id, product_id, transfer_from_branch_id, transfer_qty, transfer_received_qty FROM transaction_items
+          WHERE transaction_id = ? AND product_id IS NOT NULL AND COALESCE(transfer_qty, 0) > 0 ORDER BY id`, args: [transfer.transaction_id] });
+      const { rows: others } = await db.execute({ sql: `SELECT bt.from_branch_id, bt.status,
+          (SELECT json_group_array(json_object('product_id', i.product_id, 'asked', i.quantity_asked, 'sent', i.quantity_requested, 'received', i.quantity_received))
+             FROM branch_transfer_items i WHERE i.transfer_id = bt.id) AS items
+        FROM branch_transfers bt WHERE bt.transaction_id = ? AND bt.id != ?`, args: [transfer.transaction_id, transfer.id] });
+      const short = saleShortfalls(lines, others.map(o => ({ ...o, items: JSON.parse(o.items || '[]') })));
+      const owed = new Map(); // product -> short from this transfer's branch
+      for (const s of short) {
+        const l = lines.find(x => x.id === s.id);
+        if (Number(l.transfer_from_branch_id) !== Number(transfer.from_branch_id)) continue;
+        owed.set(l.product_id, (owed.get(l.product_id) || 0) + s.short);
+      }
+      for (const i of items) {
+        const left = owed.get(i.product_id) || 0;
+        const q = Math.min(ask.get(i.id), Math.floor(left + 1e-9));
+        ask.set(i.id, q);
+        owed.set(i.product_id, left - q);
+      }
+      if (![...ask.values()].some(q => q > 0)) {
+        return res.status(400).json({ error: `Sale ${sale.transaction_number} isn't owed any of these items from this branch any more (they came another way or were refunded)` });
+      }
+    }
+
+    const previous = {
+      sent_by: transfer.sent_by, sent_at: transfer.sent_at, driver_id: transfer.driver_id, driver_name: transfer.driver_name,
+      dispatched_by: transfer.dispatched_by, dispatched_at: transfer.dispatched_at, dropped_off_at: transfer.dropped_off_at,
+      dropped_off_by: transfer.dropped_off_by, dropoff_note: transfer.dropoff_note,
+      items: items.map(i => ({ id: i.id, product_id: i.product_id, quantity_requested: i.quantity_requested, quantity_asked: i.quantity_asked })),
+    };
+    const empId = req.employee?.id || null;
+    const tx = await db.transaction('write');
+    try {
+      // Status checked again inside the write, so two reopens can't both go through.
+      const upd = await tx.execute({ sql: `UPDATE branch_transfers SET status = 'requested', sent_by = NULL, sent_at = NULL, driver_id = NULL, driver_name = NULL,
+          dispatched_by = NULL, dispatched_at = NULL, dropped_off_at = NULL, dropped_off_by = NULL, dropoff_note = NULL, received_at = NULL,
+          cancelled_at = NULL, cancelled_by = NULL, cancelled_from_status = NULL WHERE id = ? AND status = 'cancelled'`, args: [transfer.id] });
+      if (!upd.rowsAffected) throw Object.assign(new Error('This transfer was already reopened'), { status: 409 });
+      for (const i of items) {
+        await tx.execute({ sql: 'UPDATE branch_transfer_items SET quantity_requested = ?, quantity_asked = NULL WHERE id = ?', args: [ask.get(i.id), i.id] });
+      }
+      await tx.execute({ sql: `INSERT INTO branch_transfer_reopenings (transfer_id, reopened_by, reason, cancelled_at, cancelled_by, cancelled_from_status, previous_json)
+          VALUES (?,?,?,?,?,?,?)`, args: [transfer.id, empId, reason.slice(0, 500), transfer.cancelled_at, transfer.cancelled_by, transfer.cancelled_from_status, JSON.stringify(previous)] });
+      if (transfer.transaction_id) {
+        for (const i of items) {
+          if (i.product_id && ask.get(i.id) > 0) await reserveForTransfer(tx, { transfer_id: transfer.id, product_id: i.product_id, branch_id: transfer.from_branch_id, qty: ask.get(i.id) });
+        }
+      }
+      await tx.commit();
+    } catch(e) {
+      await tx.rollback();
+      return res.status(e.status || 400).json({ error: e.message });
+    }
+
+    const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM branch_transfers WHERE id = ?', args: [transfer.id] });
+    row.items = (await db.execute({ sql: 'SELECT * FROM branch_transfer_items WHERE transfer_id = ? ORDER BY id', args: [transfer.id] })).rows;
     res.json(row);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
