@@ -35,3 +35,32 @@ test('uploading a rental item image keeps unsaved form fields', async ({ page })
   expect(saved).toMatchObject({ long_description: 'Cordless, 2 batteries, charger and case included', brand: 'DeWalt' });
   expect(saved.image_path).toBeTruthy();
 });
+
+test('uploading a retail product image keeps unsaved form fields', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const brand = `Brand ${s}`;
+  await api(page, 'POST', '/brands', { name: brand });
+  const item = await api(page, 'POST', '/products', { sku: `PIMG-${s}`, name: `Img Hammer ${s}`, price: 25 });
+
+  await page.evaluate(id => App.showProductForm(id), item.id);
+  await page.fill('#pf-long-desc', 'Fibreglass handle, 16 oz head');
+  await page.selectOption('#pf-brand', brand);
+
+  await page.setInputFiles('#pf-img-input', { name: 'hammer.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.locator('img#pf-img-preview')).toBeVisible();
+  await expect(page.locator('#pf-long-desc')).toHaveValue('Fibreglass handle, 16 oz head');
+  await expect(page.locator('#pf-brand')).toHaveValue(brand);
+
+  page.once('dialog', d => d.accept());
+  await page.click('#pf-img-box .btn-danger');
+  await expect(page.locator('div#pf-img-preview')).toBeVisible();
+  await expect(page.locator('#pf-brand')).toHaveValue(brand);
+
+  await page.setInputFiles('#pf-img-input', { name: 'hammer.png', mimeType: 'image/png', buffer: PNG });
+  await expect(page.locator('img#pf-img-preview')).toBeVisible();
+  await page.click('#pf-save-btn');
+  await expect(page.locator('.modal')).toHaveCount(0);
+  const saved = await api(page, 'GET', `/products/${item.id}`);
+  expect(saved).toMatchObject({ long_description: 'Fibreglass handle, 16 oz head', brand });
+  expect(saved.image_path).toBeTruthy();
+});

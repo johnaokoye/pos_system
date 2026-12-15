@@ -1031,13 +1031,7 @@ Object.assign(App, {
         ${this._layawayRuleNote()}
       </div>
       ${id ? `<div class="form-group" style="margin-top:4px"><label>Product Image</label>
-        <div style="display:flex;align-items:center;gap:10px;margin-top:4px">
-          ${p.image_path ? `<img src="${p.image_path}" class="prod-img-thumb" id="pf-img-preview" alt="">` : `<div class="prod-img-placeholder" id="pf-img-preview" onclick="document.getElementById('pf-img-input').click()">📷</div>`}
-          <div>
-            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">Upload Image<input type="file" id="pf-img-input" accept="image/*" style="display:none" onchange="App.uploadProductImage(${id},this)"></label>
-            ${p.image_path ? `<button class="btn btn-danger btn-sm" style="margin-left:6px" onclick="App.deleteProductImage(${id})">Remove</button>` : ''}
-          </div>
-        </div>
+        <div id="pf-img-box" style="display:flex;align-items:center;gap:10px;margin-top:4px">${this._productImageHtml(id, p.image_path)}</div>
       </div>` : ''}`;
 
     this.showModal(`
@@ -1084,11 +1078,25 @@ Object.assign(App, {
       const res = await fetch(`/api/products/${productId}/image`, { method: 'POST', body: fd });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Upload failed');
-      const preview = document.getElementById('pf-img-preview');
-      if (preview) { preview.tagName === 'IMG' ? (preview.src = json.image_path) : Object.assign(preview, { tagName: undefined }); }
       this.alert('Image uploaded');
-      this.showProductForm(productId);
+      this._refreshProductImage(productId, json.image_path + (json.image_path.startsWith('/') ? `?v=${Date.now()}` : ''));
     } catch(e) { this.alert(e.message, 'error'); }
+  },
+
+  // The Product form's image box. Redrawn on its own after an upload or
+  // removal so the rest of the form (typed but not yet saved) is kept.
+  _productImageHtml(id, imagePath) {
+    return `${imagePath ? `<img src="${this.escapeAttr(imagePath)}" class="prod-img-thumb" id="pf-img-preview" alt="">` : `<div class="prod-img-placeholder" id="pf-img-preview" onclick="document.getElementById('pf-img-input').click()">📷</div>`}
+          <div>
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">Upload Image<input type="file" id="pf-img-input" accept="image/*" style="display:none" onchange="App.uploadProductImage(${id},this)"></label>
+            ${imagePath ? `<button class="btn btn-danger btn-sm" style="margin-left:6px" onclick="App.deleteProductImage(${id})">Remove</button>` : ''}
+          </div>`;
+  },
+
+  _refreshProductImage(id, imagePath) {
+    const box = document.getElementById('pf-img-box');
+    if (box) box.innerHTML = this._productImageHtml(id, imagePath);
+    else this.showProductForm(id);
   },
 
   async deleteProductImage(productId) {
@@ -1096,7 +1104,7 @@ Object.assign(App, {
     try {
       await this.api('DELETE', `/products/${productId}/image`);
       this.alert('Image removed');
-      this.showProductForm(productId);
+      this._refreshProductImage(productId, null);
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
