@@ -796,6 +796,7 @@ Object.assign(App, {
               <td style="white-space:nowrap">
                 <button class="btn btn-sm btn-outline" onclick="App.showProductCard(${p.id})">View</button>
                 ${this.can('rentals_manage_items') ? `<button class="btn btn-sm btn-secondary" onclick="App.showRentalItemForm(${p.id})">Edit</button>
+                <button class="btn btn-sm btn-outline" onclick="App.duplicateRentalItem(${p.id})" title="Add another item like this one, with its own SKU">Duplicate</button>
                 <button class="btn btn-sm btn-outline" onclick="App.showRentalAccessoriesModal(${p.id}, '${p.name.replace(/'/g,"\\'")}')">Accessories</button>` : ''}
                 ${this.can('transfers') && p.assigned_branch_id ? `<button class="btn btn-sm btn-outline" onclick="App.showTransferForm({fromBranchId:${p.branch_stock && branchFilter && p.branch_stock.some(s => String(s.branch_id) === branchFilter) ? branchFilter : p.assigned_branch_id},productId:${p.id}})">Transfer</button>` : ''}
               </td>
@@ -818,39 +819,65 @@ Object.assign(App, {
     else this.showRentalItemForm(id);
   },
 
-  async showRentalItemForm(id) {
+  // opts.copyOf = a rental item's id: opens a new item filled from it (SKU
+  // blank, no acquisition date, stock 0) — Duplicate. opts.values = the
+  // open form's unsaved values (_rentalFormValues), which win over the saved
+  // ones. Saving the copy also adds the original's optional accessories and
+  // gives it its own copy of the original's image.
+  async showRentalItemForm(id, opts = {}) {
+    const copyOf = !id && opts.copyOf ? opts.copyOf : null;
+    const loadId = id || copyOf;
     const [categories, allAccessories, currentAccessories, branches] = await Promise.all([
       this.api('GET', '/categories'),
       this.api('GET', '/products?is_rental=1&is_accessory=1&active=1'),
-      id ? this.api('GET', `/products/${id}/accessories`) : Promise.resolve([]),
+      loadId ? this.api('GET', `/products/${loadId}/accessories`) : Promise.resolve([]),
       this.api('GET', '/branches'),
     ]);
-    const p = id ? await this.api('GET', `/products/${id}`) : {};
+    const p = loadId ? await this.api('GET', `/products/${loadId}`) : {};
     // The global stock_qty column can be stale once an item is assigned to a
     // branch (branch_inventory is the real source of truth from then on) —
     // re-fetch branch-scoped so the Stock Qty field shows what's actually there.
-    if (id && p.assigned_branch_id) {
-      const branchScoped = await this.api('GET', `/products/${id}?branch_id=${p.assigned_branch_id}`);
+    if (loadId && p.assigned_branch_id) {
+      const branchScoped = await this.api('GET', `/products/${loadId}?branch_id=${p.assigned_branch_id}`);
       p.stock_qty = branchScoped.branch_stock_qty;
       p.min_stock = branchScoped.branch_min_stock;
     }
+    let copyFrom = null;
+    this._rentalCopy = null;
+    if (copyOf) {
+      copyFrom = { id: copyOf, sku: p.sku, name: p.name, image_path: p.image_path };
+      const v = opts.values || {};
+      Object.assign(p, v, v.branch_id !== undefined ? { assigned_branch_id: v.branch_id ? Number(v.branch_id) : null } : {});
+      // A new unit of its own: its own SKU, stock and acquisition date.
+      Object.assign(p, { sku: '', stock_qty: 0, acquisition_date: null, branch_stock: null });
+      if (p.active === undefined || p.active === null) p.active = 1;
+      this._rentalCopy = {
+        fromId: copyOf,
+        fromSku: copyFrom.sku,
+        hasImage: !!p.image_path,
+        optionalIds: currentAccessories.filter(a => !a.is_mandatory).map(a => a.accessory_product_id),
+        // Kept on the item but not on the form.
+        extra: { rental_rate_type: p.rental_rate_type, rental_deposit: p.rental_deposit, rental_late_fee_rate: p.rental_late_fee_rate, web_allotment: p.web_allotment },
+      };
+    }
     const defaultTax = p.tax_rate ?? this.settings?.tax_rate ?? 8.5;
     const classification = p.rental_classification || 'tool';
-    const mandatoryIds = currentAccessories.filter(a => a.is_mandatory).map(a => a.accessory_product_id);
+    const mandatoryIds = opts.values?.mandatory_ids || currentAccessories.filter(a => a.is_mandatory).map(a => a.accessory_product_id);
     const accessoryOptions = allAccessories.filter(a => a.id !== id);
     // Per-location counts for the accessory panel — an item being turned into
     // an accessory starts with its one branch's stock there.
     const accQtyByBranch = {};
     if (p.branch_stock) p.branch_stock.forEach(s => { accQtyByBranch[s.branch_id] = s.stock_qty; });
     else if (p.assigned_branch_id) accQtyByBranch[p.assigned_branch_id] = p.stock_qty || 0;
-    this._rentalFormAccessorySource = currentAccessories; // so save can diff against the assignment ids, not just product ids
+    this._rentalFormAccessorySource = copyOf ? [] : currentAccessories; // so save can diff against the assignment ids, not just product ids
     this.showModal(`
       <div class="modal">
         <div class="modal-header">
-          <span class="modal-title">${id ? 'Edit Rental Item' : 'Add Rental Item'}</span>
+          <span class="modal-title">${id ? 'Edit Rental Item' : copyFrom ? 'Duplicate Rental Item' : 'Add Rental Item'}</span>
           <button class="modal-close">✕</button>
         </div>
         <div class="modal-body">
+          ${copyFrom ? `<div id="rf-copy-note" style="margin-bottom:12px;font-size:13px;padding:10px 12px;border-radius:6px;background:#eef5ff;border:1px solid #b9d3f5">Copied from <strong>${this.escapeAttr(copyFrom.sku)}</strong> — ${this.escapeAttr(copyFrom.name)}. Enter this item's own SKU and stock; check the rest before saving.${copyFrom.image_path ? ' Its image and accessories are copied too when you save.' : ' Its accessories are copied too when you save.'}</div>` : ''}
           <div class="input-row">
             <div class="form-group"><label>SKU *</label><input id="rf-sku" value="${this.escapeAttr(p.sku)}" placeholder="RENT-001"></div>
             <div class="form-group"><label>Category</label>
@@ -888,6 +915,9 @@ Object.assign(App, {
             </label>
             <p style="font-size:11px;color:var(--text-muted);margin:4px 0 0">Shows this item on the website's Rentals catalog, where customers can request a rental period. Requests still come to sales as a lead — nothing books automatically.</p>
           </div>
+          ${copyFrom?.image_path ? `<div class="form-group" style="margin-top:4px"><label>Rental Item Image</label>
+        <div style="display:flex;align-items:center;gap:10px;margin-top:4px"><img src="${this.escapeAttr(copyFrom.image_path)}" class="prod-img-thumb" id="rf-img-copy" alt=""><span style="font-size:12px;color:var(--text-muted)">Copied from ${this.escapeAttr(copyFrom.sku)} when you save — change it afterwards if needed.</span></div>
+      </div>` : ''}
           ${id ? `<div class="form-group" style="margin-top:4px"><label>Rental Item Image</label>
         <div id="rf-img-box" style="display:flex;align-items:center;gap:10px;margin-top:4px">${this._rentalItemImageHtml(id, p.image_path)}</div>
       </div>` : ''}
@@ -959,7 +989,8 @@ Object.assign(App, {
           </div>
         </div>
         <div class="modal-footer">
-          ${id ? `<button class="btn btn-danger" onclick="App.deleteRentalItem(${id})">Delete</button>` : ''}
+          ${id ? `<button class="btn btn-danger" onclick="App.deleteRentalItem(${id})">Delete</button>
+          <button class="btn btn-outline" id="rf-duplicate-btn" onclick="App.duplicateRentalItem(${id}, true)" title="Add another item like this one, with its own SKU">⧉ Duplicate</button>` : ''}
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
           <button class="btn btn-primary" onclick="App.saveRentalItem(${id||'null'})">Save</button>
         </div>
@@ -1030,16 +1061,44 @@ Object.assign(App, {
     const sku = document.getElementById('rf-sku').value.trim();
     const name = document.getElementById('rf-name').value.trim();
     if (!sku || !name) { this.alert('SKU and name are required', 'error'); return; }
-    const classification = document.getElementById('rf-classification').value;
     const allowSale = document.getElementById('rf-allow-sale').checked;
     const salePrice = parseFloat(document.getElementById('rf-sale-price').value) || 0;
     if (allowSale && salePrice <= 0) { this.alert('Enter a selling price to allow this item to be sold or quoted outright', 'error'); return; }
     const acqDate = document.getElementById('rf-acq-date').value;
     if (acqDate && acqDate > this._storeDay(new Date())) { this.alert("Acquisition date can't be in the future", 'error'); return; }
     if ((parseFloat(document.getElementById('rf-cost').value) || 0) < 0 || parseFloat(document.getElementById('rf-last-cost').value) < 0) { this.alert("Costs can't be negative", 'error'); return; }
+    const data = this._rentalFormValues();
+    if (data.is_accessory) {
+      if (data.branch_stock.some(b => b.stock_qty < 0)) { this.alert('Location counts can\'t be negative', 'error'); return; }
+    }
+    const copy = !id && this._rentalCopy ? this._rentalCopy : null;
+    if (copy) Object.assign(data, Object.fromEntries(Object.entries(copy.extra).filter(([, v]) => v !== undefined && v !== null)));
+    const selectedMandatoryIds = data.mandatory_ids;
+    delete data.mandatory_ids;
+    try {
+      let productId = id;
+      if (id) await this.api('PUT', `/products/${id}`, data);
+      else { const created = await this.api('POST', '/products', data); productId = created.id; }
+      await this._syncRentalMandatoryAccessories(productId, selectedMandatoryIds);
+      const copyProblems = copy ? await this._finishRentalCopy(productId, copy, selectedMandatoryIds) : [];
+      this._rentalCopy = null;
+      const filters = this._riFilterState({ search: data.sku, branchId: data.branch_id });
+      this.closeModal();
+      if (copyProblems.length) this.alert(`Rental item created, but ${copyProblems.join('; ')}`, 'error');
+      else this.alert(id ? 'Rental item updated' : copy ? `Rental item created from ${copy.fromSku}` : 'Rental item created');
+      this.renderRentalItems(filters);
+    } catch(e) { this.alert(e.message, 'error'); }
+  },
+
+  // Everything on the Rental Item form, as POST/PUT /products takes it, plus
+  // mandatory_ids (the ticked mandatory accessories). No checks.
+  _rentalFormValues() {
+    const classification = document.getElementById('rf-classification').value;
+    const allowSale = document.getElementById('rf-allow-sale').checked;
+    const salePrice = parseFloat(document.getElementById('rf-sale-price').value) || 0;
     const data = {
-      sku,
-      name,
+      sku: document.getElementById('rf-sku').value.trim(),
+      name: document.getElementById('rf-name').value.trim(),
       description: document.getElementById('rf-desc').value.trim() || null,
       long_description: document.getElementById('rf-long-desc').value.trim() || null,
       brand: document.getElementById('rf-brand').value.trim() || null,
@@ -1068,22 +1127,36 @@ Object.assign(App, {
     };
     if (data.is_accessory) {
       data.branch_stock = Array.from(document.querySelectorAll('.rf-acc-branch-qty')).map(el => ({ branch_id: parseInt(el.dataset.branch), stock_qty: parseInt(el.value) || 0 }));
-      if (data.branch_stock.some(b => b.stock_qty < 0)) { this.alert('Location counts can\'t be negative', 'error'); return; }
       data.stock_qty = data.branch_stock.reduce((t, b) => t + b.stock_qty, 0);
     } else {
       data.branch_id = document.getElementById('rf-branch')?.value || null;
     }
-    const selectedMandatoryIds = Array.from(document.querySelectorAll('.rf-mandatory-acc:checked')).map(cb => parseInt(cb.value));
-    try {
-      let productId = id;
-      if (id) await this.api('PUT', `/products/${id}`, data);
-      else { const created = await this.api('POST', '/products', data); productId = created.id; }
-      await this._syncRentalMandatoryAccessories(productId, selectedMandatoryIds);
-      const filters = this._riFilterState({ search: sku, branchId: data.branch_id });
-      this.closeModal();
-      this.alert(id ? 'Rental item updated' : 'Rental item created');
-      this.renderRentalItems(filters);
-    } catch(e) { this.alert(e.message, 'error'); }
+    data.mandatory_ids = Array.from(document.querySelectorAll('.rf-mandatory-acc:checked')).map(cb => parseInt(cb.value));
+    return data;
+  },
+
+  // Duplicate: a new rental item filled from this one. From the open form
+  // (fromForm) its unsaved edits are carried over too.
+  duplicateRentalItem(id, fromForm = false) {
+    const values = fromForm && document.getElementById('rf-sku') ? this._rentalFormValues() : null;
+    if (values) { delete values.sku; delete values.stock_qty; delete values.branch_stock; delete values.acquisition_date; }
+    return this.showRentalItemForm(null, { copyOf: id, values });
+  },
+
+  // After a duplicate is created: the original's optional accessories and its
+  // image. Returns what didn't work (the item itself is already saved).
+  async _finishRentalCopy(productId, copy, mandatoryIds) {
+    const problems = [];
+    for (const pid of copy.optionalIds) {
+      if (pid === productId || mandatoryIds.includes(pid)) continue;
+      try { await this.api('POST', `/products/${productId}/accessories`, { accessory_product_id: pid, is_mandatory: false }); }
+      catch (e) { problems.push(`an accessory wasn't copied (${e.message})`); }
+    }
+    if (copy.hasImage) {
+      try { await this.api('POST', `/products/${productId}/image/copy`, { from_product_id: copy.fromId }); }
+      catch (e) { problems.push(`the image wasn't copied (${e.message}) — upload it on the item`); }
+    }
+    return problems;
   },
 
   // Reconciles the item form's mandatory-accessory checkboxes against

@@ -1728,42 +1728,77 @@ router.delete('/:id', async (req, res, next) => {
 });
 
 // POST upload product image
+// Replaces a product's image with these bytes (Cloudinary when configured,
+// else uploads/products/<sku>.<ext>) and returns the new image_path.
+async function storeProductImage(productId, buffer, ext) {
+  const { rows: [existing] } = await db.execute({ sql: 'SELECT sku, image_path FROM products WHERE id = ?', args: [productId] });
+  if (!existing) return null;
+  if (existing.image_path) {
+    if (existing.image_path.startsWith('https://')) {
+      await cloudDestroy(existing.image_path);
+    } else {
+      const old = path.join(__dirname, '..', existing.image_path);
+      if (fs.existsSync(old)) fs.unlinkSync(old);
+    }
+  }
+
+  const skuSlug = sanitizeSkuForFilename(existing.sku);
+  const result = await cloudUpload(buffer, {
+    folder: 'pos-system/products',
+    public_id: skuSlug,
+    overwrite: true,
+    resource_type: 'image',
+  });
+
+  let imagePath;
+  if (result) {
+    imagePath = result.secure_url;
+  } else {
+    // Cloudinary not configured — save locally
+    const dir = path.join(__dirname, '../uploads/products');
+    fs.mkdirSync(dir, { recursive: true });
+    const filename = `${skuSlug}${ext}`;
+    fs.writeFileSync(path.join(dir, filename), buffer);
+    imagePath = `/uploads/products/${filename}`;
+  }
+
+  await db.execute({ sql: 'UPDATE products SET image_path = ? WHERE id = ?', args: [imagePath, productId] });
+  return imagePath;
+}
+
 router.post('/:id/image', requireImagePermission, upload.single('image'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No image uploaded' });
   try {
-    const { rows: [existing] } = await db.execute({ sql: 'SELECT sku, image_path FROM products WHERE id = ?', args: [req.params.id] });
-    if (!existing) return res.status(404).json({ error: 'Product not found' });
-    if (existing.image_path) {
-      if (existing.image_path.startsWith('https://')) {
-        await cloudDestroy(existing.image_path);
-      } else {
-        const old = path.join(__dirname, '..', existing.image_path);
-        if (fs.existsSync(old)) fs.unlinkSync(old);
-      }
-    }
+    const imagePath = await storeProductImage(req.params.id, req.file.buffer, path.extname(req.file.originalname).toLowerCase());
+    if (!imagePath) return res.status(404).json({ error: 'Product not found' });
+    res.json({ image_path: imagePath });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
 
-    const skuSlug = sanitizeSkuForFilename(existing.sku);
-    const result = await cloudUpload(req.file.buffer, {
-      folder: 'pos-system/products',
-      public_id: skuSlug,
-      overwrite: true,
-      resource_type: 'image',
-    });
-
-    let imagePath;
-    if (result) {
-      imagePath = result.secure_url;
+// POST /:id/image/copy { from_product_id } — gives this product its own copy
+// of another product's image (Duplicate on the rental item form). A copy, not
+// the same path: replacing or removing either item's image deletes its file.
+router.post('/:id/image/copy', requireImagePermission, async (req, res) => {
+  try {
+    const { rows: [src] } = await db.execute({ sql: 'SELECT image_path FROM products WHERE id = ?', args: [req.body.from_product_id || 0] });
+    if (!src) return res.status(404).json({ error: 'Product to copy from not found' });
+    if (!src.image_path) return res.status(400).json({ error: 'That product has no image' });
+    let buffer, ext;
+    if (/^https?:\/\//.test(src.image_path)) {
+      const r = await fetch(src.image_path);
+      if (!r.ok) return res.status(502).json({ error: `Couldn't fetch the image (${r.status})` });
+      buffer = Buffer.from(await r.arrayBuffer());
+      ext = path.extname(new URL(src.image_path).pathname).toLowerCase() || '.jpg';
     } else {
-      // Cloudinary not configured — save locally
-      const dir = path.join(__dirname, '../uploads/products');
-      fs.mkdirSync(dir, { recursive: true });
-      const ext = path.extname(req.file.originalname).toLowerCase();
-      const filename = `${skuSlug}${ext}`;
-      fs.writeFileSync(path.join(dir, filename), req.file.buffer);
-      imagePath = `/uploads/products/${filename}`;
+      const file = path.join(__dirname, '..', src.image_path.split('?')[0]);
+      if (!file.startsWith(path.join(__dirname, '../uploads/products') + path.sep) || !fs.existsSync(file)) {
+        return res.status(404).json({ error: 'Image file not found' });
+      }
+      buffer = fs.readFileSync(file);
+      ext = path.extname(file).toLowerCase();
     }
-
-    await db.execute({ sql: 'UPDATE products SET image_path = ? WHERE id = ?', args: [imagePath, req.params.id] });
+    const imagePath = await storeProductImage(req.params.id, buffer, ext);
+    if (!imagePath) return res.status(404).json({ error: 'Product not found' });
     res.json({ image_path: imagePath });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
