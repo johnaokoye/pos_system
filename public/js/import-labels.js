@@ -614,7 +614,7 @@ Object.assign(App, {
     { key: 'name',        label: 'Product Name' },
     { key: 'sku',         label: 'SKU' },
     { key: 'barcode',     label: 'Barcode' },
-    { key: 'price',       label: 'Price' },
+    { key: 'price',       label: 'Price (incl. tax)' },
     { key: 'category',    label: 'Category' },
     { key: 'description', label: 'Description' },
   ],
@@ -802,6 +802,12 @@ Object.assign(App, {
     };
   },
 
+  // What one costs at the till: price plus its tax, rounded as the POS rounds a line.
+  _lpPriceWithTax(p) {
+    const price = parseFloat(p.price) || 0;
+    return price + parseFloat((price * (parseFloat(p.tax_rate) || 0) / 100).toFixed(2));
+  },
+
   _lpBuildLabel(p, cfg, scale) {
     const { size, fields, fieldOrder, fieldAlign, fieldVAlign, fontSize } = cfg;
     const sc     = scale || 1;
@@ -827,7 +833,7 @@ Object.assign(App, {
       if (k === 'barcode' && fields.barcode && p.barcode)
         return `<svg class="lp-bc" data-value="${p.barcode}" style="display:block;flex-shrink:0;${barcodeMargin}" height="${Math.max(18, Math.round(28*sc))}"></svg>`;
       if (k === 'price' && fields.price)
-        return `<div style="${ta}font-size:${Math.round(b*1.4)}px;font-weight:700;line-height:1.25">${this.fmt(p.price)}</div>`;
+        return `<div style="${ta}font-size:${Math.round(b*1.4)}px;font-weight:700;line-height:1.25">${this.fmt(this._lpPriceWithTax(p))}</div>`;
       if (k === 'category' && fields.category && p.category_name)
         return `<div style="${ta}font-size:${b}px;color:#555;line-height:1.2">${p.category_name}</div>`;
       if (k === 'description' && fields.description && p.description)
