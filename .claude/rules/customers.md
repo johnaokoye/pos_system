@@ -1,0 +1,24 @@
+---
+paths:
+  - "routes/customers.js"
+  - "routes/customer-imports.js"
+  - "routes/customer-categories.js"
+  - "routes/employees.js"
+  - "lib/customerMerge.js"
+  - "lib/staffPurchases.js"
+  - "lib/phoneKeys.js"
+  - "public/js/customers.js"
+  - "public/js/employees.js"
+---
+
+# Customers and staff purchases
+
+### Customer name, phone and address (owner's rule, 2026-11-26)
+A new customer needs first + last name (or business name), phone and address: the customer form refuses it and `POST /customers` answers 400 `code: 'customer_info_required'` (API keys — the website's sign-ups — exempt; imports, lead conversion, WooCommerce and staff accounts aren't held to it). An existing customer missing any of them is flagged where staff pick them, like a preapproved rental customer's gaps: `App._customerInfoMissing(c)` / `_customerInfoNoticeHtml(c, kind)` with Update Customer (`_updateCustomerInfo` → `openCustomerFormOver(..., { editId })`, then `_pickCustomerIn(kind, c)` puts them back) — the POS ticket's ⚠ Info missing badge + a notice on selection, the rental (`#rc-customer-info`) and layaway (`#lc-customer-info`) pickers, and every `_customerPickerHtml` picker with `allowAdd` (`#<id>-info`: quotes, work orders, shipping, CRM). The edit form shows what's missing (`#cf-info-missing`) and asks before saving without it; converting a CRM lead opens the new customer's form. Test customers made through the API need a phone and address.
+
+### Customer merge
+`lib/customerMerge.js` via `POST /customers/merge` (`customers_merge`), from Find Duplicates (shared phone/email only) or `App.showMergeCustomerIn` (Merge Customer In on the customer's History, any two active customers). Books has no merge handling: its customer page reads the POS by the id it's linked to, so keep the number Books uses; a retired credit customer stays listed there, empty, and invoices Books already synced stay under it. A merged-away customer (`merged_into_customer_id`) can't be edited: `PUT /customers/:id`, `PUT /:id/rental-application` and the ID/reference/address-proof uploads answer 409 `code: 'customer_merged'` with `merged_into_customer_id` (`refuseMergedWrite`) — the website follows it to the kept customer (`resolveCustomer` in ~/ecommerce-site src/lib/pos.ts, also used by its `getSession`).
+
+Inactive customers (`active = 0`: Deactivate, a reversed import, or merged) are left out of every search, but Books' `GET /accounts/customer/:id/receivables` still reads them. The Customers screen's status box lists them; `POST /customers/:id/reactivate` (`customers_edit`) brings back any but a merged one, refused on a phone/email clash. A customer with `account_balance` > 0.005 can't be deactivated: `DELETE /customers/:id` and `PUT` with `active: 0` return 409 (`owesBlockError`), and an import reversal leaves them active (`reverse_outcome = 'kept_owes'`, returned as `kept_owing`). A merge still retires them, since their balance moves to the kept customer. `POST /accounts/legacy-invoices` refuses an inactive or merged customer (Books records it in `posPushError` and retries on full sync).
+
+- Staff purchases (`lib/staffPurchases.js`, owner's rules): an employee's staff account is a cash customer with `customers.staff_employee_id` (one per employee; `POST`/`DELETE /employees/:id/staff-account` create-or-link / unlink, `PUT /:id/staff-purchase` tier + personal limit — `employees_staff_accounts` (employees sub-key, backfilled from `employees_edit`); `GET /:id/staff-account`, `GET /employees/staff-purchases?period=` report — `employees` or `accounts`, rows carry the employee's default branch; shown as Accounts → Staff Purchases tile, section `staff-purchases`, `App.renderStaffPurchases` — search + tier/default branch/activity/status filters on the page, CSV of the filtered rows). Limit = `employees.staff_purchase_limit`, else settings `staff_purchase_limit_staff` (45000) / `_manager` (150000) by `employees.staff_purchase_tier` (set per person, not by security group), per `staff_purchase_period` month|year on the store clock. `POST /transactions` with a staff account replaces the ticket discount with `staff_discount_pct` (15) of the subtotal when the subtotal (pre-tax) ≥ `staff_discount_min` (0 = any; below it no discount) (`promotion_name` 'Staff Discount'; not on an exchange's replacement) and `staffSaleError` refuses: inactive employee, the cashier's own account (`staff_self_sale`), any tender but cash/credit_card/debit_card (`STAFF_TENDERS`; split legs too), line discounts, or going past the limit (`staff_limit`). Limits are before tax (owner's rule): used = sales' `subtotal` − staff discount (not an exchange's return credit) less `returns.subtotal` processed in the period. `/layaway/plans` refuses staff accounts. `GET /customers/:id` adds `staff_purchase` (status); the POS treats it as the discount card (`_customerDiscountCard`) and checks first in `_staffPurchaseCheck`

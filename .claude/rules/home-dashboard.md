@@ -1,0 +1,11 @@
+---
+paths:
+  - "public/js/home.js"
+  - "public/js/home-season.js"
+  - "public/js/dashboards.js"
+---
+
+# Home screen and Dashboard
+
+- **Dashboard** — `GET /reports/dashboard` (today, month, 7-day chart, `byLocation`) is net of returns: refund/credit-note returns (not `replacement` exchanges, not cancelled) come off by the store day processed and `COALESCE(returns.branch_id, sale's branch)`; the salesperson view nets returns of their credited sales. `todayStats`/`monthStats`/`last7Days` carry `gross_sales`, `returns`, `return_count`; locations `today_returns`/`month_returns`.
+- **Home** — users without `dashboard` get `renderHome()` (section `home`): `showSection('dashboard')` redirects there, so POS Exit lands on it; Home is everyone's first screen after login (drivers/guards excepted), has its own sidebar item, and is where the Home breadcrumb goes. Live clock/date and Open-Meteo weather (browser fetch, no key) for the default branch's `city`/`state` (added to `currentUser.branches` in `attachBranches`; with no branch or no city it uses `currentUser.weather_branch` — the branch named 'Drax Hall', the owner's choice), geocode cached in localStorage. Open-Meteo sometimes answers "The service is overloaded": `_homeLoadWeather` tries 3 times, keeps the last good forecast per city/unit in localStorage (`homeWx:`) and shows it up to 6 hours old with "As of …", else `_homeShowWeather` paints sunrise/sunset from `_homeSunTimes(lat, lon)` (worked out in the browser) and a Forecast unavailable note, and retries every 5 minutes while Home is open. Scenes (`public/js/home-season.js`, `_homeScene()`): everyday `home_scene` road (default) | store (Settings → Store, Home Screen Scene), overridden by the holiday scene `home_season_theme` auto (Christmas 1 Dec–6 Jan, store clock) | christmas | off (Home Screen Holiday Scene); for store/christmas `_homeLandscape()` returns `_homeStoreScene(festive)` instead of the road and vehicles (land classes `store-scene` + `holiday`, `_homeLandClass()`) — the store (green glass, yellow wing with `_homeSignName()` from `store_name`) in paper cut-outs, relit per sky phase by `--hol-*` CSS vars, the hourly cards green/yellow below it (red/green at Christmas, when garlands, wreath, tree, poinsettias etc. are added); the greeting adds `_homeSeasonGreeting()`.
