@@ -2731,5 +2731,64 @@ router.get('/item-history', requireAnyPermission('reports', 'inventory'), async 
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+// Accounts Receivable (Reports → Sales) — every invoice on a customer account
+// (lib/arDetail.js allReceivables), filtered by customer / invoice # / P.O. #
+// (q), sales agent, status, age, location and invoice date. Totals cover every
+// match; the invoice list stops at RECEIVABLES_LIMIT. Payments not yet applied
+// to an invoice are the customer's whole, whatever the other filters.
+const RECEIVABLES_LIMIT = 5000;
+router.get('/receivables', requireAnyPermission('reports', 'accounts'), async (req, res) => {
+  try {
+    const { allReceivables } = require('../lib/arDetail');
+    const { UNAPPLIED_SQL } = require('../lib/customerPayments');
+    const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+    const { q = '', agent_id, status = 'open', bucket, branch_id, start, end } = req.query;
+    const all = await allReceivables(db);
+    const agents = [...new Map(all.filter(r => r.agent_id).map(r => [r.agent_id, { id: r.agent_id, name: r.agent_name }])).values()].sort((a, b) => a.name.localeCompare(b.name));
+    const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
+    const byStatus = {
+      all: () => true, open: r => r.balance > 0, overdue: r => r.status === 'overdue', not_due: r => r.status === 'not_due',
+      partial: r => r.partial, unpaid: r => r.balance > 0 && !r.partial, paid: r => r.status === 'paid', written_off: r => r.written_off > 0.005,
+    }[status];
+    if (!byStatus) return res.status(400).json({ error: 'Unknown status' });
+    const rows = all.filter(r => {
+      if (!byStatus(r)) return false;
+      if (agent_id === 'none' ? r.agent_id : agent_id && String(r.agent_id) !== String(agent_id)) return false;
+      if (branch_id === 'none' ? r.branch_id : branch_id && String(r.branch_id) !== String(branch_id)) return false;
+      if (bucket && (!r.balance || r.bucket !== bucket)) return false;
+      if ((start && r.date < start) || (end && r.date > end)) return false;
+      if (!words.length) return true;
+      const text = [r.customer_name, r.business_name, r.customer_number, r.phone, r.number, r.reference].join(' ').toLowerCase();
+      return words.every(w => text.includes(w));
+    });
+    const blank = () => ({ invoices: 0, amount: 0, applied: 0, balance: 0, overdue: 0, current: 0, d31_60: 0, d61_90: 0, over_90: 0 });
+    const add = (g, r) => {
+      g.invoices++; g.amount += r.amount; g.applied += r.applied; g.balance += r.balance;
+      if (r.status === 'overdue') g.overdue += r.balance;
+      g[r.bucket] += r.balance;
+    };
+    const totals = blank(), customers = new Map(), byAgent = new Map();
+    for (const r of rows) {
+      if (!customers.has(r.customer_id)) customers.set(r.customer_id, { customer_id: r.customer_id, customer_number: r.customer_number, customer_name: r.customer_name, business_name: r.business_name, customer_active: r.customer_active, ...blank() });
+      if (!byAgent.has(r.agent_id)) byAgent.set(r.agent_id, { agent_id: r.agent_id, agent_name: r.agent_name, customers: new Set(), ...blank() });
+      for (const g of [totals, customers.get(r.customer_id), byAgent.get(r.agent_id)]) add(g, r);
+      byAgent.get(r.agent_id).customers.add(r.customer_id);
+    }
+    const { rows: credits } = await db.execute({ sql: `SELECT ap.customer_id, SUM(${UNAPPLIED_SQL}) AS unapplied FROM account_payments ap
+      WHERE ap.payment_method != 'writeoff' AND ${UNAPPLIED_SQL} > 0.005 GROUP BY ap.customer_id`, args: [] });
+    const unapplied = new Map(credits.map(c => [c.customer_id, r2(c.unapplied)]));
+    const tidy = g => { for (const k of ['amount', 'applied', 'balance', 'overdue', 'current', 'd31_60', 'd61_90', 'over_90']) g[k] = r2(g[k]); return g; };
+    const by_customer = [...customers.values()].map(g => ({ ...tidy(g), unapplied: unapplied.get(g.customer_id) || 0 })).map(g => ({ ...g, net: r2(g.balance - g.unapplied) }))
+      .sort((a, b) => b.balance - a.balance || a.customer_name.localeCompare(b.customer_name));
+    const by_agent = [...byAgent.values()].map(g => ({ ...tidy(g), customers: g.customers.size })).sort((a, b) => b.balance - a.balance);
+    tidy(totals);
+    totals.customers = customers.size;
+    totals.unapplied = r2(by_customer.reduce((n, c) => n + c.unapplied, 0));
+    totals.net = r2(totals.balance - totals.unapplied);
+    rows.sort((a, b) => a.date.localeCompare(b.date) || String(a.number).localeCompare(String(b.number)));
+    res.json({ as_of: storeToday(), totals, by_customer, by_agent, agents, invoices: rows.slice(0, RECEIVABLES_LIMIT), truncated: rows.length > RECEIVABLES_LIMIT });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 
 module.exports = router;

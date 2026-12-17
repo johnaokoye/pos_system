@@ -45,6 +45,7 @@ Object.assign(App, {
       ${this._reportButtonCard('Hourly Sales by Day', 'For each day of the week, sales and tickets in every hour of the day, with average revenue per ticket — to see when the store is busiest.', 'App.showHourlySalesReport()')}
       ${this._reportButtonCard('Discounts as a % of Sales', 'How much of sales is given away in discounts — overall and by kind (cashier line and ticket discounts, promotions, discount cards, staff, quotes), over time, by location, cashier and category, with the largest discounts.', 'App.showDiscountsReport()')}
       ${this._reportButtonCard('Staff Purchases', 'Everything employees bought on their staff accounts — by employee (with where each stands on their limit), payment, branch, cashier and day, top items, every transaction and the returns on them.', 'App.showStaffSalesReport()')}
+      ${this._reportButtonCard('Accounts Receivable', 'Every invoice on a customer account — what was billed, paid and is still owing, how old and how overdue — by customer, sales agent, status, age, location and date, with totals per customer and per agent.', 'App.showReceivablesReport()')}
       ${this._reportButtonCard('Online Sales', 'Orders from the website and WooCommerce — by channel, branch, fulfillment status and day, with top-selling products.', 'App.showOnlineSalesReport()')}
       ${this._reportButtonCard('Salesperson Leaderboard', 'Quotes created/converted, win rate, and total credited sales per salesperson.', 'App.showSalesLeaderboardReport()')}
       ${this._reportButtonCard('Quote Funnel &amp; Cycle Time', 'How many quotes sit in each status, and the average days spent between Draft, Sent, Accepted, and Converted.', 'App.showQuoteFunnelReport()')}
@@ -1566,6 +1567,118 @@ Object.assign(App, {
         'No returns on staff purchases in this range.'), 'processed in the range')}`;
   },
 
+  // ─── Accounts Receivable ────────────────────────────────────────────────
+  // GET /reports/receivables (lib/arDetail.js allReceivables). Show and Group by
+  // only change the layout, so they redraw what's loaded.
+  async showReceivablesReport() {
+    const branches = await this.api('GET', '/branches').catch(() => []);
+    const sel = (id, title, width, opts, change = 'App.loadReceivablesReport()') => `<select id="${id}" title="${title}" style="width:${width}px" onchange="${change}">${opts}</select>`;
+    const o = (v, l) => `<option value="${v}">${l}</option>`;
+    this._receivables = null;
+    const filters = `
+      <input type="search" id="arr-q" placeholder="Customer, account #, phone, invoice or P.O. #" style="width:270px" onkeydown="if(event.key==='Enter')App.loadReceivablesReport()">
+      ${sel('arr-agent', 'Sales agent', 180, o('', 'All sales agents'))}
+      ${sel('arr-status', 'Status', 170, o('open', 'All unpaid') + o('overdue', 'Overdue') + o('not_due', 'Not due yet') + o('partial', 'Partly paid') + o('unpaid', 'Nothing paid yet') + o('paid', 'Paid in full') + o('written_off', 'Written off') + o('all', 'All invoices'))}
+      ${sel('arr-bucket', 'Age from invoice date', 140, o('', 'Any age') + o('current', '0–30 days') + o('d31_60', '31–60 days') + o('d61_90', '61–90 days') + o('over_90', 'Over 90 days'))}
+      ${sel('arr-branch', 'Location', 170, o('', 'All locations') + this._reportBranchOptions(branches) + o('none', 'Old-system invoices'))}
+      <span style="font-size:12px">Invoiced</span><input type="date" id="arr-start" title="Invoiced from" style="width:140px"><span>to</span><input type="date" id="arr-end" title="Invoiced to" style="width:140px">
+      ${sel('arr-view', 'Show', 150, o('detail', 'Every invoice') + o('summary', 'Summary only'), 'App._renderReceivablesReport()')}
+      ${sel('arr-group', 'Group invoices by', 170, o('customer', 'Group by customer') + o('agent', 'Group by sales agent') + o('', 'Oldest first'), 'App._renderReceivablesReport()')}`;
+    this._showReportModal('Accounts Receivable', filters, 'loadReceivablesReport');
+    const box = document.getElementById('rpt-modal-content');
+    if (!box) return;
+    box.dataset.reportLandscape = '1';
+    box.closest('.modal').style.maxWidth = '1300px';
+  },
+
+  async loadReceivablesReport() {
+    const val = id => document.getElementById(id)?.value.trim() || '';
+    const content = document.getElementById('rpt-modal-content');
+    if (!content) return;
+    const q = new URLSearchParams();
+    for (const [k, id] of [['q', 'arr-q'], ['agent_id', 'arr-agent'], ['status', 'arr-status'], ['bucket', 'arr-bucket'], ['branch_id', 'arr-branch'], ['start', 'arr-start'], ['end', 'arr-end']]) if (val(id)) q.set(k, val(id));
+    const seq = this._receivablesSeq = (this._receivablesSeq || 0) + 1;
+    this._receivables = null;
+    content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
+    let d;
+    try { d = await this.api('GET', `/reports/receivables?${q}`); }
+    catch (e) { if (seq === this._receivablesSeq) content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(e.message)}</p></div>`; return; }
+    if (seq !== this._receivablesSeq || !document.getElementById('arr-agent')) return;
+    const agent = document.getElementById('arr-agent'), cur = agent.value;
+    agent.innerHTML = `<option value="">All sales agents</option>${d.agents.map(a => `<option value="${a.id}">${this.escapeAttr(a.name)}</option>`).join('')}<option value="none">No sales agent</option>`;
+    agent.value = cur;
+    // What was asked for, printed under the title.
+    const text = id => { const el = document.getElementById(id); return el.options[el.selectedIndex]?.text || ''; };
+    const day = v => this.fmtDate(v);
+    d.filters = [text('arr-status'), text('arr-agent'), text('arr-branch'), val('arr-bucket') && text('arr-bucket'), val('arr-q') && `“${val('arr-q')}”`,
+      val('arr-start') && val('arr-end') ? `invoiced ${day(val('arr-start'))} – ${day(val('arr-end'))}` : val('arr-start') ? `invoiced from ${day(val('arr-start'))}` : val('arr-end') ? `invoiced to ${day(val('arr-end'))}` : ''].filter(Boolean);
+    this._receivables = d;
+    this._renderReceivablesReport();
+  },
+
+  _renderReceivablesReport() {
+    const content = document.getElementById('rpt-modal-content');
+    const d = this._receivables;
+    if (!content || !d) return;
+    const esc = v => this.escapeAttr(v ?? '');
+    const m = n => this.fmt(n);
+    const dash = n => (Number(n) ? m(n) : '—');
+    const r = 'style="text-align:right"';
+    const t = d.totals;
+    const count = (n, one) => `${n.toLocaleString('en-US')} ${one}${n === 1 ? '' : 's'}`;
+    const custName = c => `${esc(c.business_name || c.customer_name)}${c.customer_active ? '' : ' (inactive)'}`;
+    const agentName = a => a.agent_name ? esc(a.agent_name) : 'No sales agent';
+    const head = cols => `<thead><tr>${cols.map(h => `<th${h.endsWith('$') ? ' ' + r : ''}>${h.replace(/\$$/, '')}</th>`).join('')}</tr></thead>`;
+    const card = (title, note, inner) => `<div class="card" style="margin-bottom:16px"><div class="card-header"><span class="card-title">${title}</span> <span style="font-size:11px;color:var(--text-muted)">${note}</span></div><div class="table-wrap">${inner}</div></div>`;
+    const stat = (label, value, sub, cls = '') => `<div class="stat-card ${cls}" style="min-width:0;padding:14px"><div class="stat-label">${label}</div><div class="stat-value" style="font-size:18px;overflow-wrap:anywhere">${value}</div><div class="stat-sub">${sub}</div></div>`;
+    const pct = n => t.balance ? `${(n / t.balance * 100).toFixed(1)}% of owing` : '—';
+    const status = i => i.status === 'paid' ? '<span class="badge-pill badge-success">Paid</span>' : i.status === 'written_off' ? '<span class="badge-pill badge-secondary">Written off</span>'
+      : i.status === 'overdue' ? `<span class="badge-pill badge-danger">Overdue ${i.days_past_due}d${i.partial ? ', part paid' : ''}</span>` : `<span class="badge-pill ${i.partial ? 'badge-warning' : 'badge-info'}">${i.partial ? 'Part paid' : 'Not due'}</span>`;
+    const canOpen = this.can('transactions');
+    const invoice = i => i.kind === 'sale' && canOpen
+      ? `<a href="#" onclick="event.preventDefault();App.closeModal();App.viewTransaction(${Number(i.id)})">${esc(i.number)}</a>` : esc(i.number);
+    const ages = g => `<td ${r}>${dash(g.current)}</td><td ${r}>${dash(g.d31_60)}</td><td ${r}>${dash(g.d61_90)}</td><td ${r}>${dash(g.over_90)}</td>`;
+    const ageHead = ['0–30 Days$', '31–60$', '61–90$', 'Over 90$'];
+
+    // Invoices: one table; each group ends in its own total line.
+    const by = document.getElementById('arr-group')?.value || '';
+    const detail = document.getElementById('arr-view')?.value !== 'summary';
+    const line = i => `<tr><td>${custName(i)}<div style="font-size:11px;color:var(--text-muted)"> ${esc(i.customer_number)}</div></td><td>${invoice(i)}</td><td>${esc([i.reference, i.currency && `${i.currency} ${this._n2(i.amount / i.exchange_rate)}`].filter(Boolean).join(' · ') || '—')}</td>
+      <td class="arr-day">${this.fmtDate(i.date)}</td><td class="arr-day">${this.fmtDate(i.due_date)}</td><td>${agentName(i)}</td><td>${i.kind === 'legacy' ? 'Old system' : esc(i.branch_name || '—')}</td>
+      <td ${r}>${m(i.amount)}</td><td ${r}>${dash(i.applied)}</td><td ${r} class="fw-600">${m(i.balance)}</td><td ${r}>${i.age_days}</td><td>${status(i)}</td></tr>`;
+    const totalLine = (label, g) => `<tr class="arr-total"><td>${label}</td><td>${count(g.invoices, 'invoice')}</td><td></td><td></td><td></td><td></td><td></td><td ${r}>${m(g.amount)}</td><td ${r}>${dash(g.applied)}</td><td ${r}>${m(g.balance)}</td><td></td><td></td></tr>`;
+    let lines;
+    if (by) {
+      const key = by === 'agent' ? 'agent_id' : 'customer_id';
+      const groups = new Map();
+      for (const i of d.invoices) { if (!groups.has(i[key])) groups.set(i[key], []); groups.get(i[key]).push(i); }
+      // A group the list was cut short in still totals every invoice it has.
+      lines = (by === 'agent' ? d.by_agent : d.by_customer).filter(g => groups.has(g[key]))
+        .map(g => groups.get(g[key]).map(line).join('') + totalLine(`Total — ${by === 'agent' ? agentName(g) : custName(g)}`, g)).join('');
+    } else lines = d.invoices.map(line).join('');
+
+    content.innerHTML = `
+      <style>.arr-table th,.arr-table td{font-size:12px;padding:6px 8px;font-variant-numeric:tabular-nums}.arr-table .arr-total td{font-weight:700;background:var(--bg,#f4f4f4);border-top:2px solid #999}.arr-table td[style*="right"],.arr-table .arr-day{white-space:nowrap}@media print{.arr-table th{font-size:9px;padding:4px 5px}.arr-table td{font-size:10px;padding:4px 5px;overflow-wrap:anywhere}.arr-table .badge-pill{border:0;padding:0}.stat-sub{font-size:10px}}</style>
+      <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px">As of ${this.fmtDate(d.as_of)} · ${d.filters.map(esc).join(' · ')}</div>
+      <div class="stats-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:18px">
+        ${stat('Still Owing', m(t.balance), `${count(t.invoices, 'invoice')} · ${count(t.customers, 'customer')}`, 'blue')}
+        ${stat('Overdue', m(t.overdue), pct(t.overdue), 'red')}
+        ${stat('Over 90 Days', m(t.over_90), pct(t.over_90), 'orange')}
+        ${stat('Billed', m(t.amount), `${m(t.applied)} paid or credited`)}
+        ${stat('Not Yet Applied', m(t.unapplied), 'payments and credits on account')}
+        ${stat('Net of Those', m(t.net), 'owing less not yet applied', 'green')}
+      </div>
+      ${!t.invoices ? '<div class="empty-state"><p>No invoices match.</p></div>' : `
+      ${card('By Sales Agent', 'aged from the invoice date', `<table class="arr-table">${head(['Sales Agent', 'Customers$', 'Invoices$', ...ageHead, 'Overdue$', 'Owing$'])}<tbody>
+        ${d.by_agent.map(g => `<tr><td class="fw-600">${agentName(g)}</td><td ${r}>${g.customers}</td><td ${r}>${g.invoices}</td>${ages(g)}<td ${r}>${dash(g.overdue)}</td><td ${r} class="fw-600">${m(g.balance)}</td></tr>`).join('')}
+        <tr class="arr-total"><td>Total</td><td ${r}>${t.customers}</td><td ${r}>${t.invoices}</td>${ages(t)}<td ${r}>${dash(t.overdue)}</td><td ${r}>${m(t.balance)}</td></tr></tbody></table>`)}
+      ${card('By Customer', 'largest first', `<table class="arr-table">${head(['Customer', 'Account #', 'Invoices$', ...ageHead, 'Overdue$', 'Owing$', 'Not Applied$', 'Net$'])}<tbody>
+        ${d.by_customer.map(g => `<tr><td class="fw-600">${custName(g)}</td><td>${esc(g.customer_number)}</td><td ${r}>${g.invoices}</td>${ages(g)}<td ${r}>${dash(g.overdue)}</td><td ${r} class="fw-600">${m(g.balance)}</td><td ${r}>${dash(g.unapplied)}</td><td ${r}>${m(g.net)}</td></tr>`).join('')}
+        <tr class="arr-total"><td>Total</td><td></td><td ${r}>${t.invoices}</td>${ages(t)}<td ${r}>${dash(t.overdue)}</td><td ${r}>${m(t.balance)}</td><td ${r}>${dash(t.unapplied)}</td><td ${r}>${m(t.net)}</td></tr></tbody></table>`)}
+      ${detail ? card('Invoices', d.truncated ? `the oldest ${d.invoices.length.toLocaleString('en-US')} of ${t.invoices.toLocaleString('en-US')} — narrow the filters to list the rest; totals include them all` : count(t.invoices, 'invoice'),
+        `<table class="arr-table">${head(['Customer', 'Invoice #', 'P.O. / Reference', 'Date', 'Due', 'Sales Agent', 'Location', 'Billed$', 'Paid / Credited$', 'Owing$', 'Age (days)$', 'Status'])}<tbody>${lines}${totalLine('Total', t)}</tbody></table>`) : ''}`}`;
+  },
+
   // ─── Hourly Sales by Day ────────────────────────────────────────────────
   // GET /reports/hourly-sales — completed sales by weekday × hour (store time).
   // "Average per day" divides by how many of that weekday the range holds.
@@ -2070,6 +2183,7 @@ Object.assign(App, {
       p{margin:4px 0}
       .footer{margin-top:16px;font-size:11px;color:#999;border-top:1px solid #ddd;padding-top:8px}
       @media print{body{margin:12px}}
+      ${container.dataset.reportLandscape ? '@page{size:letter landscape;margin:10mm}thead{display:table-header-group}tr{break-inside:avoid}a{color:inherit;text-decoration:none}.fw-600{font-weight:600}' : ''}
     </style>
     </head><body>
     ${this._printLogoTag(40)}
