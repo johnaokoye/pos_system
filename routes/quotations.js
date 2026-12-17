@@ -19,7 +19,7 @@ const path = require('path');
 const fs = require('fs');
 const { cloudUpload, cloudDestroy } = require('../lib/cloudinary');
 const { resolveApprovalSignature } = require('../lib/signatures');
-const { quoteCreditHold, isCreditType } = require('../lib/creditBlock');
+const { isCreditType } = require('../lib/creditBlock');
 
 // Special Projects (quote_type='special_project') are gated by their own
 // `special_projects`/`special_projects_approve` permissions, deliberately
@@ -31,7 +31,7 @@ const { quoteCreditHold, isCreditType } = require('../lib/creditBlock');
 router.use(requireAnyPermission('quotations', 'special_projects'));
 
 // Whether the quote's customer is a blocked credit account, and who (if
-// anyone) released this quote for invoicing anyway (POST /:id/credit-release).
+// anyone) released this quote for charge to account anyway (POST /:id/credit-release).
 const CREDIT_COLS = `CASE WHEN LOWER(TRIM(COALESCE(c.customer_type, ''))) = 'credit' AND COALESCE(c.account_blocked, 0) = 1 THEN 1 ELSE 0 END AS customer_credit_blocked,
   (SELECT cre.first_name || ' ' || cre.last_name FROM employees cre WHERE cre.id = q.credit_released_by) AS credit_released_by_name`;
 
@@ -952,7 +952,7 @@ router.put('/:id', async (req, res) => {
     const tx = await db.transaction('write');
     let committed = false;
     try {
-      // Accounting released this quote for invoicing at its old total for its
+      // Accounting released this quote for charge to account at its old total for its
       // old customer — a new total or customer needs releasing again.
       if (quote.credit_released_at && (Math.abs((Number(quote.total) || 0) - (Number(total) || 0)) > 0.005 || String(quote.customer_id || '') !== String(customer_id || ''))) {
         await tx.execute({ sql: 'UPDATE quotations SET credit_released_by = NULL, credit_released_at = NULL, credit_release_reason = NULL WHERE id = ?', args: [quote.id] });
@@ -1133,10 +1133,10 @@ router.patch('/:id/status', async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Release one quote of a blocked credit customer for invoicing (accounting's
-// call, customers_credit_block — the same people who work the customer's
+// Release one quote of a blocked credit customer for charge to account
+// (accounting's call, customers_credit_block — the same people who work the customer's
 // Block box). The account stays blocked for everything else; this quote can
-// be converted and sold, on account too (lib/creditBlock.js quoteCreditHold).
+// be charged to it (lib/creditBlock.js quoteCreditReleased).
 router.post('/:id/credit-release', requirePermission('customers_credit_block'), async (req, res) => {
   try {
     const reason = String(req.body?.reason || '').trim();
@@ -1181,8 +1181,6 @@ router.post('/:id/convert', async (req, res) => {
     if (quote.status === 'converted') return res.status(400).json({ error: 'Already converted to invoice' });
     if (quote.status === 'declined') return res.status(400).json({ error: 'Cannot convert declined quotation' });
     if (quote.status === 'cancelled') return res.status(400).json({ error: 'Cannot convert cancelled quotation' });
-    const creditHold = await quoteCreditHold(db, quote.id);
-    if (creditHold?.error) return res.status(409).json({ error: creditHold.error, code: 'credit_blocked' });
     if (quote.quote_type === 'special_project') {
       if (!req.apiKey && !can(req.employee && req.employee.permissions, 'special_projects')) return res.status(403).json({ error: 'Missing permission: special_projects' });
       if (!['approved', 'sent', 'accepted'].includes(quote.status)) {

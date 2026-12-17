@@ -2922,8 +2922,8 @@ Object.assign(App, {
   },
 
   // Mirrors the main POS customer picker (App.selectCustomer/setCartCustomer)
-  // — same Credit/Blocked/Tax Exempt badges, and a blocked account can be seen
-  // but not selected (click shows the same alert instead of picking it).
+  // — same Credit/Tax Exempt badges. A blocked credit account can rent COD; only
+  // Charge Account is refused, at checkout (_rentalPayMethodChanged).
   // Searches the server as you type (App._customerSearch); every customer
   // shown is kept in _rentalCustomers, which the rest of the rental form
   // reads the chosen customer from.
@@ -2945,21 +2945,14 @@ Object.assign(App, {
       return;
     }
     dd.innerHTML = this._addCustomerRowHtml('rental') + matches.map(c => {
-      const blocked = c.customer_type === 'credit' && c.account_blocked;
       const typeTag = c.customer_type === 'credit'
         ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:#e3f2fd;color:#1565c0;margin-left:4px">Credit</span>`
-        : '';
-      const blockedTag = blocked
-        ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:#ffebee;color:#c62828;margin-left:4px">BLOCKED</span>`
         : '';
       const taxExemptTag = c.tax_exempt
         ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:#e8f5e9;color:#2e7d32;margin-left:4px">Tax Exempt</span>`
         : '';
-      const clickHandler = blocked
-        ? `App.alert('Account blocked: overdue balance must be settled before making purchases.','error')`
-        : `App._selectRentalCustomer(${c.id})`;
-      return `<div class="nav-item" style="padding:8px 10px;cursor:pointer;color:var(--text);${blocked?'opacity:0.6':''}" onclick="${clickHandler}">
-        <div><strong>${esc(c.first_name)} ${esc(c.last_name)}</strong><span style="color:var(--text-muted);font-size:12px;margin-left:4px">${esc(c.customer_number)}</span>${typeTag}${blockedTag}${taxExemptTag}</div>
+      return `<div class="nav-item" style="padding:8px 10px;cursor:pointer;color:var(--text)" onclick="App._selectRentalCustomer(${c.id})">
+        <div><strong>${esc(c.first_name)} ${esc(c.last_name)}</strong><span style="color:var(--text-muted);font-size:12px;margin-left:4px">${esc(c.customer_number)}</span>${typeTag}${taxExemptTag}</div>
       </div>`;
     }).join('');
     dd.style.display = '';
@@ -3576,6 +3569,8 @@ Object.assign(App, {
     this._rfPoAttachmentPath = a.customer_po_attachment_path || null;
     this._rfPoAttachmentName = a.customer_po_attachment_name || null;
     this._rfEstimatedTotal = a.estimated_total || 0;
+    this._rfCustomerId = a.customer_id;
+    this._rfCreditReleased = !!a.quote_credit_released_at;
     this.showModal(`
       <div class="modal" style="max-width:480px">
         <div class="modal-header">
@@ -3610,7 +3605,7 @@ Object.assign(App, {
           </div>
           <p style="font-size:11px;color:var(--text-muted);margin-top:-6px">Rental fee and deposit are estimated as of now and will be finalized at the moment you click Complete Checkout.</p>
           <div class="form-group"><label>Payment Method</label>
-            <select id="rf-paymethod" onchange="App._toggleRentalPOFields()">
+            <select id="rf-paymethod" onchange="App._rentalPayMethodChanged()">
               <option value="cash">Cash</option>
               <option value="credit_card">Credit Card</option>
               <option value="debit_card">Debit Card</option>
@@ -3642,6 +3637,19 @@ Object.assign(App, {
         </div>
       </div>`);
     this._toggleRentalPOFields();
+  },
+
+  // Charge Account picked for a blocked credit customer: say why and go back
+  // to Cash (PATCH /checkout refuses it too), unless their quote was released.
+  async _rentalPayMethodChanged() {
+    const sel = document.getElementById('rf-paymethod');
+    this._toggleRentalPOFields();
+    if (sel?.value !== 'credit' || this._rfCreditReleased) return;
+    const c = await this.api('GET', `/customers/${this._rfCustomerId}`).catch(() => null);
+    if (!c?.account_blocked || String(c.customer_type || '').toLowerCase() !== 'credit' || sel.value !== 'credit') return;
+    sel.value = 'cash';
+    this._toggleRentalPOFields();
+    this.alert(`${this._creditBlockedText(c)} This rental can't be charged to the account — take another payment method.`, 'error');
   },
 
   _toggleRentalPOFields() {

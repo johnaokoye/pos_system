@@ -959,7 +959,6 @@ Object.assign(App, {
   async posCreateLayawayFromCart() {
     if (this._posQItemBlocksSale()) return;
     if (this.cartCustomer?.staff_purchase) { this.alert('Staff purchases are paid at the till by cash or card — a staff account can\'t take a layaway', 'error'); return; }
-    if (this._posBlockedCustomerSale()) return;
     await this.showLayawayCheckoutModal();
     // Set only after the modal opens (which resets it to false itself) —
     // so an abandoned/cancelled POS-seeded attempt can't leak into clearing
@@ -2247,13 +2246,19 @@ Object.assign(App, {
     });
   },
 
-  // A blocked credit customer on the ticket: no sale (any tender) unless the
-  // ticket comes from a quote — then the server decides (POST /transactions
-  // refuses it unless accounting released that quote, lib/creditBlock.js).
-  _posBlockedCustomerSale() {
-    const c = this.cartCustomer;
-    if (!c || String(c.customer_type || '').toLowerCase() !== 'credit' || !c.account_blocked || this._activeQuoteId) return false;
-    this.alert(`${this._creditBlockedText(c)} You can still create a quote or hold the ticket.`, 'error');
+  // Charge to Account for a blocked credit customer: refused, with the reason
+  // (read fresh). Every other tender is fine — a blocked account can still
+  // buy COD. A ticket from a quote accounting released may be charged; the
+  // server checks all of it again (POST /transactions, lib/creditBlock.js).
+  async _posChargeBlocked() {
+    if (!this.cartCustomer?.id) return false;
+    const c = await this.api('GET', `/customers/${this.cartCustomer.id}`).catch(() => this.cartCustomer);
+    if (String(c.customer_type || '').toLowerCase() !== 'credit' || !c.account_blocked) return false;
+    if (this._activeQuoteId) {
+      const quote = await this.api('GET', `/quotations/${this._activeQuoteId}`).catch(() => null);
+      if (!quote || quote.credit_released_at) return false;
+    }
+    this.alert(`${this._creditBlockedText(c)} This sale can't be charged to the account — take another payment method.`, 'error');
     return true;
   },
 
@@ -2302,7 +2307,7 @@ Object.assign(App, {
     if (this._paymentInFlight) return;
     if (!this.cart.length) { this.alert('Cart is empty', 'warning'); return; }
     if (this._posQItemBlocksSale()) return;
-    if (this._posBlockedCustomerSale()) return;
+    if (method === 'credit' && await this._posChargeBlocked()) return;
     // Items taken off after a discount was given can leave the ticket short.
     if ((this._manualTicketDiscount && this.cartDiscount > 0) || this.cart.some(i => i.discountPercent > 0 || i.discountFixed > 0)) {
       const minErr = this._discountMinPurchaseError();
@@ -2316,7 +2321,6 @@ Object.assign(App, {
     if (method === 'credit') {
       if (!this.cartCustomer) { this.alert('Please select a customer to use charge account', 'error'); return; }
       if (this.cartCustomer.customer_type !== 'credit') { this.alert('Selected customer does not have a credit account. Edit the customer and set type to Credit.', 'error'); return; }
-      if (this.cartCustomer.account_blocked && !this._activeQuoteId) { this.alert(this._creditBlockedText(this.cartCustomer), 'error'); return; }
     }
 
     const { subtotal, tax, discount, total } = this.getCartTotals();
@@ -2924,7 +2928,6 @@ Object.assign(App, {
       if (!quote.items || !quote.items.length) { this.alert('Quote has no items', 'error'); return; }
       if (quote.quote_type === 'rental') { this.alert(`${quote.quote_number} is a rental quote — convert it to a rental agreement from Quotations, not at the POS`, 'error'); return; }
       if (quote.quote_type === 'special_project' && ['draft','pending_approval'].includes(quote.status)) { this.alert(`${quote.quote_number} hasn't been approved yet, so it can't be sold`, 'error'); return; }
-      if (quote.customer_credit_blocked && !quote.credit_released_at) { this.alert(`${quote.quote_number} can't be sold yet: ${quote.customer_name || 'the customer'}'s credit account is blocked. It can go ahead once the account is cleared, or when accounting releases this quote (Quotations → the quote → Release for Invoicing).`, 'error'); return; }
       const quoteValid = this._quoteStillValid(quote.valid_until);
       if (!this._otherBranchRecallOk(quote.branch_id, quote.branch_name, quote.quote_number, 'quoted')) return;
 
@@ -3454,18 +3457,14 @@ Object.assign(App, {
         results = rows;
         if (!rows.length) { list.innerHTML = `<div style="padding:10px;color:var(--text-muted)">No customers found</div>`; return; }
         list.innerHTML = rows.map((c, i) => {
-          const blocked = c.customer_type === 'credit' && c.account_blocked;
           const typeTag = c.customer_type === 'credit'
             ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:#e3f2fd;color:#1565c0;margin-left:4px">Credit</span>`
-            : '';
-          const blockedTag = blocked
-            ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:#ffebee;color:#c62828;margin-left:4px">BLOCKED</span>`
             : '';
           const taxExemptTag = c.tax_exempt
             ? `<span style="font-size:10px;padding:1px 5px;border-radius:4px;background:#e8f5e9;color:#2e7d32;margin-left:4px">Tax Exempt</span>`
             : '';
-          return `<div class="nav-item" data-idx="${i}" style="color:var(--text);border-radius:6px;${blocked?'opacity:0.6':''}">
-            <div><strong>${esc(c.first_name)} ${esc(c.last_name)}</strong><span style="color:var(--text-muted);font-size:12px;margin-left:4px">${esc(c.customer_number)}</span>${typeTag}${blockedTag}${taxExemptTag}</div>
+          return `<div class="nav-item" data-idx="${i}" style="color:var(--text);border-radius:6px">
+            <div><strong>${esc(c.first_name)} ${esc(c.last_name)}</strong><span style="color:var(--text-muted);font-size:12px;margin-left:4px">${esc(c.customer_number)}</span>${typeTag}${taxExemptTag}</div>
             <div style="font-size:12px;color:var(--text-muted)">${esc(c.phone)} &bull; ${c.loyalty_points || 0} pts</div>
           </div>`;
         }).join('') + (rows.length >= LIMIT ? `<div style="padding:8px 10px;font-size:12px;color:var(--text-muted)">Showing the first ${LIMIT} — keep typing to narrow it down</div>` : '');
@@ -3477,12 +3476,6 @@ Object.assign(App, {
     list.addEventListener('click', e => {
       const c = results[e.target.closest('[data-idx]')?.dataset.idx];
       if (!c) return;
-      // A blocked credit account can be put on the ticket to quote or hold —
-      // _posBlockedCustomerSale() stops the sale itself (a quote is sold only
-      // once accounting releases it or the account is cleared).
-      if (String(c.customer_type || '').toLowerCase() === 'credit' && c.account_blocked) {
-        this.alert('Account blocked — you can create a quote or hold the ticket, but not sell until the account is cleared or accounting releases the quote.', 'warning');
-      }
       overlay.remove();
       this.setCartCustomer(c.id, `${c.first_name} ${c.last_name}`);
     });
@@ -3589,7 +3582,6 @@ Object.assign(App, {
       c.customer_category_name ? `<span class="badge-pill badge-teal" title="Customer category">${esc(c.customer_category_name)}</span>` : '',
       `<span class="badge-pill ${isCredit ? 'badge-blue' : 'badge-success'}" title="Customer type">${isCredit ? 'Credit' : 'Cash'}</span>`,
       c.is_rental_customer ? `<span class="badge-pill badge-purple" title="Rental customer">🔑 Rental</span>` : '',
-      c.account_blocked ? `<span class="badge-pill badge-danger" title="${this.escapeAttr(this._creditBlockedText(c))}">Blocked</span>` : '',
       this._customerInfoMissing(c).length ? `<span class="badge-pill badge-warning" style="cursor:pointer" title="Missing ${esc(this._customerInfoMissing(c).join(', '))} — click to update" onclick="${this.can('customers_edit') ? `App._updateCustomerInfo(${c.id}, 'pos')` : `App.alert('Missing ${esc(this._customerInfoMissing(c).join(', '))} — ask someone who can edit customers to update it', 'warning')`}">⚠ Info missing</span>` : '',
       c.staff_purchase ? `<span class="badge-pill badge-purple" title="Staff purchase: ${c.staff_purchase.discount_pct}% off${c.staff_purchase.discount_min > 0 ? ` from ${this.fmt(c.staff_purchase.discount_min)} (before tax)` : ''}, cash or card. Limit ${this.fmt(c.staff_purchase.limit)} before tax for ${esc(c.staff_purchase.period_label)}, used ${this.fmt(c.staff_purchase.used)}">Staff · ${this.fmt(c.staff_purchase.remaining)} left (pre-tax)</span>` : '',
     ].filter(Boolean).join('');

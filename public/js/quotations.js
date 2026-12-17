@@ -2338,30 +2338,32 @@ Object.assign(App, {
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
-  // Quote for a blocked credit account: it can't be converted to an invoice
-  // until the account is cleared or accounting (customers_credit_block)
-  // releases this quote — POST/DELETE /quotations/:id/credit-release.
+  // Quote for a blocked credit account: it's converted and sold as usual, but
+  // can't be charged to the account until that's cleared or accounting
+  // (customers_credit_block) releases this quote; only they see the banner
+  // before a release — POST/DELETE /quotations/:id/credit-release.
   _quoteCreditBanner(q) {
     if (!q.customer_credit_blocked || ['converted', 'declined', 'cancelled'].includes(q.status)) return '';
     const canRelease = this.can('customers_credit_block');
     if (q.credit_released_at) {
       return `<div style="background:var(--bg-card);border:1px solid var(--border);border-left:3px solid var(--success,#22c55e);border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:12px">
-        <strong>Credit account blocked — released for invoicing</strong> by ${this.escapeAttr(q.credit_released_by_name || 'accounting')} on ${this.fmtDateTime(q.credit_released_at)}: ${this.escapeAttr(q.credit_release_reason || '')}. This quote can be converted and sold, on account too; the account stays blocked otherwise.
+        <strong>Credit account blocked — released for charge to account</strong> by ${this.escapeAttr(q.credit_released_by_name || 'accounting')} on ${this.fmtDateTime(q.credit_released_at)}: ${this.escapeAttr(q.credit_release_reason || '')}. This quote can be charged to the account; the account stays blocked otherwise.
         ${canRelease ? ` <a href="#" style="color:var(--danger)" onclick="event.preventDefault();App.withdrawQuoteCreditRelease(${q.id})">Withdraw release</a>` : ''}
       </div>`;
     }
+    if (!canRelease) return '';
     return `<div style="background:#ffebee;border:1px solid #f44336;border-left:3px solid #c62828;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:12px;color:#c62828">
-      <strong>Credit account blocked.</strong> This quote can't be converted to an invoice until the account is cleared or accounting releases it.
-      ${canRelease ? ` <button class="btn btn-sm btn-primary" style="margin-left:6px" onclick="App.showQuoteCreditRelease(${q.id})">Release for Invoicing</button>` : ''}
+      <strong>Credit account blocked.</strong> This quote can be sold COD, but not charged to the account until the account is cleared or this quote is released${q.quote_type === 'rental' ? ' (before it is converted)' : ''}.
+      <button class="btn btn-sm btn-primary" style="margin-left:6px" onclick="App.showQuoteCreditRelease(${q.id})">Release for Charge to Account</button>
     </div>`;
   },
 
   showQuoteCreditRelease(id) {
     this.showModal(`
       <div class="modal" style="max-width:460px">
-        <div class="modal-header"><span class="modal-title">Release for Invoicing</span><button class="modal-close">✕</button></div>
+        <div class="modal-header"><span class="modal-title">Release for Charge to Account</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px;color:var(--text-muted)">The customer's credit account stays blocked. Only this quote can then be converted and sold — on account too, past the credit limit. Editing the quote's total or customer cancels the release.</p>
+          <p style="font-size:13px;color:var(--text-muted)">The customer's credit account stays blocked. Only this quote can then be charged to it, past the credit limit too. Editing the quote's total or customer cancels the release.</p>
           <div class="form-group"><label>Reason *</label><textarea id="qcr-reason" rows="3" placeholder="e.g. Payment arrangement agreed with the customer"></textarea></div>
         </div>
         <div class="modal-footer">
@@ -2377,13 +2379,13 @@ Object.assign(App, {
     try {
       await this.api('POST', `/quotations/${id}/credit-release`, { reason });
       this.closeModal();
-      this.alert('Quote released for invoicing');
+      this.alert('Quote released for charge to account');
       this.viewQuote(id);
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
   async withdrawQuoteCreditRelease(id) {
-    if (!confirm('Withdraw the release? The quote can\'t be converted again until the account is cleared or it is released again.')) return;
+    if (!confirm('Withdraw the release? The quote can\'t be charged to the account until the account is cleared or it is released again.')) return;
     try {
       await this.api('DELETE', `/quotations/${id}/credit-release`);
       this.closeModal();
@@ -2394,21 +2396,6 @@ Object.assign(App, {
   async showConvertQuote(id) {
     const q = await this.api('GET', `/quotations/${id}`);
     const isRental = q.quote_type === 'rental';
-    if (q.customer_credit_blocked && !q.credit_released_at) {
-      this.showModal(`
-        <div class="modal" style="max-width:460px">
-          <div class="modal-header"><span class="modal-title">Can't Convert Yet</span><button class="modal-close">✕</button></div>
-          <div class="modal-body">
-            <p style="font-size:13px"><strong>${this.escapeAttr(q.customer_name || 'The customer')}</strong>'s credit account is blocked, so <strong>${this.escapeAttr(q.quote_number)}</strong> can't be converted to ${isRental ? 'a rental' : 'an invoice'} yet.</p>
-            <p style="font-size:13px;color:var(--text-muted);margin-top:8px">It can go ahead once the account is cleared, or when accounting releases this quote.</p>
-          </div>
-          <div class="modal-footer">
-            <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
-            ${this.can('customers_credit_block') ? `<button class="btn btn-primary" onclick="App.closeModal();App.showQuoteCreditRelease(${id})">Release for Invoicing</button>` : ''}
-          </div>
-        </div>`);
-      return;
-    }
     this.showModal(`
       <div class="modal" style="max-width:440px">
         <div class="modal-header"><span class="modal-title">${isRental?'Convert to Rental':'Convert to Invoice'}</span><button class="modal-close">✕</button></div>

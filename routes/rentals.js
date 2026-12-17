@@ -333,6 +333,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       dre.first_name || ' ' || dre.last_name as deposit_return_recorded_by_name,
       (SELECT x.first_name || ' ' || x.last_name FROM employees x WHERE x.id = ra.cancelled_by) as cancelled_by_name,
       (SELECT x.first_name || ' ' || x.last_name FROM employees x WHERE x.id = ra.cancel_authorized_by) as cancel_authorized_by_name,
+      q.credit_released_at as quote_credit_released_at,
       CASE WHEN ra.status = 'awaiting_issue' AND ra.delivery_driver_confirmed_at IS NOT NULL THEN 'out_for_delivery' WHEN ra.status = 'active' AND ra.is_paused = 1 THEN 'paused' WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' WHEN ra.status = 'returned' AND ra.settlement_transaction_id IS NULL AND ra.charges_to_project = 0 AND (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) > 0 THEN 'returned_unpaid' ELSE ra.status END as display_status,
       (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) as balance_due
       FROM rental_agreements ra
@@ -649,7 +650,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
       const cust = rentalCustomer;
       if (!cust) return res.status(400).json({ error: 'Customer not found' });
       if (!isCreditCustomerType(cust.customer_type)) return res.status(400).json({ error: 'Customer does not have a credit account' });
-      // A rental quote accounting released for invoicing (POST
+      // A rental quote accounting released for charge to account (POST
       // /quotations/:id/credit-release) may go on account despite the block.
       const { rows: [releasedQuote] } = cust.account_blocked
         ? await db.execute({ sql: 'SELECT id FROM quotations WHERE converted_to_agreement_id = ? AND customer_id = ? AND credit_released_at IS NOT NULL', args: [agreement.id, cust.id] })
