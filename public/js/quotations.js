@@ -566,6 +566,9 @@ Object.assign(App, {
     this._quoteOwnFx = q && !this._quoteStillValid(q.valid_until) ? this._currencyFx(q.currency) : this._docFxOf(q);
     this._quoteFx = this._quoteOwnFx;
     this._quoteLeadId = prefill?.lead_id || null;
+    // Ship-to for a Delivery line (ship-to.js), drawn when the first one is added.
+    this._quoteShipTo = q?.ship_to || '';
+    this._custPickerOnSelect = { ...(this._custPickerOnSelect || {}), 'qt-cust': () => { if (document.getElementById('qt-ship')) this._drawQuoteShipTo(); } };
     const quoteCustomer = q?.customer_id ? await this._customerById(q.customer_id) : (prefill?.customer || null);
     const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0,10);
     // A Special Project is wider: its rental item search shows each item's
@@ -628,6 +631,7 @@ Object.assign(App, {
               </div>
             </div>
             <div id="qt-items"></div>
+            <div id="qt-ship-to-box" style="display:none;margin-top:10px;max-width:560px"></div>
           </div>
           <div id="qt-rental-items-section" style="display:none;margin-bottom:10px">
             <div class="card-header"><span class="card-title">Rental Items</span>
@@ -646,7 +650,7 @@ Object.assign(App, {
             </div>
             <div id="qt-delivery-fields" style="display:${q&&q.delivery_required?'block':'none'}">
               <div class="form-group" style="max-width:220px"><label style="font-size:11px">Delivery Cost</label><input type="number" id="qt-delivery-cost" oninput="App.calcQuoteTotal()" value="${this._qIn(q&&q.delivery_cost||0)}" min="0" step="0.01"></div>
-              <div class="form-group"><label style="font-size:11px">Delivery Address *</label><textarea id="qt-delivery-address" rows="2" placeholder="Required — ask the customer where it's going, even if it's their own address">${this.escapeAttr(q&&q.delivery_address)}</textarea></div>
+              <div class="form-group"><label style="font-size:11px">Delivery Address *<a href="#" style="font-weight:400;text-transform:none;color:var(--primary);margin-left:6px" onclick="event.preventDefault();App._fillCustomerAddress('qt-cust','qt-delivery-address')">same as customer's address</a></label><textarea id="qt-delivery-address" rows="2" placeholder="Required — ask the customer where it's going, even if it's their own address">${this.escapeAttr(q&&q.delivery_address)}</textarea></div>
             </div>
             <div class="form-group">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">
@@ -1297,6 +1301,7 @@ Object.assign(App, {
       <span class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap">+ tax ${rate}%</span>
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>`;
     document.getElementById('qt-items').appendChild(div);
+    if (!document.getElementById('qt-ship')) this._drawQuoteShipTo(this._quoteShipTo || '');
     if (!prefill) document.getElementById(`qti-price-${idx}`).focus();
     this.calcQuoteTotal();
   },
@@ -1687,6 +1692,7 @@ Object.assign(App, {
   },
 
   calcQuoteTotal() {
+    this._toggleQuoteShipTo();
     const el = document.getElementById('qt-total');
     const money = n => this._quoteFx ? `${this._quoteFx.currency} ${this._n2(n)}` : this.fmt(n);
     if (this._quoteType === 'rental') {
@@ -1892,10 +1898,12 @@ Object.assign(App, {
     });
     if (snClash) { this.alert(snClash, 'error'); return; }
     if (deliveryErr) { this.alert(deliveryErr, 'error'); return; }
+    const ship_to = this._quoteHasDelivery() ? this._readShipTo('qt-ship') : null;
+    if (ship_to === '') return this._shipToMissing('qt-ship');
     if (!items.length) { this.alert('Add at least one item', 'error'); return; }
     const isSpecialProject = this._quoteType === 'special_project';
     try {
-      const payload = { customer_id: customer_id||null, branch_id: branch_id||null, currency: this._quoteFx?.currency || '', discount_amount, notes, valid_until: valid_until||null, po_number: document.getElementById('qt-po')?.value.trim() || null, items };
+      const payload = { customer_id: customer_id||null, branch_id: branch_id||null, currency: this._quoteFx?.currency || '', discount_amount, notes, valid_until: valid_until||null, po_number: document.getElementById('qt-po')?.value.trim() || null, ship_to, items };
       // Only on create — see the matching comment on the rental branch above.
       if (!this._editingQuoteId) payload.employee_id = this.currentUser.id;
       if (!this._editingQuoteId && this._quoteLeadId) payload.lead_id = this._quoteLeadId;
@@ -2068,6 +2076,7 @@ Object.assign(App, {
             <div><strong>Customer:</strong> ${q.customer_name||'Walk-in'}<br><strong>Phone:</strong> ${q.customer_phone||'-'}<br><strong>Email:</strong> ${q.customer_email||'-'}</div>
             <div><strong>Date:</strong> ${this.fmtDate(q.created_at)}<br><strong>${isRental?'Due Date':'Valid Until'}:</strong> ${(isRental?q.due_date:q.valid_until) ? this.fmtDate(isRental?q.due_date:q.valid_until) : 'N/A'}<br><strong>Branch:</strong> ${q.branch_name||'-'}<br>${isRental ? `<strong>Rate:</strong> ${this._ratePlanLabel(q.rate_plan)}<br>` : ''}<strong>Assigned to:</strong> ${q.employee_name||'-'}${q.original_employee_name && q.employee_name !== q.original_employee_name ? `<br><strong>Sale credited to:</strong> ${q.original_employee_name} <span class="badge-pill badge-info" style="font-size:10px" title="Reassigned for completion — commission still goes to the original salesperson">reassigned</span>` : ''}</div>
           </div>
+          ${q.ship_to ? `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:13px"><strong>Ship To:</strong> ${this.escapeAttr(q.ship_to.replace(/\n/g, ', '))}</div>` : ''}
           ${itemsTable}
           ${isRental && (q.delivery_required || q.pickup_required || q.operator_required) ? `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-top:10px;font-size:12px">
             <strong style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Additional Services</strong>

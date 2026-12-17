@@ -605,6 +605,7 @@ Object.assign(App, {
             <div><span style="color:var(--text-muted)">Branch:</span> ${tx.branch_name || '—'}</div>
             <div><span style="color:var(--text-muted)">Payment:</span> ${tx.payment_method === 'split' ? 'SPLIT' : tx.payment_method.replace(/_/g, ' ')}</div>
             <div><span style="color:var(--text-muted)">Tendered:</span> ${this.fmt(tx.amount_tendered)}</div>
+            ${this._shipToOf(tx) ? `<div style="grid-column:1/-1"><span style="color:var(--text-muted)">Ship to:</span> ${this.escapeAttr(this._shipToOf(tx).replace(/\n/g, ', '))}</div>` : ''}
           </div>
           ${tx.payment_method === 'split' ? `<div style="margin-bottom:14px;font-size:13px;border:1px solid var(--border);border-radius:6px;padding:8px 12px">
             ${(tx.payments||[]).map(p => `<div style="display:flex;justify-content:space-between;padding:2px 0"><span>${p.payment_method.replace(/_/g, ' ')}${p.approval_code ? ` <span style="color:var(--text-muted);font-size:11px">(${p.approval_code})</span>` : ''}</span><span>${this.fmt(p.amount)}</span></div>`).join('')}

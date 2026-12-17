@@ -316,7 +316,7 @@ router.get('/shipments/:id', requireAnyPermission('shipping', 'transactions'), a
         c.address as customer_address, c.city as customer_city,
         c.state as customer_state, c.zip as customer_zip,
         c.phone as customer_phone, c.email as customer_email,
-        t.transaction_number as order_number
+        t.transaction_number as order_number, t.ship_to
       FROM shipments s
       LEFT JOIN branches b ON s.from_branch_id = b.id
       LEFT JOIN customers c ON s.customer_id = c.id

@@ -714,6 +714,7 @@ Object.assign(App, {
           <div class="form-group" style="margin:0"><label>Price (before tax)${this._ticketCurrencyTag()} *</label><input id="pos-delivery-price" type="number" min="0" step="0.01" value="${line ? this._fxIn(line.price, this._ticketCurrency) : ''}" placeholder="0.00"
             onkeydown="if(event.key==='Enter'){event.preventDefault();App.saveDeliveryItem(${editing ? editIdx : 'null'})}"></div>
           <p style="font-size:11px;color:var(--text-muted);margin:6px 0 0">Tax is added on top at ${rate}%.</p>
+          <div style="margin-top:12px">${this._shipToFieldsHtml('pos-ship', this.cartCustomer, this._ticketShipToText())}</div>
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
@@ -728,6 +729,9 @@ Object.assign(App, {
     const priceVal = document.getElementById('pos-delivery-price')?.value;
     const price = parseFloat(priceVal);
     if (priceVal === '' || !(price >= 0)) { this.alert('Enter the delivery price (before tax)', 'warning'); return; }
+    const shipTo = this._readShipTo('pos-ship');
+    if (!shipTo) return this._shipToMissing('pos-ship');
+    this._setTicketShipTo(shipTo);
     const rounded = this._fxOut(Math.round(price * 100) / 100, this._ticketCurrency);
     if (editIdx != null && this.cart[editIdx]?.is_delivery) {
       Object.assign(this.cart[editIdx], { name, price: rounded });
@@ -871,6 +875,8 @@ Object.assign(App, {
     if (this.cartCustomer?.id) this._selectCustomerPicker('qt-cust', this.cartCustomer.id);
     if (this.posBranch?.id) { const el = document.getElementById('qt-branch'); if (el) el.value = this.posBranch.id; }
     if (this._ticketCurrency) this._setQuoteCurrency(this._ticketCurrency.currency);
+    const shipTo = this._ticketShipToText();
+    if (shipTo) this._drawQuoteShipTo(shipTo);
     if (this.cart.length) {
       document.getElementById('qt-item-0')?.remove();
       for (const item of this.cart) {
@@ -915,7 +921,7 @@ Object.assign(App, {
       const desc = document.getElementById(`qti-desc-${idx}`)?.value.trim();
       if (desc) items.push({ product_name: desc, quantity, unit_price, is_delivery: row.dataset.delivery === '1' });
     });
-    return { currency: this._quoteFx?.currency || '', customer_id, branch_id, notes, items };
+    return { currency: this._quoteFx?.currency || '', customer_id, branch_id, notes, items, ship_to: this._quoteHasDelivery() ? this._readShipTo('qt-ship') : '' };
   },
 
   async _quoteSwitchToSpecialProject() {
@@ -927,6 +933,7 @@ Object.assign(App, {
     if (snap.branch_id) { const el = document.getElementById('qt-branch'); if (el) { el.value = snap.branch_id; el.onchange?.(); } }
     if (snap.currency) this._setQuoteCurrency(snap.currency);
     const notesEl = document.getElementById('qt-notes'); if (notesEl) notesEl.value = snap.notes;
+    if (snap.ship_to) this._drawQuoteShipTo(snap.ship_to);
     if (snap.items.length) {
       document.getElementById('qt-item-0')?.remove();
       for (const item of snap.items) item.product_id ? this.addQuoteItem(item) : item.is_delivery ? this.addQuoteDeliveryItem(item) : this.addQuoteCustomItem(item);
@@ -1835,6 +1842,7 @@ Object.assign(App, {
     this._salespersonReminderDone = false;
     this._bundleSeen = new Set(); this._closeBundleUpsell();
     this._ticketPoNumber = null;
+    this._ticketShipTo = null;
     this._ticketDiscountOverride = null;
     this._ticketCurrency = null;
     this.cart = []; this.cartCustomer = null; this.cartDiscount = 0; this._storeCreditApplied = 0; this._cashBackApplied = 0; this.appliedPromoCode = null; this._lapsedPromoCode = null; this.autoAppliedPromo = null; this._availablePromos = []; this._returnCredit = null; this._activeQuoteId = null; this._ticketCreatedBy = null; this._ticketSalesperson = null; this.appliedDiscountCard = null; this._manualTaxExempt = null; this._manualTicketDiscount = false; this._manualTicketDiscountPct = null;
@@ -1946,7 +1954,7 @@ Object.assign(App, {
         return `
       <tr class="pos-ticket-row${this._selectedCartLine === idx ? ' selected' : ''}" onclick="App.selectCartLine(event,${idx})" ondblclick="App.showDeliveryItemModal(${idx})" title="Delivery line — double-click to edit">
         <td><span class="badge-pill badge-teal" style="font-size:10px">Delivery</span></td>
-        <td>${this.escapeAttr(item.name)}</td>
+        <td>${this.escapeAttr(item.name)}<div class="pos-ship-to" style="font-size:11px"></div></td>
         <td style="text-align:center"><span class="qty-val">1</span></td>
         <td style="text-align:right">${this.fmt(item.price)}</td>
         <td style="text-align:right;color:var(--text-muted)">${isExempt ? '—' : this.fmt(lineTax)}</td>
@@ -1997,6 +2005,7 @@ Object.assign(App, {
       </tr>`;
     }).join('');
 
+    this._renderShipToNote();
     const isTaxExempt = this.isCartTaxExempt();
     // Straight from getCartTotals() — this is what the "Amount Due" box
     // below shows, so it has to be exactly what checkout charges.
@@ -2367,6 +2376,7 @@ Object.assign(App, {
       if (minErr) { this.alert(`${minErr} Remove the discount or add to the ticket.`, 'error'); return; }
     }
     if (method === 'credit_card' && this._posTicketDiscounted()) { this.alert(this._discountNoCreditCardText(), 'error'); return; }
+    if (!await this._ensureTicketShipTo()) return;
     if (!await this._staffPurchaseCheck(method)) return;
     if (!await this._salespersonReminder()) return;
     if (!await this._ticketDiscountApproved()) return;
@@ -2472,6 +2482,7 @@ Object.assign(App, {
         exchange_rate: this._ticketCurrency?.exchange_rate || null,
         quote_id: this._activeQuoteId || null,
         po_number: this._ticketPoNumber || null,
+        ship_to: this._ticketShipToText() || null,
         tax_exempt: isTaxExempt ? 1 : 0,
         tax_exemption_number: isTaxExempt ? this.cartTaxExemptionNumber() : null,
         approval_code: approvalCode || null,
@@ -2591,6 +2602,7 @@ Object.assign(App, {
         currency: this._ticketCurrency?.currency || null,
         discount_amount: this.cartDiscount || 0,
         po_number: this._ticketPoNumber || null,
+        ship_to: this._ticketShipToText() || null,
         tax_exempt: this.isCartTaxExempt() ? 1 : 0,
         tax_exemption_number: this.isCartTaxExempt() ? this.cartTaxExemptionNumber() : null,
         // An exchange's replacement ticket keeps its return credit, so Hold
@@ -2838,6 +2850,7 @@ Object.assign(App, {
       this._ticketSalespersonName = held.salesperson_name || null;
       this._renderTicketSalesperson();
       this._ticketPoNumber = held.po_number || null;
+      this._setTicketShipTo(held.ship_to, held.customer_id);
       this._renderTicketPoNumber();
       this._recalledHoldId = id;
       if (held.customer_id) {
@@ -3044,6 +3057,7 @@ Object.assign(App, {
       this._ticketCreatedBy = quote.original_employee_id || quote.employee_id || null;
       this._renderTicketSalesperson();
       this._ticketPoNumber = quote.po_number || null;
+      this._setTicketShipTo(quote.ship_to, quote.customer_id);
       this._renderTicketPoNumber();
 
       if (quote.customer_id) {
@@ -3239,6 +3253,7 @@ Object.assign(App, {
             ${tx.created_by_name ? `<div class="receipt-row"><span>Created By:</span><span>${tx.created_by_name}</span></div>` : ''}
             ${tx.salesperson_name ? `<div class="receipt-row"><span>Salesperson:</span><span>${tx.salesperson_name}</span></div>` : ''}
             ${tx.employee_name ? `<div class="receipt-row"><span>Cashier:</span><span>${tx.employee_name}</span></div>` : ''}
+            ${this._shipToOf(tx) ? `<div class="receipt-ship-to" style="margin-top:4px"><strong>Ship To:</strong><div style="white-space:pre-line">${this.escapeAttr(this._shipToOf(tx))}</div></div>` : ''}
             <hr>
             ${items.map(i => { if (i.is_comment) return `<div class="receipt-item" style="font-style:italic;white-space:pre-wrap;padding-left:8px">${this.escapeAttr(i.product_name)}</div>`; if (i.serial_number) return `<div class="receipt-item" style="padding-left:8px;font-size:12px">${this._serialNote(i)}</div>`; const pct = this._lineDiscountPct(i); return `<div class="receipt-item">
               <div>${i.sku ? `<span style="font-size:11px;color:#555">${i.sku}</span> ` : ''}${i.product_name}</div>
@@ -3673,6 +3688,7 @@ Object.assign(App, {
     if (el) el.innerHTML = this._cartCustomerHtml();
     const btn = document.getElementById('remove-customer-btn');
     if (btn) btn.style.display = this.cartCustomer ? 'inline-flex' : 'none';
+    this._renderShipToNote();
   },
 
   // A customer's discount card, else their category discount (also used by

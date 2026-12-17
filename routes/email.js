@@ -12,6 +12,7 @@ const { inlineProtectedImages } = require('../lib/protectedUploads');
 const { orderLineUnit } = require('../lib/units');
 const { rentalQuoteSummary, attachRentalRates, attachRateBasis, rentalWindow, rateBasisLabel } = require('../lib/rentals');
 const docCurrency = require('../lib/docCurrency');
+const { shipToOf } = require('../lib/shipTo');
 const { lineExtended, rentPeriodLabel, lineDiscountLabel, quoteDocTotals } = require('../lib/quoteLines');
 const { renderDocumentPdf } = require('../lib/documentPdf');
 const { loadDrawerSession } = require('../lib/drawerReport');
@@ -177,6 +178,15 @@ function poValueHtml(po) {
   return po ? esc(po) : '<span style="display:inline-block;width:90px;border-bottom:1px solid #999">&nbsp;</span>';
 }
 
+// "Ship To" of a document with a delivery (lib/shipTo.js), under its Bill To.
+function shipToHtml(x, style = 'border-top:1px solid #e8e8e8;margin-top:8px;padding-top:8px') {
+  const to = shipToOf(x);
+  return to ? `<div class="ship-to" style="${style}">
+            <div style="font-size:11px;font-weight:700;color:#666;text-transform:uppercase;margin-bottom:4px">Ship To</div>
+            ${to.split('\n').map(l => `<div>${esc(l)}</div>`).join('')}</div>` : '';
+}
+const shipToParty = x => shipToOf(x) ? { label: 'Ship To', lines: shipToOf(x).split('\n') } : null;
+
 // Bill To box on the left, the document's reference lines ([label, html])
 // on the right.
 function billToRowHtml(x, refs, extra = []) {
@@ -184,6 +194,7 @@ function billToRowHtml(x, refs, extra = []) {
         <tr>
           <td valign="top" width="55%" style="border:1px solid #e8e8e8;border-radius:6px;padding:8px 10px">
             ${billToBoxHtml(x, extra)}
+            ${shipToHtml(x)}
           </td>
           <td valign="top" style="padding:2px 0 2px 12px;text-align:right">
             ${refs.filter(([, v]) => v != null && v !== '').map(([l, v]) => `<div><strong>${l}:</strong> ${v}</div>`).join('')}
@@ -941,6 +952,7 @@ ${print ? PRINT_PAGE_STYLE : ''}
       ${q.customer_name ? `<div style="background:#f9fafb;border:1px solid #e8e8e8;border-radius:6px;padding:12px;margin-bottom:16px;font-size:13px">
         <strong>Bill To:</strong><br>${q.customer_name}${q.customer_phone ? `<br>${q.customer_phone}` : ''}${q.customer_email ? `<br>${q.customer_email}` : ''}
       </div>` : ''}
+      ${shipToHtml(q, 'background:#f9fafb;border:1px solid #e8e8e8;border-radius:6px;padding:12px;margin-bottom:16px;font-size:13px')}
       <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e8e8e8;border-radius:6px;font-size:13px">
         <thead><tr style="background:#f9fafb">${head}</tr></thead>
         <tbody>${rows}</tbody>
@@ -1078,6 +1090,7 @@ ${print ? PRINT_PAGE_STYLE : ''}
       ${q.customer_name ? `<div style="background:#f9fafb;border:1px solid #e8e8e8;border-radius:6px;padding:12px;margin-bottom:12px;font-size:13px">
         <strong>Customer:</strong><br>${q.customer_name}${q.customer_number ? ` (${q.customer_number})` : ''}${customerAddr ? `<br>${customerAddr}` : ''}${q.customer_phone ? `<br>${q.customer_phone}` : ''}${q.customer_email ? `<br>${q.customer_email}` : ''}
       </div>` : ''}
+      ${shipToHtml(q, 'background:#f9fafb;border:1px solid #e8e8e8;border-radius:6px;padding:12px;margin-bottom:16px;font-size:13px')}
       ${period ? `<div style="background:#f9fafb;border:1px solid #e8e8e8;border-left:4px solid ${BRAND.green};border-radius:6px;padding:12px;font-size:13px">
         <strong>Rental Period:</strong> ${period.start.toLocaleDateString(undefined, { timeZone: 'UTC' })} – ${period.due.toLocaleDateString(undefined, { timeZone: 'UTC' })} (${period.days} day${period.days === 1 ? '' : 's'})<br>
         <strong>Return Due:</strong> ${period.due.toLocaleDateString(undefined, { timeZone: 'UTC' })}
@@ -1126,7 +1139,7 @@ router.post('/send-receipt/:id', requireAuth, async (req, res) => {
       b.state as branch_state, b.zip as branch_zip, b.phone as branch_phone,
       q.id as source_quote_id, q.quote_number as source_quote_number,
       CASE WHEN ra.checkout_transaction_id = t.id THEN 'checkout' WHEN ra.settlement_transaction_id = t.id THEN 'settlement' END as rental_role,
-      ra.quotation_id as rental_quotation_id, ra.customer_po_number as rental_po_number
+      ra.quotation_id as rental_quotation_id, ra.customer_po_number as rental_po_number, CASE WHEN ra.delivery_required = 1 THEN ra.delivery_address END as rental_ship_to
       FROM transactions t
       LEFT JOIN customers c ON t.customer_id = c.id
       LEFT JOIN employees e ON t.employee_id = e.id
@@ -3322,7 +3335,7 @@ function quotePdfModel(q, s) {
     store: pdfStore(s, q),
     title: 'QUOTATION', number: q.quote_number,
     meta: [['Date', pdfDate(q.created_at)], ['Valid Until', q.valid_until ? pdfDate(String(q.valid_until).slice(0, 10)) : ''], ['Branch', q.branch_name], ['Prepared By', q.created_by_name || '']],
-    party: { label: 'Bill To', lines: [q.customer_name, q.customer_phone, q.customer_email] },
+    party: { label: 'Bill To', lines: [q.customer_name, q.customer_phone, q.customer_email] }, shipTo: shipToParty(q),
     tables: [{ mainCol: 1, columns, rows: (q.items || []).map(i => i.is_comment ? commentRowPdf(i.product_name, cols, 1) : i.serial_number ? commentRowPdf(`Serial: ${i.serial_number}`, cols, 1) : ({
       cells: cells(i),
       sub: lineDiscountLabel(i, docFxNow) || (parseFloat(i.discount_amount) > 0 ? `Price includes ${fmt(i.discount_amount)} discount` : ''),
@@ -3410,7 +3423,7 @@ function rentalQuotePdfModel(q, s) {
     store: pdfStore(s, q),
     title: 'RENTAL QUOTATION', number: q.quote_number,
     meta: [['Date', pdfDate(q.created_at)], ['Branch', q.branch_name], ['Prepared By', q.created_by_name]],
-    party: { label: 'Customer', lines: [q.customer_name ? `${q.customer_name}${q.customer_number ? ` (${q.customer_number})` : ''}` : '', customerAddr, q.customer_phone, q.customer_email] },
+    party: { label: 'Customer', lines: [q.customer_name ? `${q.customer_name}${q.customer_number ? ` (${q.customer_number})` : ''}` : '', customerAddr, q.customer_phone, q.customer_email] }, shipTo: shipToParty(q),
     info: period ? [['Rental Period', `${utc(period.start)} - ${utc(period.due)} (${period.days} day${period.days === 1 ? '' : 's'})`], ['Return Due', utc(period.due)]] : [],
     tables: [
       { heading: 'Rental Items', mainCol: 1, columns: [{ label: 'SKU', width: 1.4 }, { label: 'Item', width: 4 }, { label: 'Qty', width: 0.8, align: 'center' }, { label: 'Est. Rental Fee', width: 1.8, align: 'right' }],
@@ -3446,7 +3459,7 @@ function receiptPdfModel(tx, s) {
     store: pdfStore(s, tx),
     title: receiptDocTitle(tx).toUpperCase(), number: tx.transaction_number,
     meta: [['Date', pdfDateTime(tx.created_at)], ['P.O. #', txPoNumber(tx) || '________________'], ['Quotation', tx.source_quote_number]],
-    party: { label: 'Bill To', boldFirst: true, lines: [tx.customer_name || 'Cash Customer', ...billToLines(tx)] },
+    party: { label: 'Bill To', boldFirst: true, lines: [tx.customer_name || 'Cash Customer', ...billToLines(tx)] }, shipTo: shipToParty(tx),
     info: [['Created By', tx.created_by_name], ['Cashier', tx.employee_name], ['Payment', (tx.payment_method || '').replace(/_/g, ' ').toUpperCase()]],
     tables: [{ columns: ITEM_COLUMNS, rows: (tx.items || []).map(i => {
       if (i.is_comment) return commentRowPdf(i.product_name, ITEM_COLUMNS.length);
@@ -3487,7 +3500,7 @@ function rentalInvoicePdfModel(agreement, tx, s) {
     store: pdfStore(s, { ...tx, branch_name: agreement.branch_name }),
     title: 'RENTAL AGREEMENT', number: tx.transaction_number,
     meta: [['Date', pdfDateTime(tx.created_at)], ['P.O. #', agreement.customer_po_number || '________________'], ['Agreement', agreement.agreement_number]],
-    party: { label: 'Bill To', boldFirst: true, lines: [agreement.customer_name || 'Cash Customer', ...billToLines(agreement)] },
+    party: { label: 'Bill To', boldFirst: true, lines: [agreement.customer_name || 'Cash Customer', ...billToLines(agreement)] }, shipTo: shipToParty(agreement),
     info: [
       ['Created By', tx.created_by_name || tx.employee_name], ['Cashier', tx.employee_name],
       ['Item(s) Rented', (agreement.items || []).filter(i => !i.parent_item_id).map(i => `${i.product_name} x${i.quantity}`).join(', ') || '-'],
@@ -3562,7 +3575,7 @@ function rentalSummaryPdfModel(agreement, s) {
     store: pdfStore(s, agreement),
     title: 'RENTAL TAX INVOICE', number: agreement.agreement_number,
     meta: [['P.O. #', agreement.customer_po_number || '________________'], ['Checked Out', agreement.checkout_datetime ? pdfDateTime(agreement.checkout_datetime) : '-'], ['Due Date', pdfDate(agreement.due_date)], ['Returned', agreement.returned_at ? pdfDateTime(agreement.returned_at) : 'Not yet returned']],
-    party: { label: 'Bill To', boldFirst: true, lines: [agreement.customer_name || 'Cash Customer', ...billToLines(agreement)] },
+    party: { label: 'Bill To', boldFirst: true, lines: [agreement.customer_name || 'Cash Customer', ...billToLines(agreement)] }, shipTo: shipToParty(agreement),
     tables: [{ heading: 'Items Rented',
       columns: [{ label: 'Item', width: 3 }, { label: 'Qty', width: 0.6, align: 'center' }, { label: 'Rate', width: 2, align: 'center' }, { label: 'Original Fee', width: 1.2, align: 'right' }, { label: 'Final Fee', width: 1.2, align: 'right' }, { label: 'Damage Fee', width: 1.2, align: 'right' }],
       rows: f.items.map(i => ({ indent: i.child, cells: [i.name, i.quantity, i.rate, i.originalFee, i.finalFee, i.damageFee], sub: i.sku })) }],

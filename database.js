@@ -3875,6 +3875,9 @@ async function _init() {
     // price, taxed at the store rate; no product and never sent to Purchasing.
     'ALTER TABLE quotation_items ADD COLUMN is_delivery INTEGER NOT NULL DEFAULT 0',
     'ALTER TABLE transaction_items ADD COLUMN is_delivery INTEGER NOT NULL DEFAULT 0',
+    // Where a quote's or sale's Delivery line is going (lib/shipTo.js).
+    'ALTER TABLE quotations ADD COLUMN ship_to TEXT',
+    'ALTER TABLE transactions ADD COLUMN ship_to TEXT',
     // POS "Q Item" (pos_q_item): something not in inventory on a ticket. It
     // can be held, but never sold — the ticket goes to a quote (Create Quote).
     'ALTER TABLE transaction_items ADD COLUMN is_q_item INTEGER NOT NULL DEFAULT 0',

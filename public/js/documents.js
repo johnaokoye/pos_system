@@ -26,6 +26,7 @@ Object.assign(App, {
         <label>Bill To</label>
         <div class="bill-name">${this.escapeAttr(x.customer_name || 'Cash Customer')}</div>
         ${this._billToLines(x).map(l => `<div>${this.escapeAttr(l)}</div>`).join('')}
+        ${this._shipToOf(x) ? `<div class="ship-to" style="border-top:1px solid #ccc;margin-top:8px;padding-top:8px"><label>Ship To</label><div style="white-space:pre-line">${this.escapeAttr(this._shipToOf(x))}</div></div>` : ''}
       </div>
       <div class="inv-ref">
         ${refs.filter(([, v]) => v != null && v !== '').map(([l, v]) => `<div><label>${l}</label>${v}</div>`).join('')}

@@ -2820,7 +2820,7 @@ Object.assign(App, {
           </div>
           <div id="rc-delivery-fields" style="display:none">
             <div class="form-group" style="max-width:220px"><label style="font-size:11px">Delivery Cost</label><input type="number" id="rc-delivery-cost" value="0" min="0" step="0.01" oninput="App._recalcRentalCheckoutEstimate()"></div>
-            <div class="form-group"><label style="font-size:11px">Delivery Address *</label><textarea id="rc-delivery-address" rows="2" placeholder="Required — ask the customer where it's going, even if it's their own address"></textarea></div>
+            <div class="form-group"><label style="font-size:11px">Delivery Address *<a href="#" style="font-weight:400;text-transform:none;color:var(--primary);margin-left:6px" onclick="event.preventDefault();App._fillCustomerAddress('rc-customer','rc-delivery-address')">same as customer's address</a></label><textarea id="rc-delivery-address" rows="2" placeholder="Required — ask the customer where it's going, even if it's their own address"></textarea></div>
             ${this._rentalScheduleFieldsHtml('delivery')}
           </div>
           <div class="form-group">

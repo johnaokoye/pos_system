@@ -442,8 +442,8 @@ Object.assign(App, {
     ].filter(Boolean);
     const toLines = [
       s.customer_name || 'Walk-in / Other',
-      s.customer_address || '',
-      [s.customer_city, s.customer_state, s.customer_zip].filter(Boolean).join(', '),
+      // The sale's ship-to (lib/shipTo.js), else the customer's address.
+      ...(s.ship_to ? s.ship_to.split('\n') : [s.customer_address || '', [s.customer_city, s.customer_state, s.customer_zip].filter(Boolean).join(', ')]),
       s.customer_phone || '',
       s.customer_email || '',
     ].filter(Boolean);

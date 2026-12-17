@@ -33,6 +33,7 @@ const { resolveUnit, lineName, parseQty, stockUnits } = require('../lib/units');
 const { isSerialNumberProduct, serialNumberLabel, serialNumberOf, serialClashError } = require('../lib/serialNumber');
 const { checkDiscountEligibility } = require('./promotions');
 const docCurrency = require('../lib/docCurrency');
+const { shipToFor } = require('../lib/shipTo');
 const { allocateTicketDiscount, returnedDiscountShare, promoLineFlags } = require('../lib/ticketDiscount');
 const { staffAccountFor, staffSettings, staffSaleError } = require('../lib/staffPurchases');
 const { UNAPPLIED_SQL, paymentReceipt } = require('../lib/customerPayments');
@@ -173,8 +174,8 @@ router.post('/hold', requirePermission('pos_hold'), async (req, res) => {
     let committed = false;
     try {
       const result = await txn.execute({
-        sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,subtotal,tax_amount,discount_amount,total,payment_method,status,notes,amount_tendered,change_amount,promotion_code,promotion_name,discount_source,ticket_discount_percent,po_number,discount_override_by,tax_exempt,tax_exemption_number,source_return_id,currency,exchange_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,?)`,
-        args: [hold_number, customer_id || null, employee_id || 1, created_by || employee_id || 1, salespersonId, branch_id || null, subtotal, tax_amount, disc, total, 'hold', 'hold', notes || null, promotion_code || null, promotion_name || null, disc > 0 ? discountSource : null, disc > 0 ? ticketPct : null, String(req.body.po_number || '').trim() || null, disc > 0 && discountSource === 'manual' ? (Number(req.body.discount_override_employee_id) || null) : null, taxExempt, taxExemptionNumber, sourceReturnId, fx ? fx.currency : null, fx ? fx.exchange_rate : null]
+        sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,subtotal,tax_amount,discount_amount,total,payment_method,status,notes,amount_tendered,change_amount,promotion_code,promotion_name,discount_source,ticket_discount_percent,po_number,discount_override_by,tax_exempt,tax_exemption_number,source_return_id,currency,exchange_rate,ship_to) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [hold_number, customer_id || null, employee_id || 1, created_by || employee_id || 1, salespersonId, branch_id || null, subtotal, tax_amount, disc, total, 'hold', 'hold', notes || null, promotion_code || null, promotion_name || null, disc > 0 ? discountSource : null, disc > 0 ? ticketPct : null, String(req.body.po_number || '').trim() || null, disc > 0 && discountSource === 'manual' ? (Number(req.body.discount_override_employee_id) || null) : null, taxExempt, taxExemptionNumber, sourceReturnId, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipToFor(items, req.body.ship_to, { required: false })]
       });
       const txId = Number(result.lastInsertRowid);
       for (const [i, item] of items.entries()) {
@@ -702,7 +703,7 @@ router.get('/:id', requireAuth, async (req, res) => {
       ra.checkout_datetime as rental_checkout_datetime, ra.due_date as rental_due_date, ra.returned_at as rental_returned_at,
       ra.deposit_total as rental_deposit_total, ra.deposit_refunded as rental_deposit_refunded,
       ra.duration_adjustment_total as rental_duration_adjustment_total, ra.damage_fee_total as rental_damage_fee_total,
-      ra.customer_po_number as rental_po_number,
+      ra.customer_po_number as rental_po_number, CASE WHEN ra.delivery_required = 1 THEN ra.delivery_address END as rental_ship_to,
       CASE WHEN ra.checkout_transaction_id = t.id THEN 'checkout' WHEN ra.settlement_transaction_id = t.id THEN 'settlement' END as rental_role,
       wo.id as work_order_id, wo.wo_number as work_order_number, wo.status as work_order_status,
       CASE WHEN wo.assessment_transaction_id = t.id THEN 'assessment' WHEN wo.deposit_transaction_id = t.id THEN 'deposit' WHEN wo.final_transaction_id = t.id THEN 'final' END as wo_role
@@ -823,6 +824,12 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       if (!createdBy) createdBy = q?.original_employee_id || q?.employee_id || null;
       if (!poNumber) poNumber = q?.po_number || null;
     }
+    // A Delivery line needs a ship-to — the ticket's, else the quote's.
+    let shipTo;
+    try {
+      const raw = req.body.ship_to || (quote_id ? (await db.execute({ sql: 'SELECT ship_to FROM quotations WHERE id = ?', args: [quote_id] })).rows[0]?.ship_to : null);
+      shipTo = shipToFor(items, raw, { required: !req.apiKey });
+    } catch(e) { return res.status(400).json({ error: e.message, code: e.code }); }
     createdBy = createdBy || employee_id || 1;
     try { salespersonId = await ticketSalesperson(createdBy, req.body.salesperson_id, customer_id); } catch (e) { return res.status(400).json({ error: e.message }); }
 
@@ -1199,7 +1206,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         throw Object.assign(new Error('This held ticket is no longer on hold — it may already have been completed at another till. Check Transactions before taking payment again.'), { status: 409, holdGone: true });
       }
       const txSource = req.apiKey ? 'online' : 'pos';
-      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,promotion_code,promotion_name,total,payment_method,amount_tendered,change_amount,is_credit,notes,source_return_id,store_credit_applied,cash_back_applied,tax_exempt,tax_exemption_number,approval_code,source,discount_pre_tax,po_number,discount_override_by,currency,exchange_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, customer_id || null, employee_id || 1, createdBy, salespersonId, branch_id || null, saleDrawerId, subtotal, tax_amount, disc, salePromoCode, salePromoName, total, method, tendered, change > 0 ? change : 0, isCredit ? 1 : 0, notes || null, source_return_id || null, storeCredit > 0 ? storeCredit : 0, cashBack > 0 ? cashBack : 0, isTaxExempt, tax_exemption_number || null, finalApprovalCode, txSource, discountPreTax, poNumber, ticketDiscountOverrideBy, fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
+      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,promotion_code,promotion_name,total,payment_method,amount_tendered,change_amount,is_credit,notes,source_return_id,store_credit_applied,cash_back_applied,tax_exempt,tax_exemption_number,approval_code,source,discount_pre_tax,po_number,discount_override_by,currency,exchange_rate,ship_to) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, customer_id || null, employee_id || 1, createdBy, salespersonId, branch_id || null, saleDrawerId, subtotal, tax_amount, disc, salePromoCode, salePromoName, total, method, tendered, change > 0 ? change : 0, isCredit ? 1 : 0, notes || null, source_return_id || null, storeCredit > 0 ? storeCredit : 0, cashBack > 0 ? cashBack : 0, isTaxExempt, tax_exemption_number || null, finalApprovalCode, txSource, discountPreTax, poNumber, ticketDiscountOverrideBy, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo] });
       const txId = Number(txResult.lastInsertRowid);
 
       const paymentLegs = tenderLegs || [{ payment_method: method, amount: total, approval_code: finalApprovalCode }];
