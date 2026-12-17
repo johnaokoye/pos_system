@@ -1058,7 +1058,7 @@ const App = {
   // this, a stray " in the text terminates the attribute early and truncates
   // everything after it (bit us in quotation/PR notes editing).
   escapeAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); },
-  fmt(n) { return new Intl.NumberFormat('en-US', { style: 'currency', currency: this.activeCurrency || this.settings.currency || 'USD' }).format(n || 0); },
+  fmt(n) { if (this._docFx) return this._fmtIn(n, this._docFx); return new Intl.NumberFormat('en-US', { style: 'currency', currency: this.activeCurrency || this.settings.currency || 'USD' }).format(n || 0); },
   // An amount with thousands separators and 2 decimals, no currency sign (1,234.50) — for text, never an input's value.
   _n2(n) { return (Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); },
   // Short money for narrow chart columns (JMD 2.63M); pair with fmt() in a tooltip.

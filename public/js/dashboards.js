@@ -121,14 +121,15 @@ Object.assign(App, {
     const has = !!a.pickup_required;
     const paid = !!a.checkout_transaction_id;
     const charged = a.pickup_cost_charged != null ? a.pickup_cost_charged : (has ? a.pickup_cost : 0);
+    this._pickupFx = this._docFxOf(a);
     this.showModal(`
       <div class="modal" style="max-width:480px">
         <div class="modal-header"><span class="modal-title">${has ? 'Change Pickup' : 'Add Pickup'} — ${a.agreement_number}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
           <p style="font-size:12px;color:var(--text-muted);margin:0 0 12px">${paid
-            ? `Pickup fee paid at checkout: <strong>${this.fmt(charged || 0)}</strong>. Any difference from the fee below is ${has ? 'added to or credited in' : 'added to'} the return settlement when the item comes back.`
+            ? `Pickup fee paid at checkout: <strong>${this._docMoney(charged || 0, a)}</strong>. Any difference from the fee below is ${has ? 'added to or credited in' : 'added to'} the return settlement when the item comes back.`
             : 'This rental hasn\'t been paid yet — the fee below is simply what the cashier will charge at checkout.'}</p>
-          <div class="form-group" style="max-width:220px"><label>Pickup Fee</label><input type="number" id="cp-cost" min="0" step="0.01" value="${has ? (a.pickup_cost || 0) : 0}" oninput="App._changePickupPreview(${paid ? charged || 0 : 'null'})"></div>
+          <div class="form-group" style="max-width:220px"><label>Pickup Fee${this._pickupFx ? ` (${this.escapeAttr(this._pickupFx.currency)})` : ''}</label><input type="number" id="cp-cost" min="0" step="0.01" value="${has ? this._fxIn(a.pickup_cost || 0, this._pickupFx) : 0}" oninput="App._changePickupPreview(${paid ? charged || 0 : 'null'})"></div>
           <div class="form-group"><label>Pickup Address *${a.delivery_address ? ` <a href="#" style="font-weight:400;text-transform:none;color:var(--primary);margin-left:6px" onclick="event.preventDefault();document.getElementById('cp-address').value=${this.escapeAttr(JSON.stringify(a.delivery_address))}">same as delivery address</a>` : ''}</label>
             <textarea id="cp-address" rows="2" placeholder="Required — ask the customer where it's being collected from, even if it's their own address">${this.escapeAttr(has ? (a.pickup_address || '') : '')}</textarea></div>
           <div class="form-group"><label>Reason${has ? ' <span style="font-weight:400;color:var(--text-muted);font-size:11px">(required to cancel)</span>' : ' <span style="font-weight:400;color:var(--text-muted);font-size:11px">(optional)</span>'}</label><input id="cp-reason" placeholder="${has ? 'e.g. Customer will return it themselves' : 'e.g. Customer asked us to collect it'}"></div>
@@ -147,7 +148,7 @@ Object.assign(App, {
     const el = document.getElementById('cp-preview');
     if (!el) return;
     if (charged == null) { el.textContent = ''; return; }
-    const diff = parseFloat(((parseFloat(document.getElementById('cp-cost')?.value) || 0) - charged).toFixed(2));
+    const diff = parseFloat((this._fxAmount(this._fxOut(document.getElementById('cp-cost')?.value, this._pickupFx), this._pickupFx) - charged).toFixed(2));
     el.style.color = diff ? 'var(--warning,#d97706)' : 'var(--text-muted)';
     el.textContent = diff > 0 ? `${this.fmt(diff)} will be added to the return settlement` : diff < 0 ? `${this.fmt(-diff)} will be credited in the return settlement` : 'No change to what was charged';
   },
@@ -158,14 +159,14 @@ Object.assign(App, {
       if (!body.reason) { this.alert('Give a reason for cancelling the pickup', 'error'); document.getElementById('cp-reason')?.focus(); return; }
       if (!confirm('Cancel the pickup? The customer will need to bring the item back themselves.')) return;
     } else {
-      body.pickup_cost = document.getElementById('cp-cost').value;
+      body.pickup_cost = this._fxOut(document.getElementById('cp-cost').value, this._pickupFx);
       body.pickup_address = document.getElementById('cp-address').value.trim();
       if (!body.pickup_address) { this.alert("Enter the pickup address — ask the customer where it's being collected from, even if it's their own address", 'error'); document.getElementById('cp-address')?.focus(); return; }
     }
     try {
       const r = await this.api('PATCH', `/rentals/agreements/${id}/pickup-service`, body);
       this.closeModal();
-      const fee = r.fee_change ? ` — ${r.fee_change > 0 ? `${this.fmt(r.fee_change)} added to` : `${this.fmt(-r.fee_change)} credited in`} the return settlement` : '';
+      const fee = r.fee_change ? ` — ${r.fee_change > 0 ? `${this._docMoney(r.fee_change, this._pickupFx)} added to` : `${this._docMoney(-r.fee_change, this._pickupFx)} credited in`} the return settlement` : '';
       this.alert(`${action === 'add' ? 'Pickup added' : action === 'cancel' ? 'Pickup cancelled' : 'Pickup updated'}${fee}`);
       if (this.can('rentals_view_agreements')) this.viewRentalAgreement(id);
     } catch(e) { this.alert(e.message, 'error'); }

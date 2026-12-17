@@ -128,6 +128,7 @@ Object.assign(App, {
       this.currentUser?.permissions?.pos_receive_payment ? `<button class="pos-grid-btn pay-acct" onclick="App.showReceivePaymentModal()" title="Take a payment from a customer toward their account">Receive Payment</button>` : '',
       this.currentUser?.permissions?.pos_petty_cash ? `<button class="pos-grid-btn" onclick="App.showPettyCashModal()" title="Pay petty cash out of your drawer against a petty cash request slip">Petty Cash</button>` : '',
       this.can('pos_change_quantity') ? `<button class="pos-grid-btn" onclick="App.posQuantitySelectedLine()">Quantity</button>` : '',
+      this._hasAltCurrency() ? `<button class="pos-grid-btn" id="pos-currency-btn" onclick="App.switchTicketCurrency()" title="Invoice this ticket in another currency, at today's rate from Settings">Currency: ${this.escapeAttr(this._ticketCurrency?.currency || this._baseCurrency())}</button>` : '',
       `<button class="pos-grid-btn" onclick="App.showCommentItemModal()" title="Add a comment line — free text printed on the receipt/invoice, no price">C Item</button>`,
       `<button class="pos-grid-btn" onclick="App.showDeliveryItemModal()" title="Add a delivery charge — your description and a price before tax">Delivery</button>`,
       this.can('pos_q_item') ? `<button class="pos-grid-btn" onclick="App.showQItemModal()" title="Add something not in inventory — the ticket then goes to a quote (Create Quote), and Purchasing orders it once the customer accepts">Q Item</button>` : '',
@@ -338,7 +339,7 @@ Object.assign(App, {
         document.getElementById('discount-type').value = 'percent';
         document.getElementById('discount-input').placeholder = 'Discount %';
       }
-      document.getElementById('discount-input').value = pct ? String(pct) : this.cartDiscount.toFixed(2);
+      document.getElementById('discount-input').value = pct ? String(pct) : this._fxIn(this.cartDiscount, this._ticketCurrency).toFixed(2);
       document.getElementById('discount-display').textContent = `-${this.fmt(this.cartDiscount)}${pct ? ` (${pct}%)` : ''}`;
     }
     this._updateDiscountCardUI();
@@ -710,7 +711,7 @@ Object.assign(App, {
         <div class="modal-header"><span class="modal-title">${editing ? 'Edit Delivery' : 'Add Delivery'}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
           <div class="form-group"><label>Description</label><input id="pos-delivery-desc" value="${this.escapeAttr(line ? line.name : 'Delivery')}" placeholder="e.g. Delivery to Ocho Rios"></div>
-          <div class="form-group" style="margin:0"><label>Price (before tax) *</label><input id="pos-delivery-price" type="number" min="0" step="0.01" value="${line ? line.price : ''}" placeholder="0.00"
+          <div class="form-group" style="margin:0"><label>Price (before tax)${this._ticketCurrencyTag()} *</label><input id="pos-delivery-price" type="number" min="0" step="0.01" value="${line ? this._fxIn(line.price, this._ticketCurrency) : ''}" placeholder="0.00"
             onkeydown="if(event.key==='Enter'){event.preventDefault();App.saveDeliveryItem(${editing ? editIdx : 'null'})}"></div>
           <p style="font-size:11px;color:var(--text-muted);margin:6px 0 0">Tax is added on top at ${rate}%.</p>
         </div>
@@ -727,7 +728,7 @@ Object.assign(App, {
     const priceVal = document.getElementById('pos-delivery-price')?.value;
     const price = parseFloat(priceVal);
     if (priceVal === '' || !(price >= 0)) { this.alert('Enter the delivery price (before tax)', 'warning'); return; }
-    const rounded = Math.round(price * 100) / 100;
+    const rounded = this._fxOut(Math.round(price * 100) / 100, this._ticketCurrency);
     if (editIdx != null && this.cart[editIdx]?.is_delivery) {
       Object.assign(this.cart[editIdx], { name, price: rounded });
     } else {
@@ -757,7 +758,7 @@ Object.assign(App, {
           <div class="form-group"><label>Description *</label><input id="pos-qitem-desc" value="${this.escapeAttr(line ? line.name : '')}" placeholder="e.g. 3/4 inch brass gate valve, model GV-75"></div>
           <div style="display:flex;gap:10px">
             <div class="form-group" style="margin:0;width:110px"><label>Quantity *</label><input id="pos-qitem-qty" type="number" min="1" step="1" value="${line ? line.quantity : 1}"></div>
-            <div class="form-group" style="margin:0;flex:1"><label>Price each (before tax) *</label><input id="pos-qitem-price" type="number" min="0" step="0.01" value="${line ? line.price : ''}" placeholder="0.00"
+            <div class="form-group" style="margin:0;flex:1"><label>Price each (before tax)${this._ticketCurrencyTag()} *</label><input id="pos-qitem-price" type="number" min="0" step="0.01" value="${line ? this._fxIn(line.price, this._ticketCurrency) : ''}" placeholder="0.00"
               onkeydown="if(event.key==='Enter'){event.preventDefault();${save}}"></div>
           </div>
           <p style="font-size:11px;color:var(--text-muted);margin:6px 0 0">Tax is added on top at ${rate}%.</p>
@@ -778,7 +779,7 @@ Object.assign(App, {
     if (!name) { this.alert('Describe the item to order', 'warning'); return; }
     if (!Number.isInteger(quantity) || quantity < 1) { this.alert('Enter a whole quantity of 1 or more', 'warning'); return; }
     if (priceVal === '' || !(price >= 0)) { this.alert('Enter the price (before tax)', 'warning'); return; }
-    const rounded = Math.round(price * 100) / 100;
+    const rounded = this._fxOut(Math.round(price * 100) / 100, this._ticketCurrency);
     if (editIdx != null && this.cart[editIdx]?.is_q_item) {
       Object.assign(this.cart[editIdx], { name, quantity, price: rounded });
     } else {
@@ -869,20 +870,21 @@ Object.assign(App, {
     this._quoteFromPosCart = true;
     if (this.cartCustomer?.id) this._selectCustomerPicker('qt-cust', this.cartCustomer.id);
     if (this.posBranch?.id) { const el = document.getElementById('qt-branch'); if (el) el.value = this.posBranch.id; }
+    if (this._ticketCurrency) this._setQuoteCurrency(this._ticketCurrency.currency);
     if (this.cart.length) {
       document.getElementById('qt-item-0')?.remove();
       for (const item of this.cart) {
         if (item.is_comment) { this.addQuoteCommentItem({ product_name: item.name }); continue; }
-        if (item.is_delivery) { this.addQuoteDeliveryItem({ product_name: item.name, unit_price: item.price }); continue; }
+        if (item.is_delivery) { this.addQuoteDeliveryItem({ product_name: item.name, unit_price: item._basePrice ?? item.price }); continue; }
         // A Q item (or any line with no product) is a retail quote's Q line.
-        if (!item.product_id) { this.addQuoteCustomItem({ product_name: item.name, quantity: item.quantity, unit_price: item.price }); continue; }
+        if (!item.product_id) { this.addQuoteCustomItem({ product_name: item.name, quantity: item.quantity, unit_price: item._basePrice ?? item.price }); continue; }
         if (item.variation_id) {
           // quotation_items has no variation_id/variation_name column —
           // encode the variant into the description instead of silently
           // collapsing the line to the base product.
-          this.addQuoteCustomItem({ product_name: `${item.name} (${item.variation_name})`, quantity: item.quantity, unit_price: item.price });
+          this.addQuoteCustomItem({ product_name: `${item.name} (${item.variation_name})`, quantity: item.quantity, unit_price: item._basePrice ?? item.price });
         } else {
-          this.addQuoteItem({ product_id: item.product_id, product_name: item.name, serial_number: item.serial_number || null, quantity: item.quantity, unit_price: item.price, uom_id: item.uom_id ?? null, sell_unit: item.sell_unit || null });
+          this.addQuoteItem({ product_id: item.product_id, product_name: item.name, serial_number: item.serial_number || null, quantity: item.quantity, unit_price: item._basePrice ?? item.price, uom_id: item.uom_id ?? null, sell_unit: item.sell_unit || null });
         }
       }
     }
@@ -901,7 +903,7 @@ Object.assign(App, {
     document.querySelectorAll('#qt-items > [id^="qt-item-"]').forEach(row => {
       const idx = row.id.split('-').pop();
       const quantity = parseInt(document.getElementById(`qti-qty-${idx}`)?.value) || 1;
-      const unit_price = parseFloat(document.getElementById(`qti-price-${idx}`)?.value) || 0;
+      const unit_price = this._qOut(document.getElementById(`qti-price-${idx}`));
       const prodSel = document.getElementById(`qti-prod-${idx}`);
       if (prodSel) {
         if (!prodSel.value) return;
@@ -913,7 +915,7 @@ Object.assign(App, {
       const desc = document.getElementById(`qti-desc-${idx}`)?.value.trim();
       if (desc) items.push({ product_name: desc, quantity, unit_price, is_delivery: row.dataset.delivery === '1' });
     });
-    return { customer_id, branch_id, notes, items };
+    return { currency: this._quoteFx?.currency || '', customer_id, branch_id, notes, items };
   },
 
   async _quoteSwitchToSpecialProject() {
@@ -923,6 +925,7 @@ Object.assign(App, {
     this._quoteFromPosCart = fromPosCart;
     if (snap.customer_id) this._selectCustomerPicker('qt-cust', snap.customer_id);
     if (snap.branch_id) { const el = document.getElementById('qt-branch'); if (el) { el.value = snap.branch_id; el.onchange?.(); } }
+    if (snap.currency) this._setQuoteCurrency(snap.currency);
     const notesEl = document.getElementById('qt-notes'); if (notesEl) notesEl.value = snap.notes;
     if (snap.items.length) {
       document.getElementById('qt-item-0')?.remove();
@@ -1407,7 +1410,7 @@ Object.assign(App, {
     if (!(min > 0) || this._activeQuoteId || this._returnCredit) return null;
     const gross = this.cart.reduce((s, i) => s + (i.is_comment ? 0 : (parseFloat(i.price) || 0) * (parseFloat(i.quantity) || 0)), 0);
     if (gross + 0.005 >= min) return null;
-    return `A discount needs a purchase of at least ${this.fmt(min)} before tax — this ticket is ${this.fmt(gross)}.`;
+    return `A discount needs a purchase of at least ${this._ticketFmt(min)} before tax — this ticket is ${this._ticketFmt(gross)}.`;
   },
 
   async applyDiscount() {
@@ -1419,11 +1422,12 @@ Object.assign(App, {
     // Past the store's Maximum Discount (measured against the ticket after
     // line discounts, as checkout does) a manager authorizes it with their
     // PIN, like a line discount; cancelling leaves the discount as it was.
+    if (pct == null) val = this._fxOut(val, this._ticketCurrency);
     const amount = pct != null ? parseFloat((this._ticketNet() * pct / 100).toFixed(2)) : val;
     if (amount > 0) { const minErr = this._discountMinPurchaseError(); if (minErr) { this.alert(minErr, 'error'); return; } }
     if (amount > 0 && this._ticketDiscountOverLimit(amount)) {
       const maxPct = parseFloat(this.settings.max_discount_pct);
-      const shown = pct != null ? `${pct}%` : `${this.fmt(amount)} (${(amount / (this._ticketNet() || 1) * 100).toFixed(2)}%)`;
+      const shown = pct != null ? `${pct}%` : `${this._ticketFmt(amount)} (${(amount / (this._ticketNet() || 1) * 100).toFixed(2)}%)`;
       const approver = await this._askTicketDiscountOverride(`A ${shown} ticket discount exceeds the ${maxPct}% store limit — enter a manager PIN to override.`);
       if (!approver) return;
       this._ticketDiscountOverride = approver;
@@ -1444,6 +1448,8 @@ Object.assign(App, {
       // A manual discount replaces an automatic promotion or a promo code —
       // a ticket carries one discount, and a code left underneath would be
       // what Hold saves and what Recall re-applies.
+      // A promotion lookup still on its way mustn't overwrite it either.
+      this._autoPromoSeq = (this._autoPromoSeq || 0) + 1;
       this.autoAppliedPromo = null;
       this.appliedPromoCode = null;
       this._lapsedPromoCode = null;
@@ -1455,7 +1461,7 @@ Object.assign(App, {
       if (rb) rb.style.display = 'none';
     }
     const dd = document.getElementById('discount-display');
-    if (dd) dd.textContent = val > 0 ? `-${this.fmt(val)}${this._manualTicketDiscountPct ? ` (${this._manualTicketDiscountPct}%)` : ''}${this._ticketDiscountOverride ? ` · approved by ${this._ticketDiscountOverride.name}` : ''}` : '';
+    if (dd) dd.textContent = val > 0 ? `-${this._ticketFmt(val)}${this._manualTicketDiscountPct ? ` (${this._manualTicketDiscountPct}%)` : ''}${this._ticketDiscountOverride ? ` · approved by ${this._ticketDiscountOverride.name}` : ''}` : '';
     if (val > 0) this.renderCart(); else this._checkAutoPromos();
   },
 
@@ -1525,7 +1531,7 @@ Object.assign(App, {
     if (!this._manualTicketDiscount || !(this.cartDiscount > 0) || this._ticketDiscountOverride || this._activeQuoteId || this._returnCredit || this.appliedDiscountCard) return true;
     if (!this._ticketDiscountOverLimit(this.cartDiscount)) return true;
     const pct = (this.cartDiscount / (this._ticketNet() || 1) * 100).toFixed(2);
-    const approver = await this._askTicketDiscountOverride(`The ${this.fmt(this.cartDiscount)} (${pct}%) ticket discount exceeds the ${parseFloat(this.settings.max_discount_pct)}% store limit — enter a manager PIN to override, or change the discount.`);
+    const approver = await this._askTicketDiscountOverride(`The ${this._ticketFmt(this.cartDiscount)} (${pct}%) ticket discount exceeds the ${parseFloat(this.settings.max_discount_pct)}% store limit — enter a manager PIN to override, or change the discount.`);
     if (!approver) return false;
     this._ticketDiscountOverride = approver;
     return true;
@@ -1553,7 +1559,7 @@ Object.assign(App, {
       if (di) di.value = '';
       document.getElementById('discount-display').textContent = '';
       const pd = document.getElementById('promo-display');
-      pd.textContent = `✓ ${result.promo_name}: -${this.fmt(result.discount_amount)}`;
+      pd.textContent = `✓ ${result.promo_name}: -${this._ticketFmt(result.discount_amount)}`;
       pd.style.display = 'block';
       document.getElementById('remove-promo-btn').style.display = '';
       this.renderCart();
@@ -1594,7 +1600,7 @@ Object.assign(App, {
       if (row) row.style.display = 'none';
       if (discountRow) discountRow.style.display = 'none';
       if (pd) {
-        pd.innerHTML = belowMin ? `${this.appliedDiscountCard.type_name} ${this.appliedDiscountCard.label || 'Discount Card'}: applies from ${this.fmt(minAmt)} (before tax) — ${this.fmt(minAmt - subtotal)} more` : `✓ ${this.appliedDiscountCard.type_name} ${this.appliedDiscountCard.label || 'Discount Card'}${this.appliedDiscountCard.card_number ? ` (${this.appliedDiscountCard.card_number})` : ''}: -${this.fmt(this.cartDiscount)}`;
+        pd.innerHTML = belowMin ? `${this.appliedDiscountCard.type_name} ${this.appliedDiscountCard.label || 'Discount Card'}: applies from ${this._ticketFmt(minAmt)} (before tax) — ${this._ticketFmt(minAmt - subtotal)} more` : `✓ ${this.appliedDiscountCard.type_name} ${this.appliedDiscountCard.label || 'Discount Card'}${this.appliedDiscountCard.card_number ? ` (${this.appliedDiscountCard.card_number})` : ''}: -${this._ticketFmt(this.cartDiscount)}`;
         pd.style.display = 'block';
       }
       const rb = document.getElementById('remove-promo-btn');
@@ -1641,7 +1647,7 @@ Object.assign(App, {
       } catch (e) {
         // No longer valid (expired, used up) — keep what the customer was
         // given when the ticket was held, as a manual discount.
-        this.alert(`Promo code ${held.promotion_code} no longer applies (${e.message}) — kept the ${this.fmt(amount)} discount from the held ticket`, 'warning');
+        this.alert(`Promo code ${held.promotion_code} no longer applies (${e.message}) — kept the ${this._ticketFmt(amount)} discount from the held ticket`, 'warning');
         this.cartDiscount = amount;
         this._manualTicketDiscount = true;
         return;
@@ -1659,6 +1665,8 @@ Object.assign(App, {
   },
 
   async _checkAutoPromos() {
+    this._applyQuotedPrices();
+    this._applyTicketCurrency();
     const seq = this._autoPromoSeq = (this._autoPromoSeq || 0) + 1;
     // An exchange's return credit is money the customer already paid — it
     // stays the ticket's discount whatever goes on the replacement ticket.
@@ -1678,14 +1686,14 @@ Object.assign(App, {
       try { result = await this.api('POST', '/promotions/validate-code', { code, subtotal, cart_items }); } catch (e) { reason = e.message; }
       if (seq !== this._autoPromoSeq) return;
       if (result) {
-        if (this._lapsedPromoCode) this.alert(`Promo code ${code} applies again — ${result.promo_name}: -${this.fmt(result.discount_amount)}`, 'success');
+        if (this._lapsedPromoCode) this.alert(`Promo code ${code} applies again — ${result.promo_name}: -${this._ticketFmt(result.discount_amount)}`, 'success');
         this.appliedPromoCode = result;
         this._lapsedPromoCode = null;
         this.autoAppliedPromo = null;
         this._availablePromos = [];
         this.cartDiscount = result.discount_amount;
         const pd = document.getElementById('promo-display');
-        if (pd) { pd.textContent = `✓ ${result.promo_name}: -${this.fmt(result.discount_amount)}`; pd.style.display = 'block'; }
+        if (pd) { pd.textContent = `✓ ${result.promo_name}: -${this._ticketFmt(result.discount_amount)}`; pd.style.display = 'block'; }
         this.renderCart();
         return;
       }
@@ -1732,7 +1740,7 @@ Object.assign(App, {
           const changeBtn = this._availablePromos.length > 1
             ? ` <button class="btn btn-sm" onclick="App._showPromoPickerDropdown()" style="font-size:11px;padding:2px 8px;margin-left:6px">${this._availablePromos.length} promos ▼</button>`
             : '';
-          pd.innerHTML = `✓ ${best.name}: -${this.fmt(best.discount_amount)}${changeBtn}`;
+          pd.innerHTML = `✓ ${best.name}: -${this._ticketFmt(best.discount_amount)}${changeBtn}`;
           pd.style.display = 'block';
         }
         const rb = document.getElementById('remove-promo-btn');
@@ -1761,7 +1769,7 @@ Object.assign(App, {
           ${promos.map(p => `
             <button class="btn btn-outline" style="width:100%;text-align:left;margin-bottom:8px;padding:10px 14px;${this.autoAppliedPromo?.id===p.id?'border-color:var(--primary);background:var(--primary-light,#e8f4fd)':''}" onclick="App._selectAutoPromo(${p.id})">
               <div class="fw-600">${p.name}</div>
-              <div style="font-size:12px;color:var(--text-muted)">${p.type==='percentage'?p.value+'% off':this.fmt(p.value)+' off'} · saves ${this.fmt(p.discount_amount)}</div>
+              <div style="font-size:12px;color:var(--text-muted)">${p.type==='percentage'?p.value+'% off':this._ticketFmt(p.value)+' off'} · saves ${this._ticketFmt(p.discount_amount)}</div>
             </button>`).join('')}
         </div>
         <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button></div>
@@ -1778,7 +1786,7 @@ Object.assign(App, {
       const changeBtn = this._availablePromos.length > 1
         ? ` <button class="btn btn-sm" onclick="App._showPromoPickerDropdown()" style="font-size:11px;padding:2px 8px;margin-left:6px">${this._availablePromos.length} promos ▼</button>`
         : '';
-      pd.innerHTML = `✓ ${promo.name}: -${this.fmt(promo.discount_amount)}${changeBtn}`;
+      pd.innerHTML = `✓ ${promo.name}: -${this._ticketFmt(promo.discount_amount)}${changeBtn}`;
       pd.style.display = 'block';
     }
     this.closeModal();
@@ -1828,6 +1836,7 @@ Object.assign(App, {
     this._bundleSeen = new Set(); this._closeBundleUpsell();
     this._ticketPoNumber = null;
     this._ticketDiscountOverride = null;
+    this._ticketCurrency = null;
     this.cart = []; this.cartCustomer = null; this.cartDiscount = 0; this._storeCreditApplied = 0; this._cashBackApplied = 0; this.appliedPromoCode = null; this._lapsedPromoCode = null; this.autoAppliedPromo = null; this._availablePromos = []; this._returnCredit = null; this._activeQuoteId = null; this._ticketCreatedBy = null; this._ticketSalesperson = null; this.appliedDiscountCard = null; this._manualTaxExempt = null; this._manualTicketDiscount = false; this._manualTicketDiscountPct = null;
     this.renderCart();
     const aqBar = document.getElementById('active-quote-bar');
@@ -1869,12 +1878,49 @@ Object.assign(App, {
     }
   },
 
+  // ─── Ticket in another currency (lib/docCurrency.js) ───
+  // _ticketCurrency is { currency, exchange_rate }, or null for the base
+  // currency. Prices stay in base, set to the foreign cent.
+  _ticketFmt(n) { return this._docMoney(n, this._ticketCurrency); },
+
+  _ticketCurrencyTag() {
+    return this._ticketCurrency ? ` in ${this.escapeAttr(this._ticketCurrency.currency)}` : '';
+  },
+
+  // "Currency" grid button: base → each Settings currency → base, at today's
+  // rate. A ticket from a quote stays in the quote's currency.
+  async switchTicketCurrency() {
+    if (this._activeQuoteId) { this.alert(`This ticket is from a quote, so it stays in the quote's currency (${this._ticketCurrency?.currency || this._baseCurrency()}). Change it on the quote`, 'warning'); return; }
+    if (this._paymentInFlight) return;
+    const codes = ['', ...this._foreignCurrencies().map(c => c.code)];
+    const next = codes[(codes.indexOf(this._ticketCurrency?.currency || '') + 1) % codes.length];
+    await this.loadSettings().catch(() => {}); // today's rate, not the one from when the till was opened
+    this._ticketCurrency = this._currencyFx(next);
+    this.renderCart();
+    if (this.cart.length) this._checkAutoPromos();
+    this.alert(this._ticketCurrency ? `Ticket is now in ${next} at ${this._rateText(this._ticketCurrency)}` : `Ticket is back in ${this._baseCurrency()}`, 'success');
+  },
+
+  _applyTicketCurrency() {
+    const fx = this._ticketCurrency;
+    const btn = document.getElementById('pos-currency-btn');
+    if (btn) btn.textContent = `Currency: ${fx?.currency || this._baseCurrency()}`;
+    for (const i of this.cart) {
+      if (i._fxPrice != null && i.price === i._fxPrice) i.price = i._basePrice;
+      i._basePrice = i._fxPrice = undefined;
+      if (!fx || i.is_comment) continue;
+      i._basePrice = i.price;
+      i.price = i._fxPrice = this._fxUnitPrice(i.price, fx);
+    }
+  },
+
   renderCart() {
     this._renderTicketSalesperson();
     const list = document.getElementById('cart-items-list');
     const totals = document.getElementById('cart-totals');
     if (!list || !totals) return;
     this._applyQuotedPrices();
+    this._applyTicketCurrency();
 
     if (!this.cart.length) {
       // list is a <tbody> in the kiosk ticket table — a row, not a bare div.
@@ -1967,7 +2013,8 @@ Object.assign(App, {
         ${this._storeCreditApplied > 0 ? `<div class="pos-total-item"><label>💳 Available Credit</label><span style="color:var(--success)">-${this.fmt(this._storeCreditApplied)}</span></div>` : ''}
         ${this._cashBackApplied > 0 ? `<div class="pos-total-item"><label>🎁 Cash Back</label><span style="color:var(--success)">-${this.fmt(this._cashBackApplied)}</span></div>` : ''}
       </div>
-      <div class="pos-amount-due"><label>Amount Due</label><span>${this.fmt(total)}</span></div>`;
+      <div class="pos-amount-due"><label>Amount Due</label><span>${this.fmt(total)}</span></div>
+      ${this._ticketCurrency ? `<div id="pos-base-total" style="text-align:right;font-size:12px;color:var(--text-muted)">${this._docMoney(total, null)} at ${this._rateText(this._ticketCurrency)}</div>` : ''}`;
   },
 
   // Per-line margin readout, same formula and look as Special Projects'
@@ -1993,6 +2040,11 @@ Object.assign(App, {
   // renderCart's total below).
   _cartLineNet(item) {
     const gross = item.price * item.quantity;
+    const fx = this._ticketCurrency;
+    if (fx) {
+      const g = this._fxAmount(gross, fx);
+      return this._fxAmount(g - this._fxDiscount(item.discountFixed > 0 ? Math.min(g, item.discountFixed) : g * (item.discountPercent || 0) / 100, fx), fx);
+    }
     // A "$" discount is a fixed amount off the whole line, never below zero.
     if (item.discountFixed > 0) return parseFloat(Math.max(0, gross - item.discountFixed).toFixed(2));
     const pct = item.discountPercent || 0;
@@ -2059,8 +2111,9 @@ Object.assign(App, {
     const subtotal = nets.reduce((s, n) => s + n, 0);
     const isTaxExempt = this.isCartTaxExempt();
     const discountPreTax = !this._returnCredit;
-    const split = discountPreTax ? this._allocateTicketDiscount(nets, this.cartDiscount || 0, this._promoLineFlags()) : { discount: this.cartDiscount || 0, shares: nets.map(() => 0) };
-    const lineTaxes = this.cart.map((i, idx) => isTaxExempt ? 0 : parseFloat(((nets[idx] - split.shares[idx]) * (i.tax_rate || 0) / 100).toFixed(2)));
+    const fx = this._ticketCurrency;
+    const split = discountPreTax ? this._allocateTicketDiscount(nets, fx ? this._fxDiscount(this.cartDiscount, fx) : this.cartDiscount || 0, this._promoLineFlags()) : { discount: this.cartDiscount || 0, shares: nets.map(() => 0) };
+    const lineTaxes = this.cart.map((i, idx) => isTaxExempt ? 0 : this._fxAmount((nets[idx] - split.shares[idx]) * (i.tax_rate || 0) / 100, fx));
     const tax = lineTaxes.reduce((s, t) => s + t, 0);
     const discount = split.discount;
     const storeCredit = this._storeCreditApplied || 0;
@@ -2104,9 +2157,9 @@ Object.assign(App, {
 
     const maxPct = parseFloat(eligibility.max_percent) || 0;
     const fixed = mode === 'fixed';
-    const gross = parseFloat((item.price * item.quantity).toFixed(2));
+    const gross = this._fxAmount(item.price * item.quantity, this._ticketCurrency);
     const limitText = maxPct > 0
-      ? (fixed ? `Up to ${this.fmt(Math.floor(gross * maxPct + 1e-6) / 100)} (${maxPct}% of ${this.fmt(gross)}) without a manager override.` : `Up to ${maxPct}% without a manager override.`)
+      ? (fixed ? `Up to ${this._ticketFmt(this._fxDiscount(Math.floor(gross * maxPct + 1e-6) / 100, this._ticketCurrency))} (${maxPct}% of ${this._ticketFmt(gross)}) without a manager override.` : `Up to ${maxPct}% without a manager override.`)
       : 'No store limit currently configured.';
     this.showModal(`
       <div class="modal" style="max-width:400px">
@@ -2114,7 +2167,7 @@ Object.assign(App, {
         <div class="modal-body">
           <p style="font-size:13px;color:var(--text-muted)">${limitText}</p>
           ${fixed
-            ? `<div class="form-group"><label>Discount Amount (off this line of ${this.fmt(gross)})</label><input type="number" id="line-disc-amt" min="0" max="${gross}" step="0.01" value="${item.discountFixed||''}" placeholder="e.g. 5.00" onkeydown="if(event.key==='Enter')App.confirmLineDiscount(${idx},${maxPct},'fixed')"></div>`
+            ? `<div class="form-group"><label>Discount Amount (off this line of ${this._ticketFmt(gross)})</label><input type="number" id="line-disc-amt" min="0" max="${this._fxIn(gross, this._ticketCurrency)}" step="0.01" value="${item.discountFixed ? this._fxIn(item.discountFixed, this._ticketCurrency) : ''}" placeholder="e.g. 5.00" onkeydown="if(event.key==='Enter')App.confirmLineDiscount(${idx},${maxPct},'fixed')"></div>`
             : `<div class="form-group"><label>Discount %</label><input type="number" id="line-disc-pct" min="0" max="100" step="0.1" value="${item.discountFixed > 0 ? '' : item.discountPercent||''}" placeholder="e.g. 10" onkeydown="if(event.key==='Enter')App.confirmLineDiscount(${idx},${maxPct})"></div>`}
           <div id="line-disc-override" style="display:none">
             <div class="form-group"><label>Manager Override PIN</label>
@@ -2139,17 +2192,17 @@ Object.assign(App, {
     const fixed = mode === 'fixed';
     let pct, amt = 0;
     if (fixed) {
-      const gross = parseFloat((item.price * item.quantity).toFixed(2));
-      amt = Math.round((parseFloat(document.getElementById('line-disc-amt')?.value) || 0) * 100) / 100;
+      const gross = this._fxAmount(item.price * item.quantity, this._ticketCurrency);
+      amt = this._fxAmount(this._fxOut(Math.round((parseFloat(document.getElementById('line-disc-amt')?.value) || 0) * 100) / 100, this._ticketCurrency), this._ticketCurrency);
       if (!(amt > 0)) { if (errEl) errEl.textContent = 'Enter a discount amount.'; return; }
-      if (amt > gross) { if (errEl) errEl.textContent = `Discount can't exceed the line amount of ${this.fmt(gross)}.`; return; }
+      if (amt > gross) { if (errEl) errEl.textContent = `Discount can't exceed the line amount of ${this._ticketFmt(gross)}.`; return; }
       pct = gross > 0 ? amt / gross * 100 : 0;
     } else {
       pct = parseFloat(document.getElementById('line-disc-pct')?.value);
       if (!pct || pct <= 0) { if (errEl) errEl.textContent = 'Enter a discount percentage.'; return; }
       if (pct > 100) { if (errEl) errEl.textContent = 'Discount can\'t exceed 100%.'; return; }
     }
-    const label = fixed ? this.fmt(amt) : `${pct}%`;
+    const label = fixed ? this._ticketFmt(amt) : `${pct}%`;
 
     if (maxPct > 0 && pct > maxPct) {
       const overrideRow = document.getElementById('line-disc-override');
@@ -2351,7 +2404,7 @@ Object.assign(App, {
     let giftMe = null;
 
     if (method === 'cash') {
-      cashResult = await this.showCashTenderModal(total);
+      cashResult = await this.showCashTenderModal(total, this._ticketCurrency);
       if (!cashResult) return;
       amountTendered = cashResult.amountTendered;
       changeAmount = cashResult.changeAmount;
@@ -2372,7 +2425,7 @@ Object.assign(App, {
       giftMe = await this.showGiftMeModal(total);
       if (!giftMe) return;
       if (total - giftMe.amount > 0.005) {
-        const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [], rows: [{ method: 'gift_me', amount: giftMe.amount, card_number: giftMe.card_number, reference: giftMe.reference }] });
+        const splitResult = await this.showSplitTenderModal(total, { fx: this._ticketCurrency, allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [], rows: [{ method: 'gift_me', amount: giftMe.amount, card_number: giftMe.card_number, reference: giftMe.reference }] });
         if (!splitResult) return;
         splitTenders = splitResult.tenders;
         splitForeignCash = splitResult.foreignCash;
@@ -2380,7 +2433,7 @@ Object.assign(App, {
         method = 'split';
       }
     } else if (method === 'split') {
-      const splitResult = await this.showSplitTenderModal(total, { allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [] });
+      const splitResult = await this.showSplitTenderModal(total, { fx: this._ticketCurrency, allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [] });
       if (!splitResult) return;
       splitTenders = splitResult.tenders;
       splitForeignCash = splitResult.foreignCash;
@@ -2415,6 +2468,8 @@ Object.assign(App, {
         source_return_id: this._returnCredit?.id || null,
         store_credit_applied: this._storeCreditApplied || 0,
         cash_back_applied: this._cashBackApplied || 0,
+        currency: this._ticketCurrency?.currency || null,
+        exchange_rate: this._ticketCurrency?.exchange_rate || null,
         quote_id: this._activeQuoteId || null,
         po_number: this._ticketPoNumber || null,
         tax_exempt: isTaxExempt ? 1 : 0,
@@ -2466,6 +2521,13 @@ Object.assign(App, {
           this._recalledHoldId = null;
           await this.processPayment(method);
         }
+        return;
+      }
+      if (e.data?.code === 'exchange_rate_changed') {
+        await this.loadSettings().catch(() => {});
+        this._ticketCurrency = this._currencyFx(this._ticketCurrency?.currency);
+        this.renderCart();
+        this.alert(`${e.message}. The ticket now shows today's rate; check the new total with the customer`, 'error');
         return;
       }
       // The ticket stays on screen (and, if it was recalled, still on hold).
@@ -2526,6 +2588,7 @@ Object.assign(App, {
         salesperson_id: this._ticketSalesperson || null,
         branch_id: this.posBranch?.id || null,
         items: cartItems,
+        currency: this._ticketCurrency?.currency || null,
         discount_amount: this.cartDiscount || 0,
         po_number: this._ticketPoNumber || null,
         tax_exempt: this.isCartTaxExempt() ? 1 : 0,
@@ -2606,7 +2669,7 @@ Object.assign(App, {
                     <span style="font-size:12px;color:var(--text-muted);font-family:monospace">${h.source_quote_number || h.transaction_number}</span>
                   </div>
                   <div style="font-size:13px;color:var(--text-muted);margin-top:3px">
-                    Total: <strong>${this.fmt(h.total)}</strong> &bull; ${this._storeDateTime(h.created_at)}
+                    Total: <strong>${this._docMoney(h.total, h)}</strong> &bull; ${this._storeDateTime(h.created_at)}
                     ${h.notes ? `&bull; ${h.notes}` : ''}
                   </div>
                   ${this._recallMetaLine(h.employee_name, h.branch_name)}
@@ -2632,7 +2695,7 @@ Object.assign(App, {
                     <span style="font-size:12px;color:var(--text-muted);font-family:monospace">${r.agreement_number}</span>
                   </div>
                   <div style="font-size:13px;color:var(--text-muted);margin-top:3px">
-                    Balance Due: <strong>${this.fmt(r.balance_due)}</strong> &bull; returned ${this._storeDateTime(r.returned_at)}
+                    Balance Due: <strong>${this._docMoney(r.balance_due, r)}</strong> &bull; returned ${this._storeDateTime(r.returned_at)}
                   </div>
                   ${this._recallMetaLine(r.employee_name, r.branch_name)}
                 </div>`)(entry.data) : entry.type === 'exchange' ? (r => `
@@ -2703,6 +2766,9 @@ Object.assign(App, {
       // while the quote is valid, today's prices once it has expired.
       const fromQuote = !!held.source_quote_id;
       const quoteValid = fromQuote && this._quoteStillValid(held.source_quote_valid_until);
+      // Its currency: the quote's locked rate while that's valid, else today's.
+      const heldFx = this._docFxOf(held);
+      this._ticketCurrency = fromQuote && quoteValid ? heldFx : this._currencyFx(heldFx?.currency);
       this.cart = held.items.map((item, idx) => {
         if (item.is_comment) return { product_id: null, is_comment: 1, name: item.product_name, price: 0, quantity: 1, tax_rate: 0, is_service: 0 };
         const product = this.allProducts?.find(p => p.id === item.product_id);
@@ -2720,7 +2786,8 @@ Object.assign(App, {
           product_id: item.product_id,
           variation_id: item.variation_id || null,
           name: item.product_name,
-          price: parseFloat(item.unit_price),
+          // A foreign-currency hold's prices were rounded to the foreign cent.
+          price: heldFx && product && !item.variation_id ? Number(this._unitChoiceFor(product, item.uom_id)?.price ?? product.price) : parseFloat(item.unit_price),
           tax_rate: (item.is_delivery || item.is_q_item) ? (parseFloat(this.settings?.tax_rate) || 0) : product ? (product.tax_rate || 0) : derivedTaxRate,
           quantity: item.quantity,
           is_delivery: item.is_delivery ? 1 : 0,
@@ -2740,6 +2807,8 @@ Object.assign(App, {
           ...(fromQuote && item.product_id && !item.variation_id && !item.serial_number ? this._quotedLineFields(item, product, quoteValid) : {}),
         };
       });
+      this._applyQuotedPrices();
+      this._applyTicketCurrency();
       if (fromQuote && !quoteValid && held.items.some(i => i.product_id && !i.serial_number)) {
         setTimeout(() => this.alert(`${held.source_quote_number} expired on ${this.fmtDate(held.source_quote_valid_until)} — its items are at today's prices, not the quoted prices`, 'warning'), 600);
       }
@@ -2847,7 +2916,7 @@ Object.assign(App, {
               <span style="font-size:11px;background:${color}22;color:${color};border-radius:10px;padding:1px 8px;font-weight:600;text-transform:uppercase">${q.status}</span>
             </div>
             <div style="font-size:13px;margin-top:3px">${q.customer_name || 'No customer'}</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:1px">Total: <strong>${this.fmt(q.total)}</strong> &bull; ${this.fmtDate(q.created_at)}</div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:1px">Total: <strong>${this._docMoney(q.total, q)}</strong> &bull; ${this.fmtDate(q.created_at)}</div>
           </div>`;
         }).join('')
       : '<p style="color:var(--text-muted);text-align:center;padding:20px 0">No open quotes found</p>';
@@ -2916,7 +2985,7 @@ Object.assign(App, {
         <span style="font-size:11px;background:${color}22;color:${color};border-radius:10px;padding:1px 8px;font-weight:600;text-transform:uppercase">${q.status}</span>
       </div>
       <div style="font-size:13px;margin-top:3px">${q.customer_name || 'No customer'}</div>
-      <div style="font-size:12px;color:var(--text-muted);margin-top:1px">Total: <strong>${this.fmt(q.total)}</strong> &bull; ${this.fmtDate(q.created_at)}</div>
+      <div style="font-size:12px;color:var(--text-muted);margin-top:1px">Total: <strong>${this._docMoney(q.total, q)}</strong> &bull; ${this.fmtDate(q.created_at)}</div>
     </div>`;
   },
 
@@ -2936,6 +3005,7 @@ Object.assign(App, {
       // Each line's share of the quote's Discount — its tax was quoted on its
       // total less that share (discount before tax).
       const quoteShares = this._allocateTicketDiscount(quote.items.map(i => i.total), quote.discount_amount).shares;
+      this._ticketCurrency = quoteValid ? this._docFxOf(quote) : this._currencyFx(quote.currency);
       this.cart = quote.items.map((item, idx) => {
         if (item.is_comment) return { product_id: null, is_comment: 1, name: item.product_name, price: 0, quantity: 1, tax_rate: 0, is_service: 0 };
         const product = this.allProducts?.find(p => p.id === item.product_id);
@@ -3008,6 +3078,10 @@ Object.assign(App, {
 
   clearActiveQuote() {
     this._activeQuoteId = null;
+    if (this._ticketCurrency) { // no quote, no locked rate
+      this._ticketCurrency = this._currencyFx(this._ticketCurrency.currency);
+      this.renderCart();
+    }
     const aqBar = document.getElementById('active-quote-bar');
     if (aqBar) aqBar.style.display = 'none';
   },
@@ -3022,7 +3096,7 @@ Object.assign(App, {
     const payments = tx.payments || [];
     return payments.map((p, i) => {
       const refLabel = p.payment_method === 'direct_deposit' ? 'Ref #' : p.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : p.payment_method === 'gift_card' ? 'Gift Card #' : p.payment_method === 'gift_me' ? 'Gift Me Card #' : (p.payment_method === 'credit_card' || p.payment_method === 'debit_card') ? 'Approval' : null;
-      const foreign = foreignCash && foreignCash[i];
+      const foreign = foreignCash && foreignCash[i]?.currency !== tx.currency ? foreignCash[i] : null;
       const foreignLine = foreign ? `<div class="receipt-row" style="font-size:10px;color:#666"><span>Tendered (${foreign.currency})</span><span>${foreign.currency} ${this._n2(foreign.tenderedAlt)}</span></div>` : '';
       return `<div class="receipt-row"><span>${p.payment_method.replace(/_/g, ' ').toUpperCase()}</span><span>${this.fmt(p.amount)}</span></div>${foreignLine}${p.approval_code && refLabel ? `<div class="receipt-row" style="font-size:10px;color:#666"><span>${refLabel}</span><span>${p.approval_code}</span></div>` : ''}`;
     }).join('');
@@ -3180,8 +3254,9 @@ Object.assign(App, {
             ${tx.discount_amount > 0 && !tx.discount_pre_tax ? `<div class="receipt-row"><span>Discount${tx.promotion_code ? ` (${tx.promotion_code})` : ''}</span><span>-${this.fmt(tx.discount_amount)}</span></div>${tx.promotion_name ? `<div style="color:#666;font-size:11px;padding-left:4px">${tx.promotion_name}</div>` : ''}` : ''}
             <hr>
             <div class="receipt-row receipt-total"><span>TOTAL</span><span>${this.fmt(tx.total)}</span></div>
+            ${this._docCurrencyNote(tx, tx.total)}
             ${tx.payment_method === 'split' ? this._splitPaymentReceiptRows(tx, splitForeignCash) : `<div class="receipt-row"><span>Payment</span><span>${tx.payment_method.replace(/_/g, ' ').toUpperCase()}</span></div>
-            ${tx.amount_tendered > tx.total ? (cashResult?.rate && cashResult.rate !== 1 ? `<div class="receipt-row"><span>Tendered (${cashResult.currency})</span><span>${cashResult.currency} ${this._n2(cashResult.tenderedAlt)}</span></div><div class="receipt-row" style="font-size:10px;color:#666"><span>Equivalent</span><span>${this.fmt(tx.amount_tendered)}</span></div><div class="receipt-row"><span>Change</span><span>${this._changeDisplay(cashResult, change)}</span></div>` : `<div class="receipt-row"><span>Tendered</span><span>${this.fmt(tx.amount_tendered)}</span></div><div class="receipt-row"><span>Change</span><span>${this._changeDisplay(cashResult, change)}</span></div>`) : ''}
+            ${tx.amount_tendered > tx.total ? (cashResult?.rate && cashResult.rate !== 1 ? `<div class="receipt-row"><span>Tendered (${cashResult.currency})</span><span>${cashResult.currency} ${this._n2(cashResult.tenderedAlt)}</span></div>${cashResult.currency === tx.currency ? '' : `<div class="receipt-row" style="font-size:10px;color:#666"><span>Equivalent</span><span>${this.fmt(tx.amount_tendered)}</span></div>`}<div class="receipt-row"><span>Change</span><span>${this._changeDisplay(cashResult, change)}</span></div>` : `<div class="receipt-row"><span>Tendered</span><span>${this._tenderedDisplay(tx, cashResult)}</span></div><div class="receipt-row"><span>Change</span><span>${this._changeDisplay(cashResult, change)}</span></div>`) : ''}
             ${tx.approval_code ? `<div class="receipt-row"><span>${tx.payment_method === 'direct_deposit' ? 'Deposit Ref #' : tx.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : tx.payment_method === 'gift_card' ? 'Gift Card #' : tx.payment_method === 'gift_me' ? 'Gift Me Card #' : 'Approval Code'}</span><span style="font-family:monospace;font-weight:600">${tx.approval_code}</span></div>` : ''}`}
             ${this._layawayReceiptHtml(tx)}
             <hr>
@@ -3273,6 +3348,7 @@ Object.assign(App, {
         if (agreement.return_driver_signature) returnSignatures.push(['Driver Signature', agreement.return_driver_employee_name, agreement.return_driver_signature, agreement.return_driver_confirmed_at]);
       } catch(e) {}
     }
+    this._inCurrencyOf(tx, () => {
     const signatureBlocks = [...issueSignatures, ...returnSignatures];
     const rentalRentedLabel = tx.rental_checkout_datetime ? this.fmtDateTime(tx.rental_checkout_datetime) : '—';
     const rentalReturnedLabel = tx.rental_returned_at ? this.fmtDateTime(tx.rental_returned_at) : 'Not yet returned';
@@ -3331,16 +3407,16 @@ Object.assign(App, {
       (tx.payments || []).forEach((p, i) => {
         const refLabel = p.payment_method === 'direct_deposit' ? 'Ref #' : p.payment_method === 'tax_exempt_tender' ? 'Exemption Ref #' : p.payment_method === 'gift_card' ? 'Gift Card #' : p.payment_method === 'gift_me' ? 'Gift Me Card #' : (p.payment_method === 'credit_card' || p.payment_method === 'debit_card') ? 'Approval' : null;
         tenderRows.push([p.payment_method.replace(/_/g, ' ').toUpperCase(), this.fmt(p.amount)]);
-        const foreign = splitForeignCash && splitForeignCash[i];
+        const foreign = splitForeignCash && splitForeignCash[i]?.currency !== tx.currency ? splitForeignCash[i] : null;
         if (foreign) tenderRows.push([`Tendered (${foreign.currency})`, `${foreign.currency} ${this._n2(foreign.tenderedAlt)}`]);
         if (p.approval_code && refLabel) tenderRows.push([refLabel, p.approval_code]);
       });
     } else {
       if (tx.amount_tendered > tx.total) {
         if (cashResult?.rate && cashResult.rate !== 1) {
-          tenderRows.push([`Tendered (${cashResult.currency})`, `${cashResult.currency} ${this._n2(cashResult.tenderedAlt)}`], ['Equivalent', this.fmt(tx.amount_tendered)], ['Change', this._changeDisplay(cashResult, change)]);
+          tenderRows.push([`Tendered (${cashResult.currency})`, `${cashResult.currency} ${this._n2(cashResult.tenderedAlt)}`], ...(cashResult.currency === tx.currency ? [] : [['Equivalent', this.fmt(tx.amount_tendered)]]), ['Change', this._changeDisplay(cashResult, change)]);
         } else {
-          tenderRows.push(['Tendered', this.fmt(tx.amount_tendered)], ['Change', this._changeDisplay(cashResult, change)]);
+          tenderRows.push(['Tendered', this._tenderedDisplay(tx, cashResult)], ['Change', this._changeDisplay(cashResult, change)]);
         }
       }
       if (tx.approval_code) {
@@ -3398,6 +3474,7 @@ Object.assign(App, {
       <tr><td>Payment</td><td style="text-align:right">${tx.payment_method.replace(/_/g, ' ').toUpperCase()}</td></tr>
       ${tenderRows.map(([l,v]) => `<tr><td>${l}</td><td style="text-align:right">${v}</td></tr>`).join('')}
     </table>
+    ${this._docCurrencyNote(tx, tx.total)}
     ${this._layawayLetterHtml(tx)}
     ${tx.rental_pauses?.length ? `
     <div style="margin-top:20px">
@@ -3422,6 +3499,7 @@ Object.assign(App, {
     <script>window.onload=()=>{window.print()}<\/script>
     </body></html>`);
     win.document.close();
+    });
   },
 
   // Searches the server as the cashier types (first 50 matches) rather than

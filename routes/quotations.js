@@ -12,6 +12,7 @@ const { feeFor, getBranchStock, buildRentalLines, revalidateQuoteLines, insertPe
 const { ratePlanError } = require('../lib/rentalPricing');
 const { allocateTicketDiscount } = require('../lib/ticketDiscount');
 const { RENT_PERIOD_UNITS, quoteLineForSale } = require('../lib/quoteLines');
+const docCurrency = require('../lib/docCurrency');
 const { storeToday, storeOffsetModifier, storeTodaySql } = require('../lib/storeTime');
 const { projectRentalCountsSql, projectRentalFilterSql } = require('../lib/spRentals');
 const multer = require('multer');
@@ -287,7 +288,7 @@ router.get('/:id', async (req, res) => {
     if (quote.quote_type === 'special_project' && !canSeeSpecialProjects(req)) return res.status(403).json({ error: 'Missing permission: special_projects' });
     const { rows: items } = await db.execute({ sql: QUOTE_ITEMS_SELECT, args: [req.params.id] });
     quote.items = await attachQuoteItemSources(items);
-    for (const i of quote.items) i.sale_line = quoteLineForSale(i);
+    for (const i of quote.items) i.sale_line = quoteLineForSale(i, quote);
     await attachSpecialProjectRentals(quote.items);
     if (quote.quote_type === 'rental') {
       await attachRentalRates(db, quote.items);
@@ -330,7 +331,7 @@ async function rentalLineBranch(id) {
 // normal rental). unit_price is the per-unit charge for the whole period —
 // defaults to the catalog rate over the period (feeFor), but is editable
 // like any Special Project price.
-async function processRentalLine(item, product, parentIndex) {
+async function processRentalLine(item, product, parentIndex, fx = null) {
   if (!product.is_rental) throw new Error(`"${product.name}" is not a rental item`);
   const rental_branch_id = await rentalLineBranch(item.rental_branch_id);
   const period = rentalLinePeriod(item.rental_start, item.rental_end);
@@ -339,13 +340,13 @@ async function processRentalLine(item, product, parentIndex) {
   const planError = ratePlanError(rate_plan, period.start, period.end, [rateLineOf({ product })]);
   if (planError) throw new Error(`${product.name}: ${planError}`);
   const estimate = feeFor({ ...product, rate_plan }, qty, period.start, period.end);
-  const unit_price = item.unit_price != null && item.unit_price !== '' ? parseFloat(item.unit_price) : parseFloat((estimate / qty).toFixed(2));
-  const lineTotal = parseFloat((unit_price * qty).toFixed(2));
+  const unit_price = docCurrency.unitPrice(item.unit_price != null && item.unit_price !== '' ? parseFloat(item.unit_price) : parseFloat((estimate / qty).toFixed(2)), fx);
+  const lineTotal = docCurrency.amount(unit_price * qty, fx);
   const lines = [{
     product_id: product.id, product_name: rentalLineLabel(product.name, period), serial_number: null, sku: product.sku,
     is_temp_item: 0, is_q_item: 0, purchase_request_id: null, sources: null,
     qty, unit_price, unit_cost: item.unit_cost != null && item.unit_cost !== '' ? parseFloat(item.unit_cost) : null,
-    lineTotal, lineTax: parseFloat((lineTotal * (product.tax_rate || 0) / 100).toFixed(2)), taxRate: product.tax_rate || 0, lineDisc: parseFloat(item.discount || 0),
+    lineTotal, lineTax: docCurrency.amount(lineTotal * (product.tax_rate || 0) / 100, fx), taxRate: product.tax_rate || 0, lineDisc: parseFloat(item.discount || 0),
     is_rental_line: 1, rental_start: item.rental_start, rental_end: item.rental_end, is_mandatory: 0, parentIndex: null, rate_plan, rental_branch_id,
   }];
   const { rows: accessories } = await db.execute({ sql: 'SELECT pa.*, p.name, p.sku, p.is_rental FROM product_accessories pa JOIN products p ON p.id = pa.accessory_product_id WHERE pa.product_id = ? AND pa.is_mandatory = 1', args: [product.id] });
@@ -403,17 +404,18 @@ async function attachSpecialProjectRentals(items) {
 // The quote's Discount comes off before tax, the same way the POS does it at
 // checkout (lib/ticketDiscount.js): spread over the lines by amount, and
 // each line re-taxed on what's left. Updates the lines' lineTax in place.
-function applyQuoteDiscount(processedItems, discount) {
-  const split = allocateTicketDiscount(processedItems.map(l => l.lineTotal), discount);
+function applyQuoteDiscount(processedItems, discount, fx = null) {
+  const split = allocateTicketDiscount(processedItems.map(l => l.lineTotal), docCurrency.discountAmount(discount, fx));
   let tax_amount = 0;
   processedItems.forEach((l, i) => {
-    l.lineTax = parseFloat(((l.lineTotal - split.shares[i]) * (l.taxRate || 0) / 100).toFixed(2));
+    l.lineTax = docCurrency.amount((l.lineTotal - split.shares[i]) * (l.taxRate || 0) / 100, fx);
     tax_amount += l.lineTax;
   });
   return { discount: split.discount, tax_amount: parseFloat(tax_amount.toFixed(2)) };
 }
 
-async function processQuoteItems(items, { allowRental = false } = {}) {
+// `fx` = the quote's currency and locked rate (lib/docCurrency.js), null = base.
+async function processQuoteItems(items, { allowRental = false, fx = null } = {}) {
   const { rows: [taxSetting] } = await db.execute({ sql: "SELECT value FROM settings WHERE key='tax_rate'", args: [] });
   const defaultTaxRate = parseFloat(taxSetting?.value) || 0;
 
@@ -424,7 +426,7 @@ async function processQuoteItems(items, { allowRental = false } = {}) {
       if (!allowRental) throw new Error('Rental items can only be added to a Special Project');
       const { rows: [p] } = await db.execute({ sql: 'SELECT * FROM products WHERE id = ?', args: [item.product_id] });
       if (!p) throw new Error(`Product ${item.product_id} not found`);
-      const lines = await processRentalLine(item, p, processedItems.length);
+      const lines = await processRentalLine(item, p, processedItems.length, fx);
       for (const line of lines) { subtotal += line.lineTotal; tax_amount += line.lineTax; processedItems.push(line); }
       continue;
     }
@@ -446,8 +448,8 @@ async function processQuoteItems(items, { allowRental = false } = {}) {
       const text = String(item.description || item.product_name || '').trim() || 'Delivery';
       const unit_price = parseFloat(item.unit_price);
       if (!(unit_price >= 0)) throw new Error(`Enter a price for the delivery line "${text}"`);
-      const lineTotal = parseFloat(unit_price.toFixed(2));
-      const lineTax = parseFloat((lineTotal * defaultTaxRate / 100).toFixed(2));
+      const lineTotal = docCurrency.amount(unit_price, fx);
+      const lineTax = docCurrency.amount(lineTotal * defaultTaxRate / 100, fx);
       subtotal += lineTotal;
       tax_amount += lineTax;
       processedItems.push({
@@ -475,11 +477,11 @@ async function processQuoteItems(items, { allowRental = false } = {}) {
     const unit = product && !serial_number ? await resolveUnit(db, product, item.uom_id ?? item.sell_unit) : { uom_id: null, sell_unit: null, units_per: 1, allow_decimal: 0 };
     const qty = serial_number ? 1 : product ? parseQty(item.quantity || 1, unit.allow_decimal) : (parseInt(item.quantity) || 1);
     if (Number.isNaN(qty)) throw new Error(`${product.name} is quoted in whole ${unit.sell_unit || 'unit'}s — the quantity can't be ${item.quantity}`);
-    const unit_price = parseFloat(item.unit_price ?? (product ? unit.price : 0));
-    const spCustom = allowRental && !product && !item.is_q_item ? specialProjectCustomFields(item, unit_price) : null;
-    const lineTotal = spCustom ? spCustom.lineTotal : parseFloat((unit_price * qty).toFixed(2));
+    const unit_price = docCurrency.unitPrice(parseFloat(item.unit_price ?? (product ? unit.price : 0)), fx);
+    const spCustom = allowRental && !product && !item.is_q_item ? specialProjectCustomFields(item, unit_price, fx) : null;
+    const lineTotal = spCustom ? spCustom.lineTotal : docCurrency.amount(unit_price * qty, fx);
     const taxRate = product ? product.tax_rate : defaultTaxRate;
-    const lineTax = parseFloat((lineTotal * taxRate / 100).toFixed(2));
+    const lineTax = docCurrency.amount(lineTotal * taxRate / 100, fx);
     const lineDisc = spCustom ? spCustom.lineDisc : parseFloat(item.discount || 0);
     subtotal += lineTotal;
     tax_amount += lineTax;
@@ -520,7 +522,7 @@ async function processQuoteItems(items, { allowRental = false } = {}) {
 // A Special Project custom line's own fields (see lib/quoteLines.js). The
 // discount is taken off the line, unlike the reference-only discount on other
 // lines. Throws a user-facing error.
-function specialProjectCustomFields(item, unit_price) {
+function specialProjectCustomFields(item, unit_price, fx = null) {
   const name = String(item.description).trim();
   const positive = (v, label) => {
     const n = Number(v);
@@ -531,13 +533,13 @@ function specialProjectCustomFields(item, unit_price) {
   const blankPeriod = item.rent_period == null || String(item.rent_period).trim() === '';
   const rent_period = blankPeriod ? null : positive(item.rent_period, 'rent period');
   const rent_period_unit = rent_period == null ? null : (RENT_PERIOD_UNITS.includes(item.rent_period_unit) ? item.rent_period_unit : 'Day(s)');
-  const extended = parseFloat((unit_price * qty * (rent_period ?? 1)).toFixed(2));
+  const extended = docCurrency.amount(unit_price * qty * (rent_period ?? 1), fx);
 
   const entered = Number(item.discount || 0);
   if (!(entered >= 0)) throw new Error(`The discount on "${name}" can't be negative`);
   const isPercent = item.discount_type === 'percent' && entered > 0;
   if (isPercent && entered > 100) throw new Error(`The discount on "${name}" can't be more than 100%`);
-  const discount = parseFloat((isPercent ? extended * entered / 100 : entered).toFixed(2));
+  const discount = isPercent ? docCurrency.amount(extended * entered / 100, fx) : docCurrency.discountAmount(entered, fx);
   if (discount > extended) throw new Error(`The discount on "${name}" is more than its extended price`);
 
   return {
@@ -545,7 +547,7 @@ function specialProjectCustomFields(item, unit_price) {
     sku: String(item.item_no ?? '').trim().slice(0, 60) || null,
     sell_unit: String(item.uom ?? '').trim().slice(0, 30) || null,
     lineDisc: discount,
-    lineTotal: parseFloat((extended - discount).toFixed(2)),
+    lineTotal: docCurrency.amount(extended - discount, fx),
     discount_percent: isPercent ? entered : null,
     discount_applied: discount > 0 ? 1 : 0,
   };
@@ -568,7 +570,7 @@ function specialProjectCustomFields(item, unit_price) {
 // hour blocks), `unit_price` (the product's daily rate) deliberately does
 // NOT satisfy `unit_price * quantity === total` here, unlike every retail
 // quotation_items row — it's informational only.
-async function processRentalQuoteItems(items, branch_id, due_date, rate_plan = null) {
+async function processRentalQuoteItems(items, branch_id, due_date, rate_plan = null, fx = null) {
   if (!branch_id) throw new Error('A branch/location is required for a rental quote');
   if (!due_date) throw new Error('Due date is required for a rental quote');
 
@@ -585,8 +587,8 @@ async function processRentalQuoteItems(items, branch_id, due_date, rate_plan = n
   let subtotal = 0, tax_amount = 0;
   const processedItems = lines.map(line => {
     const p = line.product;
-    const estFee = line.isMandatory ? 0 : feeFor({ ...p, rate_plan }, line.quantity, now, due);
-    const lineTax = parseFloat((estFee * (p.tax_rate || 0) / 100).toFixed(2));
+    const estFee = line.isMandatory ? 0 : docCurrency.amount(feeFor({ ...p, rate_plan }, line.quantity, now, due), fx);
+    const lineTax = docCurrency.amount(estFee * (p.tax_rate || 0) / 100, fx);
     subtotal += estFee;
     tax_amount += lineTax;
     return {
@@ -642,7 +644,7 @@ async function holdSpecialProjectRentals(tx, quote, employeeId) {
       agreement_number, customer_id: quote.customer_id, employee_id: employeeId || quote.employee_id || null,
       branch_id: itemBranch, sales_branch_id, due_date: parent.rental_end,
       notes: `Special Project ${quote.quote_number} — rental ${parent.rental_start} to ${parent.rental_end}`, lines,
-      rate_plan: parent.rate_plan || null,
+      rate_plan: parent.rate_plan || null, fx: docCurrency.docFx(quote),
     });
     await tx.execute({ sql: 'UPDATE rental_agreements SET quotation_id = ? WHERE id = ?', args: [quote.id, agreementId] });
     // insertPendingAgreement inserts in `lines` order, which is `group` order.
@@ -807,8 +809,12 @@ router.post('/', async (req, res) => {
   try {
     const {
       customer_id, employee_id, branch_id, items, discount_amount, notes, valid_until, quote_type, due_date,
-      delivery_required, delivery_cost, delivery_address, pickup_required, pickup_cost, pickup_address, operator_required, operator_fee,
+      delivery_required, delivery_address, pickup_required, pickup_address, operator_required,
     } = req.body;
+    // Made out in another currency: today's rate, kept until the quote expires.
+    let fx;
+    try { fx = await docCurrency.currentFx(db, req.body.currency); } catch(e) { return res.status(400).json({ error: e.message }); }
+    const [delivery_cost, pickup_cost, operator_fee] = [req.body.delivery_cost, req.body.pickup_cost, req.body.operator_fee].map(n => docCurrency.amount(n, fx));
     if (!items || items.length === 0) return res.status(400).json({ error: 'No items in quotation' });
     const isRental = quote_type === 'rental';
     const ratePlan = isRental ? (req.body.rate_plan || null) : null;
@@ -833,11 +839,11 @@ router.post('/', async (req, res) => {
     let subtotal, tax_amount, processedItems;
     try {
       ({ subtotal, tax_amount, processedItems } = isRental
-        ? await processRentalQuoteItems(items, branch_id, due_date, ratePlan)
-        : await processQuoteItems(items, { allowRental: isSpecialProject }));
+        ? await processRentalQuoteItems(items, branch_id, due_date, ratePlan, fx)
+        : await processQuoteItems(items, { allowRental: isSpecialProject, fx }));
     } catch(e) { return res.status(400).json({ error: e.message }); }
-    let disc = parseFloat(discount_amount || 0);
-    if (!isRental) ({ discount: disc, tax_amount } = applyQuoteDiscount(processedItems, disc));
+    let disc = fx ? docCurrency.discountAmount(discount_amount, fx) : parseFloat(discount_amount || 0);
+    if (!isRental) ({ discount: disc, tax_amount } = applyQuoteDiscount(processedItems, disc, fx));
     const total = isRental
       ? rentalQuoteSummary({ subtotal, tax_amount, discount_amount: disc, delivery_required, delivery_cost, pickup_required, pickup_cost, operator_required, operator_fee, customer_type: await customerTypeOf(customer_id) }).total
       : parseFloat((subtotal - disc + tax_amount).toFixed(2));
@@ -851,13 +857,13 @@ router.post('/', async (req, res) => {
       // POST /transactions' quote_id handling).
       const result = await tx.execute({ sql: `INSERT INTO quotations
         (quote_number,customer_id,employee_id,original_employee_id,branch_id,subtotal,tax_amount,discount_amount,total,notes,valid_until,quote_type,due_date,
-         delivery_required,delivery_cost,delivery_address,pickup_required,pickup_cost,operator_required,operator_fee,pickup_address,rate_plan,po_number)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         delivery_required,delivery_cost,delivery_address,pickup_required,pickup_cost,operator_required,operator_fee,pickup_address,rate_plan,po_number,currency,exchange_rate)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         args: [quote_number, customer_id||null, employee_id||req.employee?.id||null, employee_id||req.employee?.id||null, branch_id||null, subtotal, tax_amount, disc, total, notes||null, retailValidUntil||null, isRental ? 'rental' : (isSpecialProject ? 'special_project' : 'retail'), isRental ? due_date : null,
           isRental && delivery_required ? 1 : 0, isRental && delivery_required ? parseFloat(delivery_cost||0) : 0, isRental && delivery_required ? (delivery_address||null) : null,
           isRental && pickup_required ? 1 : 0, isRental && pickup_required ? parseFloat(pickup_cost||0) : 0,
           isRental && operator_required ? 1 : 0, isRental && operator_required ? parseFloat(operator_fee||0) : 0,
-          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null] });
+          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
       const quoteId = Number(result.lastInsertRowid);
       if (isRental) {
         // No sources/branch-split concept for rentals — a rental quote only
@@ -923,8 +929,12 @@ router.put('/:id', async (req, res) => {
 
     const {
       customer_id, employee_id, branch_id: bodyBranchId, items, discount_amount, notes, valid_until, due_date,
-      delivery_required, delivery_cost, delivery_address, pickup_required, pickup_cost, pickup_address, operator_required, operator_fee,
+      delivery_required, delivery_address, pickup_required, pickup_address, operator_required,
     } = req.body;
+    // Keeps its locked rate unless the currency is changed or it had expired.
+    let fx;
+    try { fx = await docCurrency.editedQuoteFx(db, quote, req.body.currency); } catch(e) { return res.status(400).json({ error: e.message }); }
+    const [delivery_cost, pickup_cost, operator_fee] = [req.body.delivery_cost, req.body.pickup_cost, req.body.operator_fee].map(n => docCurrency.amount(n, fx));
     if (!items || items.length === 0) return res.status(400).json({ error: 'No items in quotation' });
     // A quote keeps the branch it was made at, whoever edits it (the form
     // only offers branches the editor can work at, so it used to drop a
@@ -940,11 +950,11 @@ router.put('/:id', async (req, res) => {
     let subtotal, tax_amount, processedItems;
     try {
       ({ subtotal, tax_amount, processedItems } = isRental
-        ? await processRentalQuoteItems(items, branch_id, due_date || quote.due_date, ratePlan)
-        : await processQuoteItems(items, { allowRental: quote.quote_type === 'special_project' }));
+        ? await processRentalQuoteItems(items, branch_id, due_date || quote.due_date, ratePlan, fx)
+        : await processQuoteItems(items, { allowRental: quote.quote_type === 'special_project', fx }));
     } catch(e) { return res.status(400).json({ error: e.message }); }
-    let disc = parseFloat(discount_amount || 0);
-    if (!isRental) ({ discount: disc, tax_amount } = applyQuoteDiscount(processedItems, disc));
+    let disc = fx ? docCurrency.discountAmount(discount_amount, fx) : parseFloat(discount_amount || 0);
+    if (!isRental) ({ discount: disc, tax_amount } = applyQuoteDiscount(processedItems, disc, fx));
     const total = isRental
       ? rentalQuoteSummary({ subtotal, tax_amount, discount_amount: disc, delivery_required, delivery_cost, pickup_required, pickup_cost, operator_required, operator_fee, customer_type: await customerTypeOf(customer_id) }).total
       : parseFloat((subtotal - disc + tax_amount).toFixed(2));
@@ -958,12 +968,12 @@ router.put('/:id', async (req, res) => {
         await tx.execute({ sql: 'UPDATE quotations SET credit_released_by = NULL, credit_released_at = NULL, credit_release_reason = NULL WHERE id = ?', args: [quote.id] });
       }
       await tx.execute({ sql: `UPDATE quotations SET customer_id=?, employee_id=?, branch_id=?, subtotal=?, tax_amount=?, discount_amount=?, total=?, notes=?, valid_until=?, due_date=?,
-        delivery_required=?, delivery_cost=?, delivery_address=?, pickup_required=?, pickup_cost=?, operator_required=?, operator_fee=?, pickup_address=?, rate_plan=?, po_number=? WHERE id=?`,
+        delivery_required=?, delivery_cost=?, delivery_address=?, pickup_required=?, pickup_cost=?, operator_required=?, operator_fee=?, pickup_address=?, rate_plan=?, po_number=?, currency=?, exchange_rate=? WHERE id=?`,
         args: [customer_id||null, employee_id||quote.employee_id||null, branch_id||null, subtotal, tax_amount, disc, total, notes||null, valid_until||null, isRental ? (due_date || quote.due_date) : null,
           isRental && delivery_required ? 1 : 0, isRental && delivery_required ? parseFloat(delivery_cost||0) : 0, isRental && delivery_required ? (delivery_address||null) : null,
           isRental && pickup_required ? 1 : 0, isRental && pickup_required ? parseFloat(pickup_cost||0) : 0,
           isRental && operator_required ? 1 : 0, isRental && operator_required ? parseFloat(operator_fee||0) : 0,
-          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, quote.id] });
+          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null, quote.id] });
       await tx.execute({ sql: 'DELETE FROM quotation_items WHERE quote_id = ?', args: [quote.id] });
       if (isRental) {
         for (const item of processedItems) {
@@ -1188,6 +1198,10 @@ router.post('/:id/convert', async (req, res) => {
       }
     }
 
+    // Its locked rate while it's valid, today's once it has expired.
+    let fx;
+    try { fx = await docCurrency.quoteFx(db, quote); } catch(e) { return res.status(400).json({ error: e.message }); }
+
     // ORDER BY id so parent lines precede their accessory children — required
     // for revalidateQuoteLines' parent_item_id -> lines-index remap below.
     const { rows: items } = await db.execute({ sql: 'SELECT * FROM quotation_items WHERE quote_id = ? ORDER BY id', args: [quote.id] });
@@ -1233,7 +1247,7 @@ router.post('/:id/convert', async (req, res) => {
           delivery_required: quote.delivery_required, delivery_cost: quote.delivery_cost, delivery_address: quote.delivery_address,
           pickup_required: quote.pickup_required, pickup_cost: quote.pickup_cost, pickup_address: quote.pickup_address,
           operator_required: quote.operator_required, operator_fee: quote.operator_fee,
-          discount_amount: quote.discount_amount, rate_plan: quote.rate_plan,
+          discount_amount: quote.discount_amount, rate_plan: quote.rate_plan, fx,
         });
         await tx.execute({ sql: 'UPDATE quotations SET status = ?, converted_to_agreement_id = ? WHERE id = ?', args: ['converted', agreementId, quote.id] });
         // A quote made from a CRM lead: the lead is won once it's a rental.
@@ -1272,7 +1286,7 @@ router.post('/:id/convert', async (req, res) => {
     const convTx = await db.transaction('write');
     let committed = false;
     try {
-      const result = await convTx.execute({ sql: 'INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,branch_id,subtotal,tax_amount,discount_amount,total,payment_method,status,amount_tendered,change_amount,notes,po_number) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,0,?,?)', args: [hold_number, quote.customer_id, employee_id||quote.employee_id||1, quote.original_employee_id||quote.employee_id||null, branch_id||quote.branch_id||null, quote.subtotal, quote.tax_amount, quote.discount_amount, quote.total, 'hold', 'hold', `Converted from quotation ${quote.quote_number}`, quote.po_number || null] });
+      const result = await convTx.execute({ sql: 'INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,branch_id,subtotal,tax_amount,discount_amount,total,payment_method,status,amount_tendered,change_amount,notes,po_number,currency,exchange_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?)', args: [hold_number, quote.customer_id, employee_id||quote.employee_id||1, quote.original_employee_id||quote.employee_id||null, branch_id||quote.branch_id||null, quote.subtotal, quote.tax_amount, quote.discount_amount, quote.total, 'hold', 'hold', `Converted from quotation ${quote.quote_number}`, quote.po_number || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
       const txId = Number(result.lastInsertRowid);
 
       for (const item of items) {
@@ -1280,7 +1294,7 @@ router.post('/:id/convert', async (req, res) => {
         // the sale doesn't touch the rental fleet's stock — the item itself
         // goes out through its rental agreement.
         const isRental = !!item.is_rental_line;
-        const sale = quoteLineForSale(item);
+        const sale = quoteLineForSale(item, quote);
         const name = isRental && !item.is_mandatory ? `${item.product_name} — ${holdNumbers[item.id]}` : sale.name;
         await convTx.execute({ sql: 'INSERT INTO transaction_items (transaction_id,product_id,product_name,sku,quantity,unit_price,discount_amount,tax_amount,total,serial_number,sell_unit,units_per,uom_id,is_comment,is_delivery) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', args: [txId, isRental ? null : item.product_id, name, isRental ? 'RENTAL' : (item.sku || ''), sale.quantity, sale.unit_price, sale.packed ? 0 : item.discount_amount, item.tax_amount, item.total, item.serial_number || null, isRental || sale.packed ? null : (item.sell_unit || null), isRental ? 1 : (item.units_per || 1), isRental ? null : (item.uom_id ?? null), item.is_comment ? 1 : 0, item.is_delivery ? 1 : 0] });
       }

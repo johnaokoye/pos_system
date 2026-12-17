@@ -114,7 +114,7 @@ Object.assign(App, {
                   <td><span class="badge-pill ${q.quote_type==='rental'?'badge-warning':'badge-info'}" style="font-size:10px">${q.quote_type==='rental'?'RENTAL':'RETAIL'}</span>${q.is_special_order ? ` <span class="badge-pill badge-purple" style="font-size:10px" title="Includes Q items — things Purchasing has to order">SPECIAL ORDER</span>` : ''}</td>
                   <td>${q.customer_name || '<em style="color:#999">No Customer</em>'}</td>
                   <td>${q.employee_name||'-'}${reassigned ? ` <span class="badge-pill badge-info" style="font-size:10px" title="Sale credited to ${q.original_employee_name}">↪ reassigned</span>` : ''}</td>
-                  <td class="fw-600">${this.fmt(q.total)}</td>
+                  <td class="fw-600">${this._docMoney(q.total, q)}</td>
                   <td>${q.quote_type==='rental' ? (q.due_date ? this.fmtDate(q.due_date) : '-') : (q.valid_until ? this.fmtDate(q.valid_until) : '-')}</td>
                   <td><span class="badge-pill ${statusColor[q.status]||'badge-info'}">${q.status}</span></td>
                   <td>${q.quote_type==='rental'
@@ -296,7 +296,7 @@ Object.assign(App, {
         <td>${p.customer_name ? esc(p.customer_name) : '<em style="color:#999">No Customer</em>'}</td>
         <td>${esc(p.employee_name) || '-'}</td>
         <td style="font-size:12px;color:var(--text-muted)">${esc(p.branch_name) || '—'}</td>
-        <td class="fw-600">${this.fmt(p.total)}</td>
+        <td class="fw-600">${this._docMoney(p.total, p)}</td>
         <td><span class="badge-pill ${this._spStatusBadge[p.status]||'badge-info'}">${this._spStatusLabels[p.status]||p.status}</span></td>
         <td>${this._spRentalCountsHtml(p)}</td>
         <td>${p.converted_tx_number ? `<a href="#" style="font-family:monospace;font-size:12px;color:var(--primary);text-decoration:none;font-weight:600" onclick="event.preventDefault();App.viewTransaction(${p.converted_to_tx})">${p.converted_tx_number}</a>` : '<span style="color:var(--text-muted)">—</span>'}</td>
@@ -422,7 +422,7 @@ Object.assign(App, {
         <td><span class="badge-pill ${isSP?'badge-danger':'badge-info'}" style="font-size:10px">${isSP?'SPECIAL PROJECT':'RETAIL'}</span></td>
         <td>${o.customer_name || '<em style="color:#999">No Customer</em>'}</td>
         <td>${o.employee_name||'-'}</td>
-        <td class="fw-600">${this.fmt(o.total)}</td>
+        <td class="fw-600">${this._docMoney(o.total, o)}</td>
         <td>${o.valid_until ? this.fmtDate(o.valid_until) : '-'}</td>
         <td>${statusHtml}</td>
         <td>${o.converted_tx_number ? `<a href="#" style="font-family:monospace;font-size:12px;color:var(--primary);text-decoration:none;font-weight:600" onclick="event.preventDefault();App.viewTransaction(${o.converted_to_tx})">${o.converted_tx_number}</a>` : '<span style="color:var(--text-muted)">—</span>'}</td>
@@ -561,6 +561,10 @@ Object.assign(App, {
     this._spRentalAvail = null;
     const q = editId ? await this.api('GET', `/quotations/${editId}`) : null;
     if (editId) prefill = null;
+    // Money on the form is typed in the quote's currency. It keeps the rate it
+    // was quoted at; an expired one is re-quoted at today's (lib/docCurrency.js).
+    this._quoteOwnFx = q && !this._quoteStillValid(q.valid_until) ? this._currencyFx(q.currency) : this._docFxOf(q);
+    this._quoteFx = this._quoteOwnFx;
     this._quoteLeadId = prefill?.lead_id || null;
     const quoteCustomer = q?.customer_id ? await this._customerById(q.customer_id) : (prefill?.customer || null);
     const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0,10);
@@ -602,7 +606,11 @@ Object.assign(App, {
             </div>
             <div class="form-group" id="qt-duedate-group" style="display:none"><label>Due Date *</label><input id="qt-duedate" type="date" value="${q&&q.due_date?String(q.due_date).slice(0,10):(prefill?.due_date||tomorrow)}" oninput="App._refreshQuoteRatePlan()"></div>
             <div id="qt-rateplan-group" style="display:none;flex:1">${this._ratePlanSelectHtml('qt-rateplan', 'App._refreshQuoteRatePlan()', q && q.rate_plan)}</div>
-            <div class="form-group"><label>Discount ($)</label><input id="qt-disc" type="number" step="0.01" value="${q?q.discount_amount:0}" oninput="App.calcQuoteTotal()"></div>
+            ${this._hasAltCurrency() || this._quoteFx ? `<div class="form-group" style="flex:0 0 190px"><label>Currency</label>
+              <select id="qt-currency" onchange="App._setQuoteCurrency(this.value)">${this._currencyOptions(this._quoteFx?.currency)}</select>
+              <p id="qt-rate-note" style="font-size:11px;color:var(--text-muted);margin:4px 0 0">${this._quoteRateNote()}</p>
+            </div>` : ''}
+            <div class="form-group"><label>Discount ($)</label><input id="qt-disc" type="number" step="0.01" value="${q?this._qIn(q.discount_amount):0}" oninput="App.calcQuoteTotal()"></div>
           </div>
           <div class="input-row">
             <div class="form-group" id="qt-po-group" style="flex:0 0 220px"><label>Customer P.O. #</label><input id="qt-po" value="${this.escapeAttr(q&&q.po_number)}" placeholder="Optional — prints on the invoice"></div>
@@ -637,7 +645,7 @@ Object.assign(App, {
               </label>
             </div>
             <div id="qt-delivery-fields" style="display:${q&&q.delivery_required?'block':'none'}">
-              <div class="form-group" style="max-width:220px"><label style="font-size:11px">Delivery Cost</label><input type="number" id="qt-delivery-cost" oninput="App.calcQuoteTotal()" value="${q&&q.delivery_cost||0}" min="0" step="0.01"></div>
+              <div class="form-group" style="max-width:220px"><label style="font-size:11px">Delivery Cost</label><input type="number" id="qt-delivery-cost" oninput="App.calcQuoteTotal()" value="${this._qIn(q&&q.delivery_cost||0)}" min="0" step="0.01"></div>
               <div class="form-group"><label style="font-size:11px">Delivery Address *</label><textarea id="qt-delivery-address" rows="2" placeholder="Required — ask the customer where it's going, even if it's their own address">${this.escapeAttr(q&&q.delivery_address)}</textarea></div>
             </div>
             <div class="form-group">
@@ -647,7 +655,7 @@ Object.assign(App, {
               </label>
             </div>
             <div id="qt-pickup-fields" style="display:${q&&q.pickup_required?'block':'none'}">
-              <div class="form-group" style="max-width:220px"><label style="font-size:11px">Pickup Cost</label><input type="number" id="qt-pickup-cost" oninput="App.calcQuoteTotal()" value="${q&&q.pickup_cost||0}" min="0" step="0.01"></div>
+              <div class="form-group" style="max-width:220px"><label style="font-size:11px">Pickup Cost</label><input type="number" id="qt-pickup-cost" oninput="App.calcQuoteTotal()" value="${this._qIn(q&&q.pickup_cost||0)}" min="0" step="0.01"></div>
               <div class="form-group"><label style="font-size:11px">Pickup Address *<a href="#" style="font-weight:400;text-transform:none;color:var(--primary);margin-left:6px" onclick="event.preventDefault();const d=document.getElementById('qt-delivery-address');if(!document.getElementById('qt-delivery')?.checked||!d||!d.value.trim()){App.alert('Tick Delivery required and enter the delivery address first','warning');return;}document.getElementById('qt-pickup-address').value=d.value">same as delivery address</a></label><textarea id="qt-pickup-address" rows="2" placeholder="Required — ask the customer where it's being collected from, even if it's their own address">${this.escapeAttr(q&&q.pickup_address)}</textarea></div>
             </div>
             <div class="form-group">
@@ -657,7 +665,7 @@ Object.assign(App, {
               </label>
             </div>
             <div id="qt-operator-fields" class="form-group" style="display:${q&&q.operator_required?'block':'none'};max-width:220px">
-              <label style="font-size:11px">Operator Fee</label><input type="number" id="qt-operator-fee" oninput="App.calcQuoteTotal()" value="${q&&q.operator_fee||0}" min="0" step="0.01">
+              <label style="font-size:11px">Operator Fee</label><input type="number" id="qt-operator-fee" oninput="App.calcQuoteTotal()" value="${this._qIn(q&&q.operator_fee||0)}" min="0" step="0.01">
             </div>
           </div>
           <div style="text-align:right;font-size:15px;font-weight:700">Total: <span id="qt-total">$0.00</span></div>
@@ -860,7 +868,7 @@ Object.assign(App, {
     // snapshot — shown as-is rather than re-looked-up against the current
     // catalog (a product's price/name may have moved on since the quote was
     // written), matching how prices elsewhere on this form are snapshots.
-    const prefillLabel = prefill && prefill.product_id ? `${prefill.product_name} (${this.fmt(prefill.unit_price)})` : '';
+    const prefillLabel = prefill && prefill.product_id ? `${prefill.product_name} (${this._qFmt(prefill.unit_price)})` : '';
     const div = document.createElement('div');
     div.className = 'po-receive-row qt-row-labelled';
     div.id = `qt-item-${idx}`;
@@ -876,9 +884,9 @@ Object.assign(App, {
       ${f('Serial #', `<input id="qti-sn-${idx}" type="text" value="${this.escapeAttr(prefill&&prefill.serial_number||'')}" style="width:130px;${prefill&&prefill.serial_number?'':'display:none'}" title="Serial number recorded on this SN line">`)}
       ${f('Unit', this._quoteUnitSelectHtml(idx, prefill))}
       ${f('Qty', `<input id="qti-qty-${idx}" type="number" min="0" step="any" value="${prefill?prefill.quantity:1}" style="width:70px" ${prefill&&prefill.serial_number?'readonly':''} oninput="App.calcQuoteTotal();App.checkQuoteItemStock(${idx})">`)}
-      ${isSP ? f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:90px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`) : ''}
-      ${f('Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
-      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:80px" title="Discount given on this line — recorded for reference, doesn't change the price above">`)}
+      ${isSP ? f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?this._qCostIn(prefill.unit_cost):''}" style="width:90px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`) : ''}
+      ${f('Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?this._qIn(prefill.unit_price):''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount?this._qIn(prefill.discount_amount):''}" style="width:80px" title="Discount given on this line — recorded for reference, doesn't change the price above">`)}
       ${isSP ? `<span id="qti-margin-${idx}" class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>` : ''}
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();const a=document.getElementById('qt-alloc-${idx}');if(a)a.remove();App.calcQuoteTotal()">✕</button>`;
     container.appendChild(div);
@@ -904,7 +912,7 @@ Object.assign(App, {
     dd.innerHTML = matches.length ? matches.slice(0, 50).map(p => `
       <div class="nav-item" style="padding:8px 10px;cursor:pointer;color:var(--text)" onclick="App._selectQuoteItemOption(${idx},${p.id})">
         <strong>${p.name}${p.is_rental?' [Rental]':''}</strong>
-        <div style="font-size:11px;color:var(--text-muted)">${this.fmt(p.price)}${p.sku ? ' · ' + p.sku : ''}</div>
+        <div style="font-size:11px;color:var(--text-muted)">${this._qFmt(p.price)}${p.sku ? ' · ' + p.sku : ''}</div>
       </div>`).join('') : `<div style="padding:10px;color:var(--text-muted);font-size:13px">No products found</div>`;
     dd.style.display = '';
   },
@@ -916,7 +924,7 @@ Object.assign(App, {
     const searchEl = document.getElementById(`qti-prod-search-${idx}`);
     const dd = document.getElementById(`qti-prod-dd-${idx}`);
     if (hidden) hidden.value = productId;
-    if (searchEl) searchEl.value = `${p.name}${p.is_rental?' [Rental]':''} (${this.fmt(p.price)})`;
+    if (searchEl) searchEl.value = `${p.name}${p.is_rental?' [Rental]':''} (${this._qFmt(p.price)})`;
     if (dd) dd.style.display = 'none';
     // SN line: reveal the serial field and pin qty to 1 (one serial per line).
     const isSN = this._isSerialNumberProduct(p);
@@ -937,7 +945,7 @@ Object.assign(App, {
       if (branchPrice != null) price = branchPrice;
     }
     const priceInp = document.getElementById(`qti-price-${idx}`);
-    if (priceInp) priceInp.value = price;
+    if (priceInp) priceInp.value = this._qIn(price);
     // An item with alternate units asks which one to quote it in (lib/units.js).
     const choice = isSN ? null : await this._pickUnit(p);
     this._refreshQuoteUnitSelect(idx, p, price, choice);
@@ -946,7 +954,7 @@ Object.assign(App, {
     this.checkQuoteItemStock(idx);
     if (this._quoteType === 'special_project') {
       const costInput = document.getElementById(`qti-cost-${idx}`);
-      if (costInput && !costInput.value) costInput.value = p.cost || 0;
+      if (costInput && !costInput.value) costInput.value = this._qCostIn(p.cost || 0);
       this._updateQuoteItemMargin(idx);
     }
   },
@@ -987,9 +995,9 @@ Object.assign(App, {
       ${f('Rate', `<select id="qti-rplan-${idx}" style="width:135px" title="Rate — Automatic uses the rate the rental length earns" onchange="App._quoteRentalEstimate(${idx})" onfocus="App._refreshQuoteRentalLinePlan(${idx})">
         ${[['', 'Rate: Automatic'], ['daily', 'Daily rate'], ['weekly', 'Weekly rate'], ['monthly', 'Monthly rate']].map(([v, l]) => `<option value="${v}" ${(prefill && prefill.rate_plan || '') === v ? 'selected' : ''}>${l}</option>`).join('')}
       </select>`)}
-      ${f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:75px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`)}
-      ${f('Price / Unit', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" data-auto="${prefill?'0':'1'}" style="width:85px" title="Price per unit for the whole rental period" oninput="this.dataset.auto='0';App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
-      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:70px" title="Discount given on this line — recorded for reference, doesn't change the price">`)}
+      ${f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?this._qCostIn(prefill.unit_cost):''}" style="width:75px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Price / Unit', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?this._qIn(prefill.unit_price):''}" data-auto="${prefill?'0':'1'}" style="width:85px" title="Price per unit for the whole rental period" oninput="this.dataset.auto='0';App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount?this._qIn(prefill.discount_amount):''}" style="width:70px" title="Discount given on this line — recorded for reference, doesn't change the price">`)}
       <span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap" class="qt-note"></span>
       <button class="btn btn-sm btn-danger" title="Remove this rental item" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>
       <div id="qti-rinfo-${idx}" style="flex-basis:100%;font-size:11px;color:var(--text-muted);padding-left:4px"></div>`;
@@ -1095,7 +1103,7 @@ Object.assign(App, {
   _spRentalOptionHtml(idx, p, a, avail) {
     const esc = v => this.escapeAttr(v == null ? '' : String(v));
     const rates = [['day', p.rental_rate], ['wk', p.rental_weekly_rate], ['mo', p.rental_monthly_rate], ['hr', p.rental_hourly_rate]]
-      .filter(([, v]) => Number(v) > 0).map(([u, v]) => `${this.fmt(v)}/${u}`).join(' · ') || 'no rate set';
+      .filter(([, v]) => Number(v) > 0).map(([u, v]) => `${this._qFmt(v)}/${u}`).join(' · ') || 'no rate set';
     const details = [p.sku, p.model_number && `Model ${p.model_number}`, p.size, p.category_name,
       p.rental_classification === 'equipment' ? 'Equipment' : 'Tool', p.is_accessory ? 'Accessory' : null,
       !avail?.branchId && p.assigned_branch_name ? p.assigned_branch_name : null].filter(Boolean).map(esc).join(' · ');
@@ -1175,9 +1183,9 @@ Object.assign(App, {
       });
     } catch(e) { info.innerHTML = `<span style="color:var(--danger)">${e.message}</span>`; return; }
     const price = document.getElementById(`qti-price-${idx}`);
-    if (price && (price.dataset.auto === '1' || price.value === '')) { price.value = est.unit_price; price.dataset.auto = '1'; }
+    if (price && (price.dataset.auto === '1' || price.value === '')) { price.value = this._qIn(est.unit_price); price.dataset.auto = '1'; }
     const cost = document.getElementById(`qti-cost-${idx}`);
-    if (cost && cost.value === '' && est.cost != null) cost.value = est.cost;
+    if (cost && cost.value === '' && est.cost != null) cost.value = this._qCostIn(est.cost);
     const lineAvail = await this._spRentalAvailability(false, branch_id || '');
     const here = lineAvail?.branchName ? `at ${this.escapeAttr(lineAvail.branchName)}` : 'at this branch';
     let availText = est.available == null ? 'choose a location to check availability'
@@ -1194,7 +1202,7 @@ Object.assign(App, {
       const there = this._spElsewhereText(a);
       if (there) availText += ` · free elsewhere: ${there}`;
     }
-    info.innerHTML = `${est.days} day${est.days === 1 ? '' : 's'}${rate_plan ? ` · ${this._ratePlanLabel(rate_plan).toLowerCase()}` : ''} · catalog rate ${this.fmt(est.fee)} for ${quantity} · ${availText}${planKept ? '' : ' · <span style="color:var(--warning, #d97706)">rate set back to Automatic — the period is too short for it</span>'}`;
+    info.innerHTML = `${est.days} day${est.days === 1 ? '' : 's'}${rate_plan ? ` · ${this._ratePlanLabel(rate_plan).toLowerCase()}` : ''} · catalog rate ${this._qFmt(est.fee)} for ${quantity} · ${availText}${planKept ? '' : ' · <span style="color:var(--warning, #d97706)">rate set back to Automatic — the period is too short for it</span>'}`;
     this.calcQuoteTotal();
     this._updateQuoteItemMargin(idx);
   },
@@ -1232,9 +1240,9 @@ Object.assign(App, {
     div.innerHTML = `
       ${f(isQ ? 'Item to Order' : 'Description', `<input id="qti-desc-${idx}" style="width:100%" placeholder="${isSP && !isQ ? 'e.g. Labour, Chainsaw rental, Equipment operator' : 'Item to order — description'}" value="${prefill?this.escapeAttr(prefill.product_name):''}" data-pr-id="${prefill&&prefill.purchase_request_id||''}" data-q-item="${isSP && isQ ? '1' : ''}">`, 'flex:2;min-width:180px')}
       ${f('Qty', `<input id="qti-qty-${idx}" type="number" min="1" value="${prefill?prefill.quantity:1}" style="width:70px" oninput="App.calcQuoteTotal()">`)}
-      ${isSP ? f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?prefill.unit_cost:''}" style="width:90px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`) : ''}
-      ${f('Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?prefill.unit_price:''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
-      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount||''}" style="width:80px" title="Discount given on this line — recorded for reference, doesn't change the price above">`)}
+      ${isSP ? f('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${prefill&&prefill.unit_cost!=null?this._qCostIn(prefill.unit_cost):''}" style="width:90px" title="Informational only — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`) : ''}
+      ${f('Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${prefill?this._qIn(prefill.unit_price):''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${f('Discount', `<input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${prefill&&prefill.discount_amount?this._qIn(prefill.discount_amount):''}" style="width:80px" title="Discount given on this line — recorded for reference, doesn't change the price above">`)}
       ${isSP ? `<span id="qti-margin-${idx}" class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap"></span>` : ''}${isQ ? qBadge : ''}
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>`;
     container.appendChild(div);
@@ -1249,7 +1257,7 @@ Object.assign(App, {
     const field = (label, html, style = '') => `<label style="display:flex;flex-direction:column;gap:2px;font-size:11px;color:var(--text-muted);margin:0;${style}">${label}${html}</label>`;
     const val = v => v == null ? '' : this.escapeAttr(String(v));
     const isPct = p?.discount_percent != null;
-    const discVal = isPct ? p.discount_percent : (p?.discount_amount || '');
+    const discVal = isPct ? p.discount_percent : (p?.discount_amount ? this._qIn(p.discount_amount) : '');
     const units = ['Hour(s)', 'Day(s)', 'Week(s)', 'Month(s)'];
     const unit = p?.rent_period_unit || 'Day(s)';
     return `
@@ -1260,8 +1268,8 @@ Object.assign(App, {
       ${field('Quantity', `<input id="qti-qty-${idx}" type="number" min="0" step="any" value="${p ? p.quantity : 1}" style="width:80px" oninput="App.calcQuoteTotal()">`)}
       ${field('U.O.M', `<input id="qti-uom-${idx}" value="${val(p?.sell_unit)}" maxlength="30" style="width:60px">`)}
       ${field('Rent Period', `<span style="display:flex;gap:4px"><input id="qti-period-${idx}" type="number" min="0" step="any" value="${val(p?.rent_period)}" style="width:70px" title="Leave blank for a line that isn't charged by time" oninput="App.calcQuoteTotal()"><select id="qti-period-unit-${idx}" style="width:auto">${units.map(u => `<option${u === unit ? ' selected' : ''}>${u}</option>`).join('')}</select></span>`)}
-      ${field('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${val(p?.unit_cost)}" style="width:85px" title="Informational only, per unit and period — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`)}
-      ${field('Unit Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${p ? p.unit_price : ''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
+      ${field('Cost', `<input id="qti-cost-${idx}" type="number" step="0.01" value="${val(this._qCostIn(p?.unit_cost))}" style="width:85px" title="Informational only, per unit and period — doesn't affect the total" oninput="App._updateQuoteItemMargin(${idx})">`)}
+      ${field('Unit Price', `<input id="qti-price-${idx}" type="number" step="0.01" value="${p ? this._qIn(p.unit_price) : ''}" style="width:90px" oninput="App.calcQuoteTotal();App._updateQuoteItemMargin(${idx})">`)}
       ${field('Discount', `<span style="display:flex;gap:4px"><input id="qti-disc-${idx}" type="number" min="0" step="0.01" value="${discVal}" style="width:80px" title="Taken off this line's extended price" oninput="App.calcQuoteTotal()"><select id="qti-disc-type-${idx}" style="width:auto" onchange="App.calcQuoteTotal()"><option value="amount"${isPct ? '' : ' selected'}>$</option><option value="percent"${isPct ? ' selected' : ''}>%</option></select></span>`)}
       ${field('Extended Price', `<strong id="qti-ext-${idx}" style="font-size:13px;color:var(--text);white-space:nowrap;padding:6px 0"></strong>`)}
       <span id="qti-margin-${idx}" style="font-size:11px;color:var(--text-muted);white-space:nowrap;padding-bottom:8px"></span>`;
@@ -1285,7 +1293,7 @@ Object.assign(App, {
       <span class="badge-pill badge-teal" style="flex-shrink:0" title="Delivery charge — taxed at the store rate">Delivery</span>
       ${this._qtField('Description', `<input id="qti-desc-${idx}" style="width:100%" placeholder="Description, e.g. Delivery to Montego Bay" value="${this.escapeAttr(prefill ? prefill.product_name : 'Delivery')}">`, 'flex:2;min-width:180px')}
       <input id="qti-qty-${idx}" type="hidden" value="1">
-      ${this._qtField('Price (before tax)', `<input id="qti-price-${idx}" type="number" min="0" step="0.01" value="${prefill ? prefill.unit_price : ''}" style="width:110px" title="Price before tax — tax is added on top" oninput="App.calcQuoteTotal()">`)}
+      ${this._qtField('Price (before tax)', `<input id="qti-price-${idx}" type="number" min="0" step="0.01" value="${prefill ? this._qIn(prefill.unit_price) : ''}" style="width:110px" title="Price before tax — tax is added on top" oninput="App.calcQuoteTotal()">`)}
       <span class="qt-note" style="font-size:11px;color:var(--text-muted);white-space:nowrap">+ tax ${rate}%</span>
       <button class="btn btn-sm btn-danger" onclick="document.getElementById('qt-item-${idx}').remove();App.calcQuoteTotal()">✕</button>`;
     document.getElementById('qt-items').appendChild(div);
@@ -1450,7 +1458,7 @@ Object.assign(App, {
     accEl.innerHTML = `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--border);font-size:12px">
       ${accessories.map(a => a.is_mandatory
         ? `<div style="color:var(--text-muted)">✓ Includes ${a.name} <span style="font-size:11px">(mandatory, no charge)</span></div>`
-        : `<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" class="rql-acc-${idx}" value="${a.accessory_product_id}" ${preselect&&preselect.includes(String(a.accessory_product_id))?'checked':''} style="width:auto"> ${a.name} <span style="color:var(--text-muted)">(+${this.fmt(a.rental_rate)}/day)</span></label>`
+        : `<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" class="rql-acc-${idx}" value="${a.accessory_product_id}" ${preselect&&preselect.includes(String(a.accessory_product_id))?'checked':''} style="width:auto"> ${a.name} <span style="color:var(--text-muted)">(+${this._qFmt(a.rental_rate)}/day)</span></label>`
       ).join('')}
     </div>`;
     if (wrap) delete wrap.dataset.preselect;
@@ -1518,7 +1526,7 @@ Object.assign(App, {
       if (!prodSel) continue;
       const productId = parseInt(prodSel.value);
       const branchPrice = productId && branchMap[productId]?.price;
-      if (branchPrice != null) { document.getElementById(`qti-price-${idx}`).value = branchPrice; this.calcQuoteTotal(); }
+      if (branchPrice != null) { document.getElementById(`qti-price-${idx}`).value = this._qIn(branchPrice); this.calcQuoteTotal(); }
       await this.checkQuoteItemStock(idx);
     }
   },
@@ -1578,9 +1586,9 @@ Object.assign(App, {
       const branchUnits = branchId ? (await this.getBranchStock(branchId))[p.id]?.units : null;
       price = branchUnits?.find(u => u.unit_id === choice.uom_id)?.price ?? choice.price;
     }
-    priceInp.value = price;
+    priceInp.value = this._qIn(price);
     const costInp = document.getElementById(`qti-cost-${idx}`);
-    if (costInp) costInp.value = ((p.cost || 0) * (choice?.factor || 1)).toFixed(2);
+    if (costInp) costInp.value = this._fxCost((p.cost || 0) * (choice?.factor || 1), this._quoteFx).toFixed(2);
     const qtyInp = document.getElementById(`qti-qty-${idx}`);
     if (qtyInp && !choice?.allow_decimal && !Number.isInteger(Number(qtyInp.value))) qtyInp.value = Math.max(1, Math.round(Number(qtyInp.value) || 1));
     this.calcQuoteTotal();
@@ -1680,13 +1688,14 @@ Object.assign(App, {
 
   calcQuoteTotal() {
     const el = document.getElementById('qt-total');
+    const money = n => this._quoteFx ? `${this._quoteFx.currency} ${this._n2(n)}` : this.fmt(n);
     if (this._quoteType === 'rental') {
       // Rental fees (and the deposit that mirrors them) are computed
       // server-side (nonlinear month/week/day/hour billing) — only the
       // flat service fees can be shown live here.
       const fee = (box, input) => document.getElementById(box)?.checked ? (parseFloat(document.getElementById(input)?.value) || 0) : 0;
       const services = fee('qt-delivery', 'qt-delivery-cost') + fee('qt-pickup', 'qt-pickup-cost') + fee('qt-operator', 'qt-operator-fee');
-      if (el) el.textContent = services > 0 ? `${this.fmt(services)} services + rental fees, tax & deposit (calculated on save)` : 'Estimated at save';
+      if (el) el.textContent = services > 0 ? `${money(services)} services + rental fees, tax & deposit (calculated on save)` : 'Estimated at save';
       return;
     }
     let subtotal = 0;
@@ -1701,10 +1710,10 @@ Object.assign(App, {
       const discEntered = parseFloat(document.getElementById(`qti-disc-${idx}`)?.value) || 0;
       const lineDisc = parseFloat((document.getElementById(`qti-disc-type-${idx}`)?.value === 'percent' ? parseFloat(extended.toFixed(2)) * discEntered / 100 : discEntered).toFixed(2));
       subtotal += extended - lineDisc;
-      extEl.innerHTML = `${this.fmt(extended)}${lineDisc > 0 ? ` <span style="font-weight:400;color:var(--text-muted)">net ${this.fmt(extended - lineDisc)}</span>` : ''}`;
+      extEl.innerHTML = `${money(extended)}${lineDisc > 0 ? ` <span style="font-weight:400;color:var(--text-muted)">net ${money(extended - lineDisc)}</span>` : ''}`;
     });
     const disc = parseFloat(document.getElementById('qt-disc')?.value) || 0;
-    if (el) el.textContent = this.fmt(Math.max(0, subtotal - disc));
+    if (el) el.textContent = money(Math.max(0, subtotal - disc));
   },
 
   // Rental quote Rate picker: tiers the quoted length earns for the items on it.
@@ -1724,7 +1733,7 @@ Object.assign(App, {
   async saveQuote() {
     const customer_id = document.getElementById('qt-cust').value;
     const branch_id = document.getElementById('qt-branch').value;
-    const discount_amount = parseFloat(document.getElementById('qt-disc').value) || 0;
+    const discount_amount = this._qOut(document.getElementById('qt-disc'));
     const notes = document.getElementById('qt-notes').value;
 
     if (this._quoteType === 'rental') {
@@ -1756,16 +1765,16 @@ Object.assign(App, {
       }
       try {
         const payload = {
-          customer_id: customer_id||null, branch_id: branch_id||null, quote_type: 'rental', due_date, discount_amount, notes, items,
+          customer_id: customer_id||null, branch_id: branch_id||null, quote_type: 'rental', currency: this._quoteFx?.currency || '', due_date, discount_amount, notes, items,
           rate_plan: document.getElementById('qt-rateplan')?.value || null,
           delivery_required: deliveryRequired ? 1 : 0,
-          delivery_cost: deliveryRequired ? parseFloat(document.getElementById('qt-delivery-cost').value) || 0 : 0,
+          delivery_cost: deliveryRequired ? this._qOut(document.getElementById('qt-delivery-cost')) : 0,
           delivery_address: deliveryRequired ? (document.getElementById('qt-delivery-address')?.value.trim() || null) : null,
           pickup_required: pickupRequired ? 1 : 0,
-          pickup_cost: pickupRequired ? parseFloat(document.getElementById('qt-pickup-cost').value) || 0 : 0,
+          pickup_cost: pickupRequired ? this._qOut(document.getElementById('qt-pickup-cost')) : 0,
           pickup_address: pickupRequired ? document.getElementById('qt-pickup-address').value.trim() : null,
           operator_required: operatorRequired ? 1 : 0,
-          operator_fee: operatorRequired ? parseFloat(document.getElementById('qt-operator-fee').value) || 0 : 0,
+          operator_fee: operatorRequired ? this._qOut(document.getElementById('qt-operator-fee')) : 0,
         };
         // Only on create — whoever creates the quote is the assignee. Never
         // sent on edit, so editing someone else's quote (e.g. a manager
@@ -1801,7 +1810,7 @@ Object.assign(App, {
       if (row.dataset.delivery === '1') {
         const priceVal = document.getElementById(`qti-price-${idx}`)?.value;
         if (priceVal === '' && !deliveryErr) deliveryErr = 'Enter a price (before tax) for the delivery line';
-        items.push({ is_delivery: 1, description: document.getElementById(`qti-desc-${idx}`)?.value.trim() || 'Delivery', unit_price: parseFloat(priceVal) || 0, quantity: 1 });
+        items.push({ is_delivery: 1, description: document.getElementById(`qti-desc-${idx}`)?.value.trim() || 'Delivery', unit_price: this._qOut(document.getElementById(`qti-price-${idx}`)), quantity: 1 });
         return;
       }
       if (row.dataset.rental === '1') {
@@ -1816,18 +1825,19 @@ Object.assign(App, {
           rental_end: document.getElementById(`qti-rend-${idx}`).value,
           rate_plan: document.getElementById(`qti-rplan-${idx}`)?.value || null,
           rental_branch_id: (() => { const b = document.getElementById(`qti-rbranch-${idx}`)?.value; return b && b !== (document.getElementById('qt-branch')?.value || '') ? Number(b) : null; })(),
-          unit_price: priceVal === '' ? null : parseFloat(priceVal),
-          unit_cost: costVal === '' || costVal == null ? undefined : parseFloat(costVal),
-          discount: parseFloat(document.getElementById(`qti-disc-${idx}`)?.value) || 0,
+          unit_price: priceVal === '' ? null : this._qOut(document.getElementById(`qti-price-${idx}`)),
+          unit_cost: costVal === '' || costVal == null ? undefined : this._qOut(document.getElementById(`qti-cost-${idx}`)),
+          discount: this._qOut(document.getElementById(`qti-disc-${idx}`)),
         });
         return;
       }
       // Part quantities for a measured unit (yards, kg — lib/units.js).
       const quantity = Math.round((Number(document.getElementById(`qti-qty-${idx}`).value) || 1) * 1000) / 1000;
-      const unit_price = parseFloat(document.getElementById(`qti-price-${idx}`).value) || 0;
-      const discount = parseFloat(document.getElementById(`qti-disc-${idx}`)?.value) || 0;
+      const unit_price = this._qOut(document.getElementById(`qti-price-${idx}`));
+      const discInp = document.getElementById(`qti-disc-${idx}`);
+      const discount = document.getElementById(`qti-disc-type-${idx}`)?.value === 'percent' ? parseFloat(discInp?.value) || 0 : this._qOut(discInp);
       const costInp = document.getElementById(`qti-cost-${idx}`);
-      const unit_cost = costInp && costInp.value !== '' ? parseFloat(costInp.value) : undefined;
+      const unit_cost = costInp && costInp.value !== '' ? this._qOut(costInp) : undefined;
       const prodSel = document.getElementById(`qti-prod-${idx}`);
       if (prodSel) {
         if (!prodSel.value) return;
@@ -1885,7 +1895,7 @@ Object.assign(App, {
     if (!items.length) { this.alert('Add at least one item', 'error'); return; }
     const isSpecialProject = this._quoteType === 'special_project';
     try {
-      const payload = { customer_id: customer_id||null, branch_id: branch_id||null, discount_amount, notes, valid_until: valid_until||null, po_number: document.getElementById('qt-po')?.value.trim() || null, items };
+      const payload = { customer_id: customer_id||null, branch_id: branch_id||null, currency: this._quoteFx?.currency || '', discount_amount, notes, valid_until: valid_until||null, po_number: document.getElementById('qt-po')?.value.trim() || null, items };
       // Only on create — see the matching comment on the rental branch above.
       if (!this._editingQuoteId) payload.employee_id = this.currentUser.id;
       if (!this._editingQuoteId && this._quoteLeadId) payload.lead_id = this._quoteLeadId;
@@ -1980,6 +1990,7 @@ Object.assign(App, {
       this.api('GET', `/quotations/${id}`),
       this.api('GET', `/quotations/${id}/attachments`).catch(() => []),
     ]);
+    this._inCurrencyOf(q, () => {
     const isRental = q.quote_type === 'rental';
     const isSpecialProject = q.quote_type === 'special_project';
     const lineDiscounts = q.items.reduce((sum, i) => sum + (i.discount_applied ? parseFloat(i.discount_amount) || 0 : 0), 0);
@@ -2075,13 +2086,13 @@ Object.assign(App, {
               ${q.pickup_required ? row('Pickup', this.fmt(sm.pickup)) : ''}
               ${q.operator_required ? row('Operator', this.fmt(sm.operator)) : ''}
               ${row('Refundable Deposit', sm.deposit_waived ? (sm.deposit_waived_reason === 'credit' ? 'Not required (credit account)' : 'Waived (operator)') : this.fmt(sm.deposit))}
-              <div style="display:flex;justify-content:space-between;border-top:2px solid var(--text);margin-top:4px;font-size:16px;font-weight:700"><span>Total Due at Checkout</span><span>${this.fmt(sm.total)}</span></div>
+              <div style="display:flex;justify-content:space-between;border-top:2px solid var(--text);margin-top:4px;font-size:16px;font-weight:700"><span>Total Due at Checkout</span><span>${this.fmt(sm.total)}</span></div>${this._docCurrencyNote(q, sm.total)}
             </div>`;
           })() : `<div style="text-align:right;margin-top:10px;font-size:13px;line-height:2">
             <div>Subtotal: ${this.fmt(q.subtotal + lineDiscounts)}</div>
             ${q.discount_amount + lineDiscounts > 0 ? `<div>Discount: -${this.fmt(q.discount_amount + lineDiscounts)}</div>` : ''}
             <div>Tax: ${this.fmt(q.tax_amount)}</div>
-            <div style="font-size:16px;font-weight:700">Total: ${this.fmt(q.total)}</div>
+            <div style="font-size:16px;font-weight:700">Total: ${this.fmt(q.total)}</div>${this._docCurrencyNote(q, q.total)}
           </div>`}
           ${isSpecialProject && q.items.some(i => i.rental_agreement_id) ? '<div id="sp-rental-charges" style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px"></div>' : ''}
           <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px">
@@ -2127,6 +2138,7 @@ Object.assign(App, {
         </div>
       </div>`);
     if (document.getElementById('sp-rental-charges')) this._spLoadRentalCharges(q.id);
+    });
   },
 
   // ─── Quotation / Special Project attachments ───────────────────────────
@@ -2353,7 +2365,7 @@ Object.assign(App, {
     }
     if (!canRelease) return '';
     return `<div style="background:#ffebee;border:1px solid #f44336;border-left:3px solid #c62828;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:12px;color:#c62828">
-      <strong>Credit account blocked.</strong> This quote can be sold COD, but not charged to the account until the account is cleared or this quote is released${q.quote_type === 'rental' ? ' (before it is converted)' : ''}.
+      <strong>Credit account blocked.</strong> This quote can be sold COD, but not charged to the account until the account is cleared or this quote is released (before it is converted).
       <button class="btn btn-sm btn-primary" style="margin-left:6px" onclick="App.showQuoteCreditRelease(${q.id})">Release for Charge to Account</button>
     </div>`;
   },
@@ -2400,7 +2412,7 @@ Object.assign(App, {
       <div class="modal" style="max-width:440px">
         <div class="modal-header"><span class="modal-title">${isRental?'Convert to Rental':'Convert to Invoice'}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px">Converting quotation <strong>${q.quote_number}</strong> — ${isRental?'Estimated Total':'Total'}: <strong>${this.fmt(q.total)}</strong></p>
+          <p style="font-size:13px">Converting quotation <strong>${q.quote_number}</strong> — ${isRental?'Estimated Total':'Total'}: <strong>${this._docMoney(q.total, q)}</strong></p>
           <p style="font-size:13px;color:var(--text-muted);margin-top:8px">${isRental
             ? 'This reserves the item(s) and sends it to the POS as a pending rental — a cashier will collect payment via Recall Held Order to start the rental.'
             : 'This creates an invoice and sends it to the POS as a held order — a cashier will pick it up from Recall Held Order to collect payment.'}</p>

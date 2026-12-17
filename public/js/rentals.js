@@ -331,7 +331,7 @@ Object.assign(App, {
           <td class="fw-600">${a.agreement_number}</td>
           <td>${a.customer_name||'—'}</td>
           <td>${a.branch_name||'—'}</td>
-          <td>${a.deposit_total ? this.fmt(a.deposit_total) : '—'}</td>
+          <td>${a.deposit_total ? this._docMoney(a.deposit_total, a) : '—'}</td>
           <td>${this.fmtDate(a.due_date)}</td>
           <td>${a.delivery_required ? (a.delivery_driver_name || notAssigned) : (a.customer_pickup ? customerPickupTag : notApplicable)}</td>
           <td>${a.operator_required ? (a.operator_name || notAssigned) : notApplicable}</td>
@@ -1325,7 +1325,7 @@ Object.assign(App, {
           <td>${this._pickupDriverCell(a)}</td>
           <td>${a.operator_required ? (a.operator_name || notAssigned) : none}</td>
           <td>${this._rentalVerificationBadges(a)}</td>
-          <td><span class="badge-pill ${sc[a.display_status]||'badge-secondary'}">${a.display_status === 'returned_unpaid' ? 'returned – not paid' : a.display_status}</span>${a.display_status === 'returned_unpaid' ? `<div style="font-size:11px;color:var(--danger);font-weight:600">${this.fmt(a.balance_due)} owed</div>` : ''}${a.return_checkin_at && a.status === 'active' ? `<div style="font-size:11px;color:#166534;font-weight:600" title="Checked in by ${this.escapeAttr(a.return_checkin_by_name || 'security')} ${this.fmtDateTime(a.return_checkin_at)}">✓ Back — checked in by security</div>` : ''}</td>
+          <td><span class="badge-pill ${sc[a.display_status]||'badge-secondary'}">${a.display_status === 'returned_unpaid' ? 'returned – not paid' : a.display_status}</span>${a.display_status === 'returned_unpaid' ? `<div style="font-size:11px;color:var(--danger);font-weight:600">${this._docMoney(a.balance_due, a)} owed</div>` : ''}${a.return_checkin_at && a.status === 'active' ? `<div style="font-size:11px;color:#166534;font-weight:600" title="Checked in by ${this.escapeAttr(a.return_checkin_by_name || 'security')} ${this.fmtDateTime(a.return_checkin_at)}">✓ Back — checked in by security</div>` : ''}</td>
           <td style="text-align:right;white-space:nowrap">
             ${a.return_checkin_at && a.status === 'active' && !a.is_paused && this.can('rentals_returns') ? `<button class="btn btn-sm btn-primary" style="margin-right:4px" onclick="App.showRentalReturnModal(${a.id})">Process Return</button>` : ''}
             ${a.display_status === 'returned_unpaid' && this.can('pos') ? `<button class="btn btn-sm btn-primary" style="margin-right:4px" onclick="App.showRentalBalanceDueModal(${a.id})">Collect</button>` : ''}
@@ -1536,8 +1536,8 @@ Object.assign(App, {
       <div class="modal" style="max-width:420px">
         <div class="modal-header"><span class="modal-title">Refund as Store Credit</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px">Give <strong>${this.escapeAttr(customerName||'this customer')}</strong> all or part of the ${this.fmt(maxAmount)} refund as store credit on their account — they can spend it on anything, including a retail purchase. Anything left is then refunded in cash from the office till (J$10,000 or less on a cash or debit card deposit) or by bank transfer through Payables.</p>
-          <div class="form-group"><label>Store credit (max ${this.fmt(maxAmount)})</label>
+          <p style="font-size:13px">Give <strong>${this.escapeAttr(customerName||'this customer')}</strong> all or part of the ${this._baseAndDoc(maxAmount, (this._rentalDepositsAll || []).find(a => a.id === id))} refund as store credit on their account — they can spend it on anything, including a retail purchase. Anything left is then refunded in cash from the office till (J$10,000 or less on a cash or debit card deposit) or by bank transfer through Payables.</p>
+          <div class="form-group"><label>Store credit (max ${this._baseAndDoc(maxAmount, (this._rentalDepositsAll || []).find(a => a.id === id))})</label>
             <input id="cn-amount" type="number" step="0.01" min="0.01" max="${maxAmount}" value="${maxAmount}">
           </div>
         </div>
@@ -1572,7 +1572,7 @@ Object.assign(App, {
       <div class="modal" style="max-width:440px">
         <div class="modal-header"><span class="modal-title">Pay Cash Refund</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px">Cash refund of <strong>${this.fmt(refundAmount)}</strong> to <strong>${this.escapeAttr(customerName||'this customer')}</strong>.</p>
+          <p style="font-size:13px">Cash refund of <strong>${this._baseAndDoc(refundAmount, (this._rentalDepositsAll || []).find(a => a.id === id))}</strong> to <strong>${this.escapeAttr(customerName||'this customer')}</strong>.</p>
           ${requiredReason ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;margin-bottom:12px">${this.escapeAttr(requiredReason)}</div>` : ''}
           <div class="form-group"><label>Paid From</label>
             <select id="dr-from">
@@ -1657,6 +1657,7 @@ Object.assign(App, {
     const storeName = this.settings.store_name || 'My Store';
     const { name: hdrName, addressLine, cityLine, phoneLine, equipmentLine } = this._rentalPrintHeader(a);
     const footer = this._receiptFooterHtml('Thank you for your business!');
+    this._inCurrencyOf(a, () => {
     const isReturned = a.status === 'returned';
 
     const itemRows = (a.items || []).map(i => {
@@ -1796,6 +1797,7 @@ Object.assign(App, {
     <script>window.onload=()=>{window.print()}<\/script>
     </body></html>`);
     win.document.close();
+    });
   },
 
   async viewRentalAgreement(id) {
@@ -1803,6 +1805,7 @@ Object.assign(App, {
     // alone issues from the list's Issue button instead).
     if (!this.can('rentals_view_agreements')) { this.alert("You don't have permission to view rental agreements", 'error'); return; }
     const a = await this.api('GET', `/rentals/agreements/${id}`);
+    this._inCurrencyOf(a, () => {
     const sc = { out_for_delivery:'badge-teal', pending:'badge-warning', awaiting_issue:'badge-warning', active:'badge-info', overdue:'badge-danger', returned:'badge-success', cancelled:'badge-secondary' };
     const notYetIssued = a.status === 'pending' || a.status === 'awaiting_issue';
     // A missed-pickup pause should be resolved through "Record Customer
@@ -1973,6 +1976,7 @@ Object.assign(App, {
           <button class="btn btn-secondary" onclick="App.closeModal()">Close</button>
         </div>
       </div>`);
+    });
   },
 
   // Pausing is the exceptional, billing-affecting action — it requires a
@@ -2747,6 +2751,7 @@ Object.assign(App, {
     this._rentalProducts = products.filter(p => (p.stock_qty - (p.rental_outstanding_qty||0)) > 0);
     this._rentalCustomers = [];
     this._rentalLineIdx = 0;
+    this._rentalFx = null;
     const tomorrow = this._storeDay(new Date(Date.now() + 86400000));
     this.showModal(`
       <div class="modal" style="max-width:640px">
@@ -2788,6 +2793,10 @@ Object.assign(App, {
             </div>
           </div>
           ${this._ratePlanSelectHtml('rc-rateplan', 'App._recalcRentalCheckoutEstimate()')}
+          ${this._hasAltCurrency() ? `<div class="form-group" style="max-width:220px"><label>Currency</label>
+            <select id="rc-currency" onchange="App._setRentalCurrency(this.value)">${this._currencyOptions()}</select>
+            <p id="rc-rate-note" style="font-size:11px;color:var(--text-muted);margin:4px 0 0"></p>
+          </div>` : ''}
           <hr style="margin:12px 0">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <strong>Items</strong>
@@ -3327,10 +3336,10 @@ Object.assign(App, {
       return;
     }
 
-    const deliveryFee = document.getElementById('rc-delivery')?.checked ? parseFloat(document.getElementById('rc-delivery-cost')?.value) || 0 : 0;
-    const pickupFee = document.getElementById('rc-pickup')?.checked ? parseFloat(document.getElementById('rc-pickup-cost')?.value) || 0 : 0;
+    const deliveryFee = document.getElementById('rc-delivery')?.checked ? this._fxOut(document.getElementById('rc-delivery-cost')?.value, this._rentalFx) : 0;
+    const pickupFee = document.getElementById('rc-pickup')?.checked ? this._fxOut(document.getElementById('rc-pickup-cost')?.value, this._rentalFx) : 0;
     const operatorRequired = document.getElementById('rc-operator')?.checked || false;
-    const operatorFee = operatorRequired ? parseFloat(document.getElementById('rc-operator-fee')?.value) || 0 : 0;
+    const operatorFee = operatorRequired ? this._fxOut(document.getElementById('rc-operator-fee')?.value, this._rentalFx) : 0;
     const servicesTotal = deliveryFee + pickupFee + operatorFee;
     // Sales Total (fee + tax) is what gets charged as the non-refundable
     // sale AND mirrored as the refundable deposit — see PATCH .../checkout
@@ -3495,6 +3504,20 @@ Object.assign(App, {
     this._onRentalLineProductChange(idx);
   },
 
+  // New Rental in another currency: fees are converted at today's rate, and
+  // the agreement keeps that rate to the end.
+  _setRentalCurrency(code) {
+    const next = this._currencyFx(code);
+    for (const id of ['rc-delivery-cost', 'rc-pickup-cost', 'rc-operator-fee']) {
+      const el = document.getElementById(id);
+      if (el) el.value = this._fxIn(this._fxOut(el.value, this._rentalFx), next);
+    }
+    this._rentalFx = next;
+    const note = document.getElementById('rc-rate-note');
+    if (note) note.textContent = next ? `${this._rateText(next)}, kept for the whole rental` : '';
+    this._recalcRentalCheckoutEstimate();
+  },
+
   async holdRentalCheckout() {
     const customer_id = document.getElementById('rc-customer').value;
     const branch_id = document.getElementById('rc-branch').value || null;
@@ -3533,16 +3556,17 @@ Object.assign(App, {
       const agreement = await this.api('POST', '/rentals/agreements', {
         delivery_schedule, pickup_schedule,
         rate_plan: document.getElementById('rc-rateplan')?.value || null,
+        currency: this._rentalFx?.currency || null,
         customer_id, branch_id, employee_id: this.currentUser.id, due_date, items,
         notes: document.getElementById('rc-agreement-notes')?.value.trim() || null,
         delivery_required: deliveryRequired ? 1 : 0,
-        delivery_cost: deliveryRequired ? parseFloat(document.getElementById('rc-delivery-cost').value) || 0 : 0,
+        delivery_cost: deliveryRequired ? this._fxOut(document.getElementById('rc-delivery-cost').value, this._rentalFx) : 0,
         delivery_address: deliveryRequired ? (document.getElementById('rc-delivery-address')?.value.trim() || null) : null,
         pickup_required: pickupRequired ? 1 : 0,
-        pickup_cost: pickupRequired ? parseFloat(document.getElementById('rc-pickup-cost').value) || 0 : 0,
+        pickup_cost: pickupRequired ? this._fxOut(document.getElementById('rc-pickup-cost').value, this._rentalFx) : 0,
         pickup_address: pickupRequired ? document.getElementById('rc-pickup-address').value.trim() : null,
         operator_required: operatorRequired ? 1 : 0,
-        operator_fee: operatorRequired ? parseFloat(document.getElementById('rc-operator-fee').value) || 0 : 0,
+        operator_fee: operatorRequired ? this._fxOut(document.getElementById('rc-operator-fee').value, this._rentalFx) : 0,
         customer_pickup: customerPickup ? 1 : 0,
       });
       this.closeModal();
@@ -3568,9 +3592,11 @@ Object.assign(App, {
     // Checkout is even clicked), independent of the rest of this form.
     this._rfPoAttachmentPath = a.customer_po_attachment_path || null;
     this._rfPoAttachmentName = a.customer_po_attachment_name || null;
+    this._payFx = this._docFxOf(a);
     this._rfEstimatedTotal = a.estimated_total || 0;
     this._rfCustomerId = a.customer_id;
     this._rfCreditReleased = !!a.quote_credit_released_at;
+    this._inCurrencyOf(a, () => {
     this.showModal(`
       <div class="modal" style="max-width:480px">
         <div class="modal-header">
@@ -3602,6 +3628,7 @@ Object.assign(App, {
               ${a.estimated_discount > 0 ? `<div style="color:var(--success)">Quote Discount <span style="float:right">-${this.fmt(a.estimated_discount)}</span></div>` : ''}
             </div>
             <div style="border-top:1px solid var(--border);margin-top:8px;padding-top:8px;font-size:15px;font-weight:600">Grand Total <span style="float:right">${this.fmt(a.estimated_total || 0)}</span></div>
+            ${this._docCurrencyNote(a, a.estimated_total || 0)}
           </div>
           <p style="font-size:11px;color:var(--text-muted);margin-top:-6px">Rental fee and deposit are estimated as of now and will be finalized at the moment you click Complete Checkout.</p>
           <div class="form-group"><label>Payment Method</label>
@@ -3617,8 +3644,8 @@ Object.assign(App, {
             </select>
           </div>
           <div class="form-group" id="rf-tendered-group" style="display:none">
-            <label>Amount Tendered</label>
-            <input type="number" id="rf-tendered" step="any" placeholder="${(a.estimated_total || 0).toFixed(2)}" oninput="App._updateRentalTenderChange()" style="font-size:16px;font-weight:600">
+            <label>Amount Tendered${this._payCurrencyHtml("document.getElementById('rf-tendered').placeholder=App._payTotalText(App._rfEstimatedTotal);App._updateRentalTenderChange()")}</label>
+            <input type="number" id="rf-tendered" step="any" placeholder="${this._fxIn(a.estimated_total || 0, this._payFx).toFixed(2)}" oninput="App._updateRentalTenderChange()" style="font-size:16px;font-weight:600">
           </div>
           <div id="rf-change-info" style="display:none;font-size:13px;font-weight:600;text-align:right;margin:-6px 0 8px"></div>
           <div id="rf-po-block" style="display:none;border:1px solid var(--border);border-radius:6px;padding:10px;margin-top:4px">
@@ -3637,6 +3664,7 @@ Object.assign(App, {
         </div>
       </div>`);
     this._toggleRentalPOFields();
+    });
   },
 
   // Charge Account picked for a blocked credit customer: say why and go back
@@ -3677,8 +3705,8 @@ Object.assign(App, {
     const tenderedEl = document.getElementById('rf-tendered');
     if (!infoEl || !tenderedEl || !tenderGroup) return;
     if (tenderGroup.style.display === 'none') { infoEl.style.display = 'none'; return; }
-    const tendered = parseFloat(tenderedEl.value);
     const total = this._rfEstimatedTotal || 0;
+    const tendered = tenderedEl.value === '' ? NaN : this._payTendered(tenderedEl.value, total);
     if (isNaN(tendered) || tendered <= 0) { infoEl.style.display = 'none'; return; }
     const change = parseFloat((tendered - total).toFixed(2));
     infoEl.style.display = 'block';
@@ -3728,14 +3756,14 @@ Object.assign(App, {
     // any open overlay), so cancelling there reopens this checkout.
     let tenders = null, splitForeignCash = null;
     if (payment_method === 'split') {
-      const split = await this.showSplitTenderModal(this._rfEstimatedTotal, { exclude: ['gift_card'] });
+      const split = await this.showSplitTenderModal(this._rfEstimatedTotal, { exclude: ['gift_card'], fx: this._payFx });
       if (!split) { this.showFinalizeRentalModal(id); return; }
       tenders = split.tenders;
       splitForeignCash = split.foreignCash;
     }
     if (payment_method === 'cash' || payment_method === 'check') {
       const tenderedRaw = document.getElementById('rf-tendered')?.value;
-      amount_tendered = tenderedRaw ? parseFloat(tenderedRaw) : this._rfEstimatedTotal;
+      amount_tendered = tenderedRaw ? this._payTendered(tenderedRaw, this._rfEstimatedTotal) : this._rfEstimatedTotal;
       if (isNaN(amount_tendered) || amount_tendered < this._rfEstimatedTotal - 0.01) {
         this.alert('Amount tendered is less than the total due', 'error');
         return;
@@ -3945,7 +3973,7 @@ Object.assign(App, {
           ${a.delivery_required ? (a.delivery_driver_confirmed_at
             ? `<div style="padding:8px 12px;background:rgba(22,163,74,0.08);border-left:3px solid #16a34a;border-radius:4px;font-size:12px;color:#166534;margin-bottom:12px">✓ ${a.delivery_driver_name||'A driver'} has already claimed and signed for this delivery on ${this.fmtDateTime(a.delivery_driver_confirmed_at)}${this._sigButton(a.delivery_driver_signature, 'View Driver Signature')}</div>`
             : `<div class="form-group">
-            <label>Delivery Driver <span style="font-weight:400;color:var(--text-muted)">(fee ${this.fmt(a.delivery_cost)}, already charged)</span></label>
+            <label>Delivery Driver <span style="font-weight:400;color:var(--text-muted)">(fee ${this._docMoney(a.delivery_cost, a)}, already charged)</span></label>
             <select id="ri-delivery-driver">
               <option value="">-- Select --</option>
               ${drivers.map(e => `<option value="${e.id}">${e.first_name} ${e.last_name}</option>`).join('')}
@@ -3954,7 +3982,7 @@ Object.assign(App, {
           </div>`) : ''}
 
           ${a.operator_required ? `<div class="form-group">
-            <label>Operator <span style="font-weight:400;color:var(--text-muted)">(fee ${this.fmt(a.operator_fee)}, already charged)</span></label>
+            <label>Operator <span style="font-weight:400;color:var(--text-muted)">(fee ${this._docMoney(a.operator_fee, a)}, already charged)</span></label>
             <select id="ri-operator-id">
               <option value="">-- Select --</option>
               ${operators.map(e => `<option value="${e.id}">${e.first_name} ${e.last_name}</option>`).join('')}
@@ -4064,6 +4092,7 @@ Object.assign(App, {
     const checkin = a.return_checkin_at ? { at: this._toDate(a.return_checkin_at), items: (() => { try { return JSON.parse(a.return_checkin_items || '[]'); } catch (e) { return []; } })() } : null;
     const checkinLine = id => checkin ? checkin.items.find(x => x.item_id === id) : null;
     const defaultReturnedAt = checkin ? localStamp(checkin.at) : maxReturnedAt;
+    this._returnFx = this._docFxOf(a);
     this.showModal(`
       <div class="modal" style="max-width:640px">
         <div class="modal-header">
@@ -4089,7 +4118,7 @@ Object.assign(App, {
               <div class="fw-600" style="margin-bottom:6px">${i.product_name}${this._rentalSkuTag(i.sku)}${tag} <span style="font-weight:400;color:var(--text-muted);font-size:12px">(${remaining} outstanding)</span></div>
               <div class="input-row">
                 <div class="form-group"><label style="font-size:11px">Qty Returned</label><input type="number" id="rr-qty-${i.id}" value="${checkin ? (checkinLine(i.id)?.quantity || 0) : remaining}" min="0" max="${remaining}"></div>
-                <div class="form-group"><label style="font-size:11px">Damage Fee</label><input type="number" id="rr-fee-${i.id}" value="0" min="0" step="0.01"></div>
+                <div class="form-group"><label style="font-size:11px">Damage Fee${this._returnFx ? ` (${this.escapeAttr(this._returnFx.currency)})` : ''}</label><input type="number" id="rr-fee-${i.id}" value="0" min="0" step="0.01"></div>
               </div>
               <div class="input-row">
                 <div class="form-group"><label style="font-size:11px">Condition In</label><input id="rr-cond-${i.id}" placeholder="e.g. Good condition" value="${this.escapeAttr(checkinLine(i.id)?.condition || '')}"></div>
@@ -4099,7 +4128,7 @@ Object.assign(App, {
             </div>`;
           }).join('')}
           ${a.pickup_required ? `<div class="form-group">
-            <label>Pickup Driver <span style="font-weight:400;color:var(--text-muted)">(fee ${this.fmt(a.pickup_cost)}, already charged)</span></label>
+            <label>Pickup Driver <span style="font-weight:400;color:var(--text-muted)">(fee ${this._docMoney(a.pickup_cost, a)}, already charged)</span></label>
             <select id="rr-pickup-driver" ${a.pickup_confirmed_at ? 'disabled' : ''}>
               <option value="">-- Select --</option>
               ${drivers.map(e => `<option value="${e.id}" ${a.pickup_driver_id===e.id?'selected':''}>${e.first_name} ${e.last_name}</option>`).join('')}
@@ -4140,7 +4169,7 @@ Object.assign(App, {
     const items = itemIds.map(id => ({
       item_id: id,
       quantity_returned: parseInt(document.getElementById(`rr-qty-${id}`)?.value) || 0,
-      damage_fee: parseFloat(document.getElementById(`rr-fee-${id}`)?.value) || 0,
+      damage_fee: this._fxOut(document.getElementById(`rr-fee-${id}`)?.value, this._returnFx),
       condition_in: document.getElementById(`rr-cond-${id}`)?.value.trim() || null,
       damage_notes: document.getElementById(`rr-notes-${id}`)?.value.trim() || null,
       fleet_units: this._fleetReturnSelections('rr', id),
@@ -4181,7 +4210,7 @@ Object.assign(App, {
       if (updated.closed_day_grace_applied) this.alert(`Returned within the closed-day grace period (${updated.closed_day_grace_applied.closedReason}) — no late charge for the time after it was due.`, 'success');
       if (updated.project_charges) {
         const pc = updated.project_charges, bill = pc.bill;
-        this.alert(`Item signed in.${pc.added > 0 ? ` ${this.fmt(pc.added)} of charges added to the Special Project.` : ' No extra charges.'}${bill ? ` The project's last item is back — its rental charges are billed as ${bill.bill_number} (${this.fmt(bill.total)})${bill.on_account ? ' on the customer\'s account' : ', waiting at the POS (Hold Recall) for the customer to pay'}.` : ''}`, 'success');
+        this.alert(`Item signed in.${pc.added > 0 ? ` ${this._docMoney(pc.added, updated)} of charges added to the Special Project.` : ' No extra charges.'}${bill ? ` The project's last item is back — its rental charges are billed as ${bill.bill_number} (${this._docMoney(bill.total, bill)})${bill.on_account ? ' on the customer\'s account' : ', waiting at the POS (Hold Recall) for the customer to pay'}.` : ''}`, 'success');
         if (bill && !bill.on_account) this.updateHoldBadge?.();
       } else if (updated.settlement_transaction_id) {
         const tx = await this.api('GET', `/transactions/${updated.settlement_transaction_id}`);
@@ -4189,7 +4218,7 @@ Object.assign(App, {
       } else {
         const balanceDue = (updated.damage_fee_total || 0) + (updated.duration_adjustment_total || 0) - (updated.deposit_total || 0) + (updated.tax_adjustment_total || 0) + (updated.service_adjustment_total || 0);
         if (balanceDue > 0) {
-          this.alert(`Item signed in. Balance of ${this.fmt(balanceDue)} is due — send the customer to the register to complete payment. Until it's paid, this rental is listed under Returned – Not Paid and the customer can't start a new rental.`, 'success');
+          this.alert(`Item signed in. Balance of ${this._docMoney(balanceDue, updated)} is due — send the customer to the register to complete payment. Until it's paid, this rental is listed under Returned – Not Paid and the customer can't start a new rental.`, 'success');
         } else {
           this.alert('Return processed');
         }
@@ -4206,6 +4235,8 @@ Object.assign(App, {
     try {
       const a = await this.api('GET', `/rentals/agreements/${id}`);
       const balance = parseFloat(((a.damage_fee_total||0) + (a.duration_adjustment_total||0) - (a.deposit_total||0) + (a.tax_adjustment_total||0) + (a.service_adjustment_total||0)).toFixed(2));
+      this._payFx = this._docFxOf(a);
+      this._inCurrencyOf(a, () => {
       this.showModal(`
         <div class="modal" style="max-width:440px">
           <div class="modal-header"><span class="modal-title">Collect Rental Balance — ${a.agreement_number}</span><button class="modal-close">✕</button></div>
@@ -4218,6 +4249,7 @@ Object.assign(App, {
               ${a.service_adjustment_total ? `<div style="display:flex;justify-content:space-between"><span>${a.service_adjustment_total > 0 ? 'Pickup fee (added after checkout)' : 'Pickup fee credit'}</span><span>${this.fmt(a.service_adjustment_total)}</span></div>` : ''}
               <div style="display:flex;justify-content:space-between"><span>Less deposit</span><span>-${this.fmt(a.deposit_total)}</span></div>
               <div style="display:flex;justify-content:space-between;margin-top:4px;border-top:1px solid var(--border);padding-top:4px"><strong>Balance Due</strong><strong>${this.fmt(balance)}</strong></div>
+              ${this._docCurrencyNote(a, balance)}
             </div>
             <div class="form-group"><label>Payment Method</label>
               <select id="rb-paymethod" onchange="App._toggleRentalBalanceTenderFields()">
@@ -4232,8 +4264,8 @@ Object.assign(App, {
               </select>
             </div>
             <div class="form-group" id="rb-tendered-group" style="display:none">
-              <label>Amount Tendered</label>
-              <input type="number" id="rb-tendered" step="any" placeholder="${balance.toFixed(2)}" oninput="App._updateRentalBalanceTenderChange(${balance})" style="font-size:16px;font-weight:600">
+              <label>Amount Tendered${this._payCurrencyHtml(`document.getElementById('rb-tendered').placeholder=App._payTotalText(${balance});App._updateRentalBalanceTenderChange(${balance})`)}</label>
+              <input type="number" id="rb-tendered" step="any" placeholder="${this._fxIn(balance, this._payFx).toFixed(2)}" oninput="App._updateRentalBalanceTenderChange(${balance})" style="font-size:16px;font-weight:600">
             </div>
             <div id="rb-change-info" style="display:none;font-size:13px;font-weight:600;text-align:right"></div>
           </div>
@@ -4243,6 +4275,7 @@ Object.assign(App, {
           </div>
         </div>`);
       this._toggleRentalBalanceTenderFields();
+      });
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
@@ -4259,7 +4292,7 @@ Object.assign(App, {
     const infoEl = document.getElementById('rb-change-info');
     const tenderedEl = document.getElementById('rb-tendered');
     if (!infoEl || !tenderedEl) return;
-    const tendered = parseFloat(tenderedEl.value);
+    const tendered = tenderedEl.value === '' ? NaN : this._payTendered(tenderedEl.value, balance);
     if (isNaN(tendered) || tendered <= 0) { infoEl.style.display = 'none'; return; }
     const change = parseFloat((tendered - balance).toFixed(2));
     infoEl.style.display = 'block';
@@ -4274,12 +4307,12 @@ Object.assign(App, {
 
   async confirmRentalBalancePayment(id, balance) {
     const payment_method = document.getElementById('rb-paymethod')?.value;
-    const amount_tendered = document.getElementById('rb-tendered')?.value || undefined;
+    const amount_tendered = document.getElementById('rb-tendered')?.value ? this._payTendered(document.getElementById('rb-tendered').value, balance) : undefined;
     // Same pattern as finalizeRentalCheckout: the split modal replaces this
     // one, so cancelling (or a failed post) reopens the balance modal.
     let tenders = null, splitForeignCash = null;
     if (payment_method === 'split') {
-      const split = await this.showSplitTenderModal(balance);
+      const split = await this.showSplitTenderModal(balance, { fx: this._payFx });
       if (!split) { this.showRentalBalanceDueModal(id); return; }
       tenders = split.tenders;
       splitForeignCash = split.foreignCash;

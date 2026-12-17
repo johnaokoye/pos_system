@@ -5,6 +5,7 @@ const router = express.Router();
 const { db } = require('../database');
 const { requireAnyPermission, requirePermission, can, canManageRentals } = require('../lib/permissions');
 const { runCreditCheck } = require('./customers');
+const { docFx, amount: docAmount } = require('../lib/docCurrency');
 const sp = require('../lib/spRentalCharges');
 
 const VIEW_KEYS = ['special_projects', 'special_projects_approve', 'rentals_view_agreements', 'pos'];
@@ -31,9 +32,9 @@ async function billWithLines(id) {
 // A project's charges: pending, waived and billed, plus its bills.
 router.get('/projects/:quoteId', requireAnyPermission(...VIEW_KEYS), async (req, res) => {
   try {
-    const { rows: [q] } = await db.execute({ sql: 'SELECT id, quote_number, quote_type FROM quotations WHERE id = ?', args: [req.params.quoteId] });
+    const { rows: [q] } = await db.execute({ sql: 'SELECT id, quote_number, quote_type, currency, exchange_rate FROM quotations WHERE id = ?', args: [req.params.quoteId] });
     if (!q) return res.status(404).json({ error: 'Project not found' });
-    res.json({ project_id: q.id, project_number: q.quote_number, ...(await sp.projectChargesSummary(db, q.id)) });
+    res.json({ project_id: q.id, project_number: q.quote_number, currency: q.currency, exchange_rate: q.exchange_rate, ...(await sp.projectChargesSummary(db, q.id)) });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -42,16 +43,19 @@ router.patch('/charges/:id', requirePermission('special_projects_approve'), asyn
   try {
     const reason = String(req.body.reason || '').trim();
     if (!reason) return res.status(400).json({ error: 'Give a reason for the change' });
-    const amount = sp.money(req.body.amount);
+    let amount = sp.money(req.body.amount);
     if (!(amount >= 0) || !Number.isFinite(Number(req.body.amount))) return res.status(400).json({ error: 'Enter the amount to charge (0 to waive it)' });
     const { rows: [c] } = await db.execute({ sql: 'SELECT * FROM sp_rental_charges WHERE id = ?', args: [req.params.id] });
     if (!c) return res.status(404).json({ error: 'Charge not found' });
+    const { rows: [ag] } = await db.execute({ sql: 'SELECT currency, exchange_rate FROM rental_agreements WHERE id = ?', args: [c.agreement_id] });
+    const fx = docFx(ag);
+    amount = docAmount(amount, fx);
     if (c.status === 'billed') return res.status(400).json({ error: 'This charge is already billed — it can no longer be changed' });
     if (c.original_amount > 0 && amount > c.original_amount + 0.005) return res.status(400).json({ error: `A charge can only be reduced or waived here (it was ${c.original_amount.toFixed(2)})` });
     const status = amount < 0.005 ? 'waived' : 'pending';
     await db.execute({
       sql: 'UPDATE sp_rental_charges SET amount = ?, tax_amount = ?, status = ?, adjusted_by = ?, adjusted_at = CURRENT_TIMESTAMP, adjust_reason = ? WHERE id = ?',
-      args: [amount, sp.taxOf(amount, c.tax_rate), status, req.employee.id, reason, c.id],
+      args: [amount, fx ? docAmount(amount * (Number(c.tax_rate) || 0) / 100, fx) : sp.taxOf(amount, c.tax_rate), status, req.employee.id, reason, c.id],
     });
     res.json({ ok: true, ...(await sp.projectChargesSummary(db, c.quotation_id)) });
   } catch (e) { res.status(500).json({ error: e.message }); }

@@ -426,7 +426,7 @@ Object.assign(App, {
         <td title="Before discounts">${this.fmt(tx.gross_subtotal ?? tx.subtotal)}</td>
         ${this._txDiscountCells(tx)}
         <td style="color:var(--text-muted)">${this.fmt(tx.tax_amount)}</td>
-        <td class="fw-600">${this.fmt(tx.total)}</td>
+        <td class="fw-600">${this.fmt(tx.total)}${this._docFxOf(tx) ? `<div style="font-size:11px;font-weight:400;color:var(--text-muted)">${this._docMoney(tx.total, tx)}</div>` : ''}</td>
         <td><span class="badge-pill badge-info">${tx.payment_method.replace(/_/g, ' ')}</span></td>
         <td style="font-size:12px">${this.escapeAttr(tx.credited_name || '—')}</td>
         <td><span class="badge-pill ${tx.status==='completed'?'badge-success':'badge-danger'}">${tx.status}</span>${tx.return_count > 0 ? ` <span class="badge-pill badge-warning" title="Has ${tx.return_count} return${tx.return_count > 1 ? 's' : ''} — open the sale to see ${tx.return_count > 1 ? 'them' : 'it'}">↩ ${this._returnTypesLabel(tx.return_types) || 'Returned'}</span>` : ''}${tx.source_return_number ? ` <span class="badge-pill badge-info" title="Replacement sale: the return credit from ${this.escapeAttr(tx.source_return_number)} is taken off this ticket">Exchange · ${this.escapeAttr(tx.source_return_number)}</span>` : ''}</td>
@@ -558,6 +558,7 @@ Object.assign(App, {
 
   async viewTransaction(id) {
     const tx = await this.api('GET', `/transactions/${id}`);
+    this._inCurrencyOf(tx, () => {
     this.showModal(`
       <div class="modal" style="max-width:500px">
         <div class="modal-header"><span class="modal-title">Transaction ${tx.transaction_number}</span><button class="modal-close">✕</button></div>
@@ -624,6 +625,7 @@ Object.assign(App, {
             ${tx.store_credit_applied > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;color:#2e7d32"><span>💳 Available Credit Applied</span><span>-${this.fmt(tx.store_credit_applied)}</span></div>` : ''}
             ${tx.cash_back_applied > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;color:#2e7d32"><span>🎁 Cash Back Applied</span><span>-${this.fmt(tx.cash_back_applied)}</span></div>` : ''}
             <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:700;margin-top:6px"><span>TOTAL</span><span>${this.fmt(tx.total)}</span></div>
+            ${this._docCurrencyNote(tx, tx.total)}
             ${tx.change_amount > 0 ? `<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--success)"><span>Change</span><span>${this.fmt(tx.change_amount)}</span></div>` : ''}
           </div>
           ${(tx.returns || []).length ? `<div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
@@ -643,6 +645,7 @@ Object.assign(App, {
         </div>
       </div>`);
     this._viewTx = tx;
+    });
   },
 
   async updateFulfillment(txId) {
@@ -693,14 +696,14 @@ Object.assign(App, {
       const alreadyRet = returnedQtyMap[item.id] || 0;
       const maxQty = item.quantity - alreadyRet;
       if (item.is_sp_rental) return `<tr style="opacity:0.5"><td><input type="checkbox" disabled></td><td>${item.product_name}</td><td style="font-family:monospace;font-size:12px">${item.sku||''}</td><td style="text-align:center">${item.quantity}</td><td colspan="3" style="font-size:12px;color:var(--text-muted)">Rental — check it back in from the Rentals screen</td></tr>`;
-      if (maxQty <= 0) return `<tr style="opacity:0.4"><td><input type="checkbox" disabled></td><td>${item.product_name}</td><td style="font-family:monospace;font-size:12px">${item.sku||''}</td><td style="text-align:center">${item.quantity}</td><td style="text-align:center;color:var(--danger)">All returned</td><td>${this.fmt(item.unit_price)}</td><td>—</td></tr>`;
+      if (maxQty <= 0) return `<tr style="opacity:0.4"><td><input type="checkbox" disabled></td><td>${item.product_name}</td><td style="font-family:monospace;font-size:12px">${item.sku||''}</td><td style="text-align:center">${item.quantity}</td><td style="text-align:center;color:var(--danger)">All returned</td><td>${this._docMoney(item.unit_price, tx)}</td><td>—</td></tr>`;
       return `<tr>
         <td><input type="checkbox" class="ret-chk" data-item-id="${item.id}" data-max="${maxQty}" data-price="${item.unit_price}" data-tax-rate="${item.tax_amount > 0 ? (item.tax_amount / item.total * 100) : 0}" data-total="${item.total}" data-tax="${item.tax_amount}" data-disc="${item.discount_share || 0}" onchange="App._retCalcTotal()"></td>
         <td>${item.product_name}</td>
         <td style="font-family:monospace;font-size:12px">${item.sku||''}</td>
         <td style="text-align:center">${item.quantity}${alreadyRet > 0 ? ` <span style="font-size:10px;color:var(--warning)">(${alreadyRet} returned)</span>` : ''}</td>
         <td style="text-align:center"><input type="number" class="ret-qty" data-item-id="${item.id}" min="1" max="${maxQty}" value="1" style="width:56px;text-align:center" onchange="App._retCalcTotal()" oninput="App._retCalcTotal()"></td>
-        <td>${this.fmt(item.unit_price)}</td>
+        <td>${this._docMoney(item.unit_price, tx)}</td>
         <td class="ret-line-total" data-item-id="${item.id}" style="font-weight:600">—</td>
       </tr>`;
     }).join('');
@@ -840,17 +843,17 @@ Object.assign(App, {
       if (document.getElementById('coll-list')) this._loadCollections();
       if (resolution === 'replacement' && this.can('pos')) {
         await this._startExchange({ ...ret, customer_id: ret.customer_id ?? this._retTx?.customer_id });
-        this.alert(`Return ${ret.return_number} processed. Return credit ${this.fmt(ret.total)} applied to cart.`, 'success');
+        this.alert(`Return ${ret.return_number} processed. Return credit ${this._docMoney(ret.total, this._retTx)} applied to cart.`, 'success');
       } else if (resolution === 'replacement') {
         // No POS access here — the credit waits in POS Hold Recall for a
         // cashier to ring up the replacement.
-        this.alert(`Return ${ret.return_number} processed. The ${this.fmt(ret.total)} exchange credit is waiting in POS → Hold Recall for a cashier to ring up the replacement.`, 'success');
+        this.alert(`Return ${ret.return_number} processed. The ${this._docMoney(ret.total, this._retTx)} exchange credit is waiting in POS → Hold Recall for a cashier to ring up the replacement.`, 'success');
         if (this.section === 'transactions') this.loadTransactions();
         const fullRet = await this.api('GET', `/transactions/returns/${ret.id}`);
         this.showReturnReceipt(fullRet);
       } else {
         const resLabel = resolution === 'credit_note' ? 'Credit note issued' : 'Refund processed';
-        this.alert(`${resLabel} — ${ret.return_number} · ${this.fmt(ret.total)}`, 'success');
+        this.alert(`${resLabel} — ${ret.return_number} · ${this._docMoney(ret.total, this._retTx)}`, 'success');
         // Returns can be started from a customer's history too — only refresh
         // the Transactions list when it's the page that's open.
         if (this.section === 'transactions') this.loadTransactions();
@@ -1127,6 +1130,7 @@ Object.assign(App, {
             <div class="receipt-row"><span>Subtotal</span><span>${this.fmt(ret.subtotal)}</span></div>
             <div class="receipt-row"><span>Tax</span><span>${this.fmt(ret.tax_amount)}</span></div>
             <div class="receipt-row receipt-total" style="color:var(--danger)"><span>${resolutionLabel.toUpperCase()} TOTAL</span><span>${this.fmt(ret.total)}</span></div>
+            ${this._docCurrencyNote(ret, ret.total)}
             <hr>
           </div>
         </div>
@@ -1212,6 +1216,7 @@ Object.assign(App, {
       <tr><td>GCT</td><td style="text-align:right">${this.fmt(r.tax_amount)}</td></tr>
       <tr class="total-row"><td>${totalLabel}</td><td style="text-align:right">${this.fmt(r.total)}</td></tr>
     </table>
+    ${this._docCurrencyNote(r, r.total)}
     ${r.converted_at ? `<div class="note"><strong>Converted from an exchange</strong> on ${this.fmtDateTime(r.converted_at)}${r.converted_authorized_by ? `, authorized by ${esc(r.converted_authorized_by)}` : ''}. Reason: ${esc(r.converted_reason)}</div>` : ''}
     ${r.cn_refunded_at ? `<div class="note"><strong>Credit note refunded instead</strong> (${esc(r.cn_refunded_number)}) on ${this.fmtDateTime(r.cn_refunded_at)}${r.cn_refunded_authorized_by ? `, authorized by ${esc(r.cn_refunded_authorized_by)}` : ''}. Reason: ${esc(r.cn_refunded_reason)}</div>` : ''}
     ${this._invoiceSignatureLinesHtml(false)}

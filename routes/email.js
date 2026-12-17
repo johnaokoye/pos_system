@@ -11,6 +11,7 @@ const { layawayForTransaction } = require('../lib/layawayReceipt');
 const { inlineProtectedImages } = require('../lib/protectedUploads');
 const { orderLineUnit } = require('../lib/units');
 const { rentalQuoteSummary, attachRentalRates, attachRateBasis, rentalWindow, rateBasisLabel } = require('../lib/rentals');
+const docCurrency = require('../lib/docCurrency');
 const { lineExtended, rentPeriodLabel, lineDiscountLabel, quoteDocTotals } = require('../lib/quoteLines');
 const { renderDocumentPdf } = require('../lib/documentPdf');
 const { loadDrawerSession } = require('../lib/drawerReport');
@@ -28,6 +29,7 @@ async function getSettings() {
   const { rows } = await db.execute({ sql: 'SELECT * FROM settings', args: [] });
   const s = {};
   rows.forEach(r => { s[r.key] = r.value; });
+  baseCurrencySymbol = s.currency === 'JMD' ? 'J$' : s.currency ? `${s.currency} ` : '$';
   return s;
 }
 
@@ -46,9 +48,33 @@ function num2(n) {
   return (parseFloat(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function fmt(n) {
+  if (docFxNow) return docCurrency.format(n, docFxNow);
+  return fmtBase(n);
+}
+function fmtBase(n) {
   const v = parseFloat(n) || 0;
   return (v < 0 ? '-$' : '$') + num2(Math.abs(v));
 }
+
+// A quote, invoice or rental made out in another currency (lib/docCurrency.js):
+// while its document is being built, fmt() shows every amount in that currency.
+// Wraps a synchronous builder whose first argument is the document's row.
+let docFxNow = null;
+let baseCurrencySymbol = '$';
+function inDocCurrency(build) {
+  return function (doc, ...rest) {
+    const before = docFxNow;
+    docFxNow = docCurrency.docFx(doc);
+    try { return build(doc, ...rest); } finally { docFxNow = before; }
+  };
+}
+// "Amounts are in USD. 1 USD = J$155.00. Total: J$1,234.50", '' in base.
+function currencyNote(total) {
+  if (!docFxNow) return '';
+  const base = n => `${baseCurrencySymbol}${num2(n)}`;
+  return `Amounts are in ${docFxNow.currency}. 1 ${docFxNow.currency} = ${base(docFxNow.exchange_rate)}.${total != null ? ` Total: ${base(total)}` : ''}`;
+}
+const currencyNoteHtml = total => docFxNow ? `<div class="doc-currency-note" style="margin-top:10px;font-size:12px;color:#666;text-align:right">${currencyNote(total)}</div>` : '';
 
 // Statement is the only document built here that's also used for actual
 // printing (routes/email.js's statement-preview endpoint, opened directly in
@@ -272,6 +298,7 @@ function buildReceiptHtml(tx, s) {
         <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">TOTAL</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(tx.total)}</td></tr>
         ${parseFloat(tx.change_amount) > 0 ? `<tr><td style="padding:3px 0;color:${BRAND.green}">Change</td><td style="text-align:right;color:${BRAND.green}">${fmt(tx.change_amount)}</td></tr>` : ''}
       </table>
+      ${currencyNoteHtml(tx.total)}
       ${layawayItemsHtml(tx)}
       ${wantsInvoiceSignatures(tx) ? signatureLinesHtml(blankSignatureLabels()) : ''}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footer}</div>
@@ -392,6 +419,7 @@ function buildReturnReceiptHtml(ret, s) {
         <tr><td colspan="2"><hr style="border:none;border-top:2px solid #111;margin:8px 0"></td></tr>
         <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">${resolutionLabel.toUpperCase()} TOTAL</td><td style="font-size:16px;font-weight:700;color:#dc2626;text-align:right">${fmt(ret.total)}</td></tr>
       </table>
+      ${currencyNoteHtml(ret.total)}
     </td></tr>
   </table>
 </td></tr>
@@ -668,6 +696,7 @@ function buildRentalInvoiceHtml(agreement, tx, s, origin) {
         <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">${rentalBreakdown ? 'GRAND TOTAL' : 'TOTAL'}</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(tx.total)}</td></tr>
         <tr><td style="padding:3px 0;color:#666">Payment</td><td style="text-align:right;color:#666">${(tx.payment_method || '').replace(/_/g, ' ').toUpperCase()}</td></tr>
       </table>
+      ${currencyNoteHtml(tx.total)}
       ${sigBlock(issueSignatures, returnSignatures)}
       ${signatureLinesHtml(blankSignatureLabels(!!agreement.issue_customer_signature))}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footer}</div>
@@ -816,6 +845,7 @@ function buildRentalSummaryHtml(agreement, s) {
         <tr><td style="font-size:15px;font-weight:700;color:${BRAND.black}">${balanceLabel}</td><td style="font-size:15px;font-weight:700;color:${BRAND.black};text-align:right">${balanceDisplay}</td></tr>
       </table>
       ${dispositionLine ? `<div style="margin-top:8px;padding:8px 12px;background:#f5f5f5;border-left:3px solid #555;font-size:12px;border-radius:4px">${dispositionLine}</div>` : ''}` : ''}
+      ${currencyNoteHtml()}
       ${sigRow}
       ${signatureLinesHtml(blankSignatureLabels(!!agreement.issue_customer_signature))}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footerHtml(s)}</div>
@@ -842,7 +872,7 @@ const PRINT_PAGE_STYLE = `<style>
 // discount, which shows under the description.
 function spQuoteRowHtml(i) {
   const td = (content, style = '') => `<td style="padding:6px 8px;border-bottom:1px solid #f0f0f0;${style}">${content}</td>`;
-  const discount = lineDiscountLabel(i);
+  const discount = lineDiscountLabel(i, docFxNow);
   const note = discount || (parseFloat(i.discount_amount) > 0 ? `Price includes ${fmt(i.discount_amount)} discount` : '');
   return `
     <tr>
@@ -922,6 +952,7 @@ ${print ? PRINT_PAGE_STYLE : ''}
         <tr><td colspan="2"><hr style="border:none;border-top:2px solid #111;margin:8px 0"></td></tr>
         <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">TOTAL</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(q.total)}</td></tr>
       </table>
+      ${currencyNoteHtml(q.total)}
       ${q.notes ? `<div style="margin-top:16px;font-size:13px;color:#444"><strong>Notes:</strong> ${q.notes}</div>` : ''}
       ${approvalSignatureHtml(q)}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footer}</div>
@@ -1068,6 +1099,7 @@ ${print ? PRINT_PAGE_STYLE : ''}
         <tr><td colspan="2"><hr style="border:none;border-top:2px solid #111;margin:8px 0"></td></tr>
         <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">TOTAL DUE AT CHECKOUT</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(sum.total)}</td></tr>
       </table>
+      ${currencyNoteHtml(sum.total)}
       <div style="margin-top:16px;padding:10px 12px;background:#f9fafb;border:1px solid #e8e8e8;border-radius:6px;font-size:12px;color:#555;line-height:1.5">
         ${sum.deposit_waived ? '' : `The refundable deposit (${fmt(sum.deposit)}) is returned when the equipment comes back on time and in the condition it went out; late return or damage charges are deducted from it.<br>`}
         Rental fees are estimated for the period shown and are finalized at checkout based on the actual checkout time and return due date.
@@ -1168,7 +1200,7 @@ router.post('/send-return-receipt/:id', requireAuth, async (req, res) => {
   const { to } = req.body;
   if (!to) return res.status(400).json({ error: 'Recipient email is required' });
   try {
-    const { rows: [ret] } = await db.execute({ sql: `SELECT r.*, t.transaction_number as original_transaction_number,
+    const { rows: [ret] } = await db.execute({ sql: `SELECT r.*, t.currency, t.exchange_rate, t.transaction_number as original_transaction_number,
       (SELECT created_at FROM exchange_conversions ec WHERE ec.return_id = r.id) as converted_at,
       (SELECT reason FROM exchange_conversions ec WHERE ec.return_id = r.id) as converted_reason,
       (SELECT e2.first_name || ' ' || e2.last_name FROM exchange_conversions ec JOIN employees e2 ON e2.id = ec.override_by WHERE ec.return_id = r.id) as converted_authorized_by,
@@ -3293,7 +3325,7 @@ function quotePdfModel(q, s) {
     party: { label: 'Bill To', lines: [q.customer_name, q.customer_phone, q.customer_email] },
     tables: [{ mainCol: 1, columns, rows: (q.items || []).map(i => i.is_comment ? commentRowPdf(i.product_name, cols, 1) : i.serial_number ? commentRowPdf(`Serial: ${i.serial_number}`, cols, 1) : ({
       cells: cells(i),
-      sub: lineDiscountLabel(i) || (parseFloat(i.discount_amount) > 0 ? `Price includes ${fmt(i.discount_amount)} discount` : ''),
+      sub: lineDiscountLabel(i, docFxNow) || (parseFloat(i.discount_amount) > 0 ? `Price includes ${fmt(i.discount_amount)} discount` : ''),
     })) }],
     totals: [
       { label: 'Subtotal', value: fmt(totals.subtotal) },
@@ -3301,7 +3333,7 @@ function quotePdfModel(q, s) {
       { label: 'Tax', value: fmt(q.tax_amount) },
       { label: 'TOTAL', value: fmt(q.total), style: 'grand' },
     ],
-    notes: [q.notes ? `Notes: ${q.notes}` : ''],
+    notes: [currencyNote(q.total), q.notes ? `Notes: ${q.notes}` : ''],
     signatures: q.approval_signature ? [{ label: 'Approved By', name: q.approved_by_name || '', signedAt: pdfDateTime(q.approved_at), image: q.approval_signature }] : [],
     footer: s.receipt_footer || 'Thank you for your business!',
   };
@@ -3400,6 +3432,7 @@ function rentalQuotePdfModel(q, s) {
       { label: 'TOTAL DUE AT CHECKOUT', value: fmt(sum.total), style: 'grand' },
     ],
     notes: [
+      currencyNote(sum.total),
       sum.deposit_waived ? '' : `The refundable deposit (${fmt(sum.deposit)}) is returned when the equipment comes back on time and in the condition it went out; late return or damage charges are deducted from it.`,
       'Rental fees are estimated for the period shown and are finalized at checkout based on the actual checkout time and return due date.',
       q.notes ? `Notes: ${q.notes}` : '',
@@ -3426,7 +3459,7 @@ function receiptPdfModel(tx, s) {
         ...tx.layaway.items.map(i => ({ cells: [i.product_name, i.quantity, fmt(i.unit_price), fmt(i.line_total)], sub: i.sku || '' })),
       ] }] : []),
     ],
-    notes: tx.layaway ? [`Layaway ${tx.layaway.plan_number}: ${layawaySummaryRows(tx.layaway).map(([k, v]) => `${k} ${v}`).join(', ')}`] : [],
+    notes: docFxNow ? [currencyNote(tx.total)] : tx.layaway ? [`Layaway ${tx.layaway.plan_number}: ${layawaySummaryRows(tx.layaway).map(([k, v]) => `${k} ${v}`).join(', ')}`] : [],
     totals: [
       ...(ld => ld > 0 ? [{ label: 'Before Discounts', value: fmt(parseFloat(tx.subtotal) + ld) }, { label: 'Line Discounts', value: `-${fmt(ld)}`, style: 'green' }] : [])(lineDiscountTotal(tx)),
       { label: 'Subtotal', value: fmt(tx.subtotal) },
@@ -3479,6 +3512,7 @@ function rentalInvoicePdfModel(agreement, tx, s) {
       { label: 'TOTAL', value: fmt(tx.total), style: 'grand' },
       { label: 'Payment', value: (tx.payment_method || '').replace(/_/g, ' ').toUpperCase(), style: 'muted' },
     ],
+    notes: [currencyNote(tx.total)],
     signatures: [
       sig('Issued - Customer', agreement.customer_name, agreement.issue_customer_signature, agreement.issued_at),
       sig('Issued - Security', agreement.issue_security_employee_name, agreement.issue_security_signature, agreement.issue_security_confirmed_at),
@@ -3536,7 +3570,7 @@ function rentalSummaryPdfModel(agreement, s) {
       ...(f.checkoutRows.length ? [{ label: 'Checkout Charges', style: 'heading' }, ...f.checkoutRows.map(([label, value]) => ({ label, value }))] : []),
       ...(f.settlementRows.length ? [{ label: 'Return Settlement', style: 'heading' }, ...f.settlementRows.map(([label, value]) => ({ label, value })), { label: f.balanceLabel, value: f.balanceDisplay, style: 'grand' }] : []),
     ],
-    notes: [f.dispositionLine],
+    notes: [f.dispositionLine, currencyNote()],
     signatures: [...f.signatures.map(([label, name, image, at]) => ({ label, name, image, signedAt: at ? pdfDateTime(at) : '' })), ...blankSignatureLabels(!!agreement.issue_customer_signature).map(label => ({ label }))],
     footer: s.receipt_footer || 'Thank you for your business!',
   };
@@ -3814,6 +3848,21 @@ async function sendLeadAssignedEmail(lead) {
     </div>`,
   });
 }
+
+// Documents made out in the currency of the quote / sale / rental they're for.
+buildReceiptHtml = inDocCurrency(buildReceiptHtml);
+buildVoidReceiptHtml = inDocCurrency(buildVoidReceiptHtml);
+buildReturnReceiptHtml = inDocCurrency(buildReturnReceiptHtml);
+buildCancellationReceiptHtml = inDocCurrency(buildCancellationReceiptHtml);
+buildRentalInvoiceHtml = inDocCurrency(buildRentalInvoiceHtml);
+buildRentalSummaryHtml = inDocCurrency(buildRentalSummaryHtml);
+buildQuoteHtml = inDocCurrency(buildQuoteHtml);
+buildRentalQuoteHtml = inDocCurrency(buildRentalQuoteHtml);
+quotePdfModel = inDocCurrency(quotePdfModel);
+rentalQuotePdfModel = inDocCurrency(rentalQuotePdfModel);
+receiptPdfModel = inDocCurrency(receiptPdfModel);
+rentalInvoicePdfModel = inDocCurrency(rentalInvoicePdfModel);
+rentalSummaryPdfModel = inDocCurrency(rentalSummaryPdfModel);
 
 module.exports = router;
 module.exports.sendRentalApplicationEmail = sendRentalApplicationEmail;

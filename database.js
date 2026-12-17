@@ -4282,6 +4282,16 @@ async function _init() {
       previous_json TEXT
     )`,
     'CREATE INDEX IF NOT EXISTS idx_branch_transfer_reopenings_transfer ON branch_transfer_reopenings(transfer_id)',
+    // Quotes, sales and rentals in another currency (lib/docCurrency.js): amounts
+    // stay in base; NULL = base currency, rate = base per 1 unit.
+    'ALTER TABLE quotations ADD COLUMN currency TEXT',
+    'ALTER TABLE quotations ADD COLUMN exchange_rate REAL',
+    'ALTER TABLE transactions ADD COLUMN currency TEXT',
+    'ALTER TABLE transactions ADD COLUMN exchange_rate REAL',
+    'ALTER TABLE rental_agreements ADD COLUMN currency TEXT',
+    'ALTER TABLE rental_agreements ADD COLUMN exchange_rate REAL',
+    'ALTER TABLE sp_rental_charge_bills ADD COLUMN currency TEXT',
+    'ALTER TABLE sp_rental_charge_bills ADD COLUMN exchange_rate REAL',
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_discount_pct', '15')",
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_purchase_limit_staff', '45000')",
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_purchase_limit_manager', '150000')",

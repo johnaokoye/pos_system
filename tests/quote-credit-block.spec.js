@@ -63,7 +63,8 @@ test('POS: a blocked customer pays COD; the notice comes only with Charge to Acc
   const s = String(Date.now());
   const cust = await api(page, 'POST', '/customers', { address: '1 Test Road', first_name: 'Blocked', last_name: `Cod${s}`, phone: `874${s.slice(-7)}`, customer_type: 'credit', credit_enabled: 1, credit_limit: 1000000, credit_terms_days: 30 });
   await api(page, 'PATCH', `/customers/${cust.id}/credit-block`, { blocked: true, reason: 'test hold' });
-  await page.evaluate(() => App.showSection('pos'));
+  // Other specs add drawers; the till's Open Drawer prompt would cover the page.
+  await page.evaluate(() => { App.showPOSDrawerModal = async () => {}; App.showSection('pos'); });
   await page.waitForFunction(() => App.allProducts?.length && App.posBranch);
   const p = await page.evaluate(() => App.allProducts.find(p => !p.is_rental && !p.has_variations && p.stock_qty > 5 && p.price > 0));
   await page.evaluate(() => { window.__alerts = []; const a = App.alert; App.alert = function (m, ...r) { window.__alerts.push(String(m)); return a.call(this, m, ...r); }; });

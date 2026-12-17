@@ -1228,7 +1228,7 @@ router.post('/:id/items/:itemId/link-product', async (req, res) => {
             const { rows: quoteLines } = await tx.execute({ sql: 'SELECT id, total FROM quotation_items WHERE quote_id = ? ORDER BY id', args: [quote.id] });
             const { shares } = allocateTicketDiscount(quoteLines.map(l => l.total), quote.discount_amount);
             const lineShare = shares[quoteLines.findIndex(l => l.id === qItem.id)] || 0;
-            const newLineTax = parseFloat(((qItem.total - lineShare) * product.tax_rate / 100).toFixed(2));
+            const newLineTax = require('../lib/docCurrency').amount((qItem.total - lineShare) * product.tax_rate / 100, require('../lib/docCurrency').docFx(quote));
             const taxDelta = parseFloat((newLineTax - qItem.tax_amount).toFixed(2));
             await tx.execute({ sql: 'UPDATE quotation_items SET tax_amount = ? WHERE id = ?', args: [newLineTax, qItem.id] });
             const newTaxTotal = parseFloat((quote.tax_amount + taxDelta).toFixed(2));

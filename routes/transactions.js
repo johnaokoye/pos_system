@@ -32,6 +32,7 @@ const { blockedMessage, creditLimitError, quoteCreditReleased } = require('../li
 const { resolveUnit, lineName, parseQty, stockUnits } = require('../lib/units');
 const { isSerialNumberProduct, serialNumberLabel, serialNumberOf, serialClashError } = require('../lib/serialNumber');
 const { checkDiscountEligibility } = require('./promotions');
+const docCurrency = require('../lib/docCurrency');
 const { allocateTicketDiscount, returnedDiscountShare, promoLineFlags } = require('../lib/ticketDiscount');
 const { staffAccountFor, staffSettings, staffSaleError } = require('../lib/staffPurchases');
 const { UNAPPLIED_SQL, paymentReceipt } = require('../lib/customerPayments');
@@ -139,6 +140,11 @@ router.post('/hold', requirePermission('pos_hold'), async (req, res) => {
     let salespersonId;
     try { salespersonId = await ticketSalesperson(created_by || employee_id, req.body.salesperson_id, customer_id); } catch (e) { return res.status(400).json({ error: e.message }); }
 
+    // A ticket in another currency (lib/docCurrency.js), at today's rate.
+    let fx;
+    try { fx = await docCurrency.currentFx(db, req.body.currency); } catch(e) { return res.status(400).json({ error: e.message }); }
+    const unitPrices = items.map(item => docCurrency.unitPrice(parseFloat(item.unit_price) || 0, fx));
+
     const hold_number = 'HOLD-' + Date.now();
     // A line's manual % discount (and who overrode the store limit) is kept
     // so Hold Recall restores it; checkout re-validates it as usual. Line
@@ -146,19 +152,19 @@ router.post('/hold', requirePermission('pos_hold'), async (req, res) => {
     // checkout (lib/ticketDiscount.js).
     // A "$" line discount (discount_fixed) is held as the amount, with its
     // equivalent % alongside.
-    const lineGross = items.map(item => parseFloat(((parseFloat(item.unit_price) || 0) * (Number(item.quantity) || 0)).toFixed(2)));
+    const lineGross = items.map((item, i) => docCurrency.amount(unitPrices[i] * (Number(item.quantity) || 0), fx));
     const lineFixed = items.map((item, i) => Math.min(lineGross[i], Math.max(0, parseFloat(item.discount_fixed) || 0)) || null);
     const linePct = items.map((item, i) => lineFixed[i] ? (lineGross[i] > 0 ? parseFloat((lineFixed[i] / lineGross[i] * 100).toFixed(4)) : 0) : Math.min(100, Math.max(0, parseFloat(item.discount_percent) || 0)));
-    const lineDisc = lineGross.map((g, i) => lineFixed[i] ? parseFloat(lineFixed[i].toFixed(2)) : parseFloat((g * linePct[i] / 100).toFixed(2)));
-    const lineTotals = lineGross.map((g, i) => parseFloat((g - lineDisc[i]).toFixed(2)));
+    const lineDisc = lineGross.map((g, i) => docCurrency.discountAmount(lineFixed[i] || g * linePct[i] / 100, fx));
+    const lineTotals = lineGross.map((g, i) => docCurrency.amount(g - lineDisc[i], fx));
     // A promotion's discount goes on the lines it covers only (promo_line).
-    const { discount: disc, shares: ticketShares } = allocateTicketDiscount(lineTotals, discount_amount, sourceReturnId ? null : promoLineFlags(items));
+    const { discount: disc, shares: ticketShares } = allocateTicketDiscount(lineTotals, sourceReturnId ? discount_amount : docCurrency.discountAmount(discount_amount, fx), sourceReturnId ? null : promoLineFlags(items));
     const shares = sourceReturnId ? ticketShares.map(() => 0) : ticketShares;
     // A tax-exempt ticket (the POS Tax Exempt button, or an exempt customer)
     // is held without tax and comes back exempt on recall.
     const taxExempt = req.body.tax_exempt ? 1 : 0;
     const taxExemptionNumber = taxExempt ? (String(req.body.tax_exemption_number || '').trim() || null) : null;
-    const lineTaxes = items.map((item, i) => taxExempt ? 0 : parseFloat(((lineTotals[i] - shares[i]) * (parseFloat(item.tax_rate) || 0) / 100).toFixed(2)));
+    const lineTaxes = items.map((item, i) => taxExempt ? 0 : docCurrency.amount((lineTotals[i] - shares[i]) * (parseFloat(item.tax_rate) || 0) / 100, fx));
     const subtotal = parseFloat(lineTotals.reduce((s, t) => s + t, 0).toFixed(2));
     const tax_amount = parseFloat(lineTaxes.reduce((s, t) => s + t, 0).toFixed(2));
     const total = parseFloat((subtotal - disc + tax_amount).toFixed(2));
@@ -167,8 +173,8 @@ router.post('/hold', requirePermission('pos_hold'), async (req, res) => {
     let committed = false;
     try {
       const result = await txn.execute({
-        sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,subtotal,tax_amount,discount_amount,total,payment_method,status,notes,amount_tendered,change_amount,promotion_code,promotion_name,discount_source,ticket_discount_percent,po_number,discount_override_by,tax_exempt,tax_exemption_number,source_return_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?)`,
-        args: [hold_number, customer_id || null, employee_id || 1, created_by || employee_id || 1, salespersonId, branch_id || null, subtotal, tax_amount, disc, total, 'hold', 'hold', notes || null, promotion_code || null, promotion_name || null, disc > 0 ? discountSource : null, disc > 0 ? ticketPct : null, String(req.body.po_number || '').trim() || null, disc > 0 && discountSource === 'manual' ? (Number(req.body.discount_override_employee_id) || null) : null, taxExempt, taxExemptionNumber, sourceReturnId]
+        sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,subtotal,tax_amount,discount_amount,total,payment_method,status,notes,amount_tendered,change_amount,promotion_code,promotion_name,discount_source,ticket_discount_percent,po_number,discount_override_by,tax_exempt,tax_exemption_number,source_return_id,currency,exchange_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [hold_number, customer_id || null, employee_id || 1, created_by || employee_id || 1, salespersonId, branch_id || null, subtotal, tax_amount, disc, total, 'hold', 'hold', notes || null, promotion_code || null, promotion_name || null, disc > 0 ? discountSource : null, disc > 0 ? ticketPct : null, String(req.body.po_number || '').trim() || null, disc > 0 && discountSource === 'manual' ? (Number(req.body.discount_override_employee_id) || null) : null, taxExempt, taxExemptionNumber, sourceReturnId, fx ? fx.currency : null, fx ? fx.exchange_rate : null]
       });
       const txId = Number(result.lastInsertRowid);
       for (const [i, item] of items.entries()) {
@@ -192,7 +198,7 @@ router.post('/hold', requirePermission('pos_hold'), async (req, res) => {
         }
         await txn.execute({
           sql: `INSERT INTO transaction_items (transaction_id,product_id,product_name,sku,quantity,unit_price,discount_amount,tax_amount,total,variation_id,variation_name,serial_number,sell_unit,units_per,uom_id,is_comment,is_delivery,discount_percent,discount_override_by,discount_fixed,is_q_item,transfer_from_branch_id,transfer_qty,ticket_discount) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-          args: [txId, item.product_id || null, serial ? serialNumberLabel(serial) : item.product_name, item.sku || '', item.is_comment && !item.product_id ? 1 : item.quantity, parseFloat(item.unit_price) || 0, lineDisc[i], lineTax, lineTotal, item.variation_id || null, item.variation_name || null, serial || null, sellUnit, unitsPer, uomId, item.is_comment && !item.product_id ? 1 : 0, item.is_delivery && !item.product_id ? 1 : 0, linePct[i], linePct[i] > 0 ? (item.discount_override_employee_id || null) : null, lineFixed[i] && linePct[i] > 0 ? lineFixed[i] : null, item.is_q_item && !item.product_id ? 1 : 0, transfer?.from ?? null, transfer?.qty ?? null, shares[i]]
+          args: [txId, item.product_id || null, serial ? serialNumberLabel(serial) : item.product_name, item.sku || '', item.is_comment && !item.product_id ? 1 : item.quantity, unitPrices[i], lineDisc[i], lineTax, lineTotal, item.variation_id || null, item.variation_name || null, serial || null, sellUnit, unitsPer, uomId, item.is_comment && !item.product_id ? 1 : 0, item.is_delivery && !item.product_id ? 1 : 0, linePct[i], linePct[i] > 0 ? (item.discount_override_employee_id || null) : null, lineFixed[i] && linePct[i] > 0 ? lineFixed[i] : null, item.is_q_item && !item.product_id ? 1 : 0, transfer?.from ?? null, transfer?.qty ?? null, shares[i]]
         });
       }
       await txn.commit();
@@ -872,6 +878,21 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         spRentalPool.get(l.product_id).push(l);
       }
     }
+    // Made out in another currency (lib/docCurrency.js): a quote's own currency
+    // and locked rate while it's valid, else today's rate. The till says which
+    // rate it showed the customer — one changed since then is refused.
+    let fx = null;
+    if (!req.apiKey) {
+      try {
+        const { rows: [q] } = quote_id ? await db.execute({ sql: 'SELECT currency, exchange_rate, valid_until FROM quotations WHERE id = ?', args: [quote_id] }) : { rows: [] };
+        fx = q ? await docCurrency.quoteFx(db, q) : await docCurrency.currentFx(db, req.body.currency);
+      } catch(e) { return res.status(400).json({ error: e.message }); }
+      const shown = Number(req.body.exchange_rate) || null;
+      if (shown && (!fx || Math.abs(shown - fx.exchange_rate) > 1e-6)) {
+        return res.status(400).json({ code: 'exchange_rate_changed', error: 'The exchange rate has changed since this ticket was opened. Reload the POS, then check the new total with the customer' });
+      }
+    }
+    const cents = n => docCurrency.amount(n, fx);
     let subtotal = 0, tax_amount = 0;
     const processedItems = [];
     for (const item of items) {
@@ -897,8 +918,8 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         const product_name = String(item.product_name || '').trim() || 'Delivery';
         const unit_price = parseFloat(item.unit_price);
         if (!(unit_price >= 0)) throw new Error(`Enter a price for the delivery line "${product_name}"`);
-        const lineTotal = parseFloat(unit_price.toFixed(2));
-        const lineTax = isTaxExempt ? 0 : parseFloat((lineTotal * storeTaxRate / 100).toFixed(2));
+        const lineTotal = cents(unit_price);
+        const lineTax = isTaxExempt ? 0 : cents(lineTotal * storeTaxRate / 100);
         subtotal += lineTotal;
         tax_amount += lineTax;
         processedItems.push({ product: null, variation: null, customName: product_name, isDelivery: 1, quantity: 1, unit_price: lineTotal, lineTotal, lineTax, taxRate: storeTaxRate, discount: 0, discountPercent: 0, discountOverrideBy: null });
@@ -908,9 +929,9 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         const product_name = (item.product_name || '').trim();
         if (!product_name) throw new Error('A custom line item needs a name');
         const quantity = parseInt(item.quantity) || 1;
-        const unit_price = parseFloat(item.unit_price) || 0;
-        const grossLineTotal = parseFloat((unit_price * quantity).toFixed(2));
-        const lineTax = isTaxExempt ? 0 : parseFloat((grossLineTotal * (parseFloat(item.tax_rate) || 0) / 100).toFixed(2));
+        const unit_price = docCurrency.unitPrice(parseFloat(item.unit_price) || 0, fx);
+        const grossLineTotal = cents(unit_price * quantity);
+        const lineTax = isTaxExempt ? 0 : cents(grossLineTotal * (parseFloat(item.tax_rate) || 0) / 100);
         subtotal += grossLineTotal;
         tax_amount += lineTax;
         processedItems.push({ product: null, variation: null, customName: product_name, quantity, unit_price, lineTotal: grossLineTotal, lineTax, taxRate: parseFloat(item.tax_rate) || 0, discount: 0, discountPercent: 0, discountOverrideBy: null });
@@ -929,8 +950,8 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         if (!serialNumber) continue;
         const clash = await serialClashError(db, serialNumber);
         if (clash) throw new Error(clash);
-        const unit_price = product.price || 0;
-        const lineTax = isTaxExempt ? 0 : parseFloat((unit_price * product.tax_rate / 100).toFixed(2));
+        const unit_price = fx ? cents(product.price) : product.price || 0;
+        const lineTax = isTaxExempt ? 0 : cents(unit_price * product.tax_rate / 100);
         subtotal += unit_price;
         tax_amount += lineTax;
         processedItems.push({ product, variation: null, serialNumber, quantity: 1, unit_price, lineTotal: unit_price, lineTax, taxRate: product.tax_rate || 0, discount: 0, discountPercent: 0, discountOverrideBy: null, promoLine: item.promo_line });
@@ -953,7 +974,8 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         variation = v;
         unit_price = v.price != null ? v.price : parseFloat((product.price + (v.price_modifier || 0)).toFixed(2));
       }
-      const grossLineTotal = parseFloat((unit_price * item.quantity).toFixed(2));
+      unit_price = docCurrency.unitPrice(unit_price, fx);
+      const grossLineTotal = cents(unit_price * item.quantity);
 
       // Manual per-line discount — re-validated here (not just trusted from
       // the POS UI's own check) so a bypassed client can't apply one to an
@@ -982,11 +1004,11 @@ router.post('/', requirePermission('pos'), async (req, res) => {
           { const selfErr = selfOverrideError(item.discount_override_employee_id, [req.employee?.id, employee_id, createdBy]); if (selfErr) throw new Error(`${product.name}: ${selfErr}`); }
           discountOverrideBy = item.discount_override_employee_id;
         }
-        discountAmount = discountFixed ? parseFloat(discountFixed.toFixed(2)) : parseFloat((grossLineTotal * discountPercent / 100).toFixed(2));
+        discountAmount = docCurrency.discountAmount(discountFixed || grossLineTotal * discountPercent / 100, fx);
       }
 
-      const lineTotal = parseFloat((grossLineTotal - discountAmount).toFixed(2));
-      const lineTax = isTaxExempt ? 0 : parseFloat((lineTotal * product.tax_rate / 100).toFixed(2));
+      const lineTotal = cents(grossLineTotal - discountAmount);
+      const lineTax = isTaxExempt ? 0 : cents(lineTotal * product.tax_rate / 100);
       subtotal += lineTotal;
       tax_amount += lineTax;
       // Part of the line coming from another branch (lib/saleTransfers.js).
@@ -1017,6 +1039,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
     const salePromoCode = staffDiscount ? null : (promotion_code || null);
     const salePromoName = staffDiscount ? (disc > 0 ? 'Staff Discount' : null) : (promotion_name || null);
     if (discountPreTax) {
+      if (fx) disc = docCurrency.discountAmount(disc, fx);
       // A promotion's discount is spread over the lines it covers only
       // (items[].promo_line from the till) — not a staff discount.
       const split = allocateTicketDiscount(processedItems.map(p => p.lineTotal), disc, promoLineFlags(processedItems.map(p => ({ promo_line: p.promoLine })), { staff: staffDiscount }));
@@ -1024,7 +1047,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       tax_amount = 0;
       processedItems.forEach((p, i) => {
         p.ticketDiscount = split.shares[i];
-        p.lineTax = isTaxExempt ? 0 : parseFloat(((p.lineTotal - p.ticketDiscount) * p.taxRate / 100).toFixed(2));
+        p.lineTax = isTaxExempt ? 0 : cents((p.lineTotal - p.ticketDiscount) * p.taxRate / 100);
         tax_amount += p.lineTax;
       });
     }
@@ -1045,7 +1068,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
     let ticketDiscountOverrideBy = null;
     if (disc > 0 && maxLineDiscountPercent > 0 && !source_return_id && !salePromoName && !quote_id && !req.apiKey) {
       const ticketPct = subtotal > 0 ? disc / subtotal * 100 : 100;
-      if (disc > subtotal * maxLineDiscountPercent / 100 + 0.005) {
+      if (disc > subtotal * maxLineDiscountPercent / 100 + (fx ? 0.02 : 0.005)) {
         const overrideId = Number(req.body.discount_override_employee_id) || null;
         if (!overrideId) return res.status(400).json({ code: 'ticket_discount_override_required', error: `A ${ticketPct.toFixed(2).replace(/\.?0+$/, '')}% ticket discount (${disc.toFixed(2)}) exceeds the store limit of ${maxLineDiscountPercent}% — manager override required` });
         const { rows: [overrider] } = await db.execute({ sql: 'SELECT sg.permissions FROM employees e LEFT JOIN security_groups sg ON e.security_group_id = sg.id WHERE e.id = ? AND e.active = 1', args: [overrideId] });
@@ -1176,7 +1199,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         throw Object.assign(new Error('This held ticket is no longer on hold — it may already have been completed at another till. Check Transactions before taking payment again.'), { status: 409, holdGone: true });
       }
       const txSource = req.apiKey ? 'online' : 'pos';
-      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,promotion_code,promotion_name,total,payment_method,amount_tendered,change_amount,is_credit,notes,source_return_id,store_credit_applied,cash_back_applied,tax_exempt,tax_exemption_number,approval_code,source,discount_pre_tax,po_number,discount_override_by) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, customer_id || null, employee_id || 1, createdBy, salespersonId, branch_id || null, saleDrawerId, subtotal, tax_amount, disc, salePromoCode, salePromoName, total, method, tendered, change > 0 ? change : 0, isCredit ? 1 : 0, notes || null, source_return_id || null, storeCredit > 0 ? storeCredit : 0, cashBack > 0 ? cashBack : 0, isTaxExempt, tax_exemption_number || null, finalApprovalCode, txSource, discountPreTax, poNumber, ticketDiscountOverrideBy] });
+      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,promotion_code,promotion_name,total,payment_method,amount_tendered,change_amount,is_credit,notes,source_return_id,store_credit_applied,cash_back_applied,tax_exempt,tax_exemption_number,approval_code,source,discount_pre_tax,po_number,discount_override_by,currency,exchange_rate) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, customer_id || null, employee_id || 1, createdBy, salespersonId, branch_id || null, saleDrawerId, subtotal, tax_amount, disc, salePromoCode, salePromoName, total, method, tendered, change > 0 ? change : 0, isCredit ? 1 : 0, notes || null, source_return_id || null, storeCredit > 0 ? storeCredit : 0, cashBack > 0 ? cashBack : 0, isTaxExempt, tax_exemption_number || null, finalApprovalCode, txSource, discountPreTax, poNumber, ticketDiscountOverrideBy, fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
       const txId = Number(txResult.lastInsertRowid);
 
       const paymentLegs = tenderLegs || [{ payment_method: method, amount: total, approval_code: finalApprovalCode }];
@@ -1326,7 +1349,7 @@ router.get('/:id/returns', requireAuth, async (req, res) => {
 // return receipt (routes/email.js's buildReturnReceiptHtml needs these joins).
 router.get('/returns/:id', requireAuth, async (req, res) => {
   try {
-    const { rows: [ret] } = await db.execute({ sql: `SELECT r.*, t.transaction_number as original_transaction_number,
+    const { rows: [ret] } = await db.execute({ sql: `SELECT r.*, t.currency, t.exchange_rate, t.transaction_number as original_transaction_number,
       c.first_name || ' ' || c.last_name as customer_name, c.email as customer_email,
       c.customer_number, c.address as customer_address, c.city as customer_city, c.state as customer_state, c.zip as customer_zip,
       (SELECT ap.payment_number FROM account_payments ap WHERE ap.return_id = r.id AND ap.payment_method = 'credit_note' ORDER BY ap.id LIMIT 1) as credit_note_number,

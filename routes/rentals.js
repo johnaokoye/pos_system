@@ -11,6 +11,7 @@ const { checkoutCashOnlySql, refundMethodFor, depositRefundState } = require('..
 // The live Payables bank-transfer request for an agreement's deposit refund.
 const REFUND_REQUEST_COLS = `(SELECT crr.request_number FROM customer_refund_requests crr WHERE crr.rental_agreement_id = ra.id AND crr.status IN ('submitted','approved') ORDER BY crr.id DESC LIMIT 1) as refund_request_number,
       (SELECT crr.status FROM customer_refund_requests crr WHERE crr.rental_agreement_id = ra.id AND crr.status IN ('submitted','approved') ORDER BY crr.id DESC LIMIT 1) as refund_request_status`;
+const docCurrency = require('../lib/docCurrency');
 const { allocateTicketDiscount } = require('../lib/ticketDiscount');
 const { ratePlanError } = require('../lib/rentalPricing');
 const { requirePermission, requireAnyPermission, requireAuth, can, canManageRentals, requireRentalsManage, requireRentalDeposits } = require('../lib/permissions');
@@ -377,15 +378,15 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       const estDueDateTime = new Date(`${agreement.due_date}T${estCheckoutDateTime.toISOString().slice(11, 19)}.000Z`);
       let estRentalSubtotal = 0, estTax = 0;
       for (const item of items) {
-        const estFee = item.is_mandatory ? 0 : feeFor({
+        const estFee = item.is_mandatory ? 0 : docCurrency.amount(feeFor({
           rental_classification: item.rental_classification,
           rental_rate: item.daily_rate,
           rental_weekly_rate: item.weekly_rate,
           rental_monthly_rate: item.monthly_rate,
           rental_hourly_rate: item.hourly_rate,
           rate_plan: item.rate_plan,
-        }, item.quantity, estCheckoutDateTime, estDueDateTime);
-        const estLineTax = parseFloat((estFee * (item.tax_rate || 0) / 100).toFixed(2));
+        }, item.quantity, estCheckoutDateTime, estDueDateTime), docCurrency.docFx(agreement));
+        const estLineTax = docCurrency.amount(estFee * (item.tax_rate || 0) / 100, docCurrency.docFx(agreement));
         item.estimated_rental_fee = estFee;
         // Deposit mirrors fee + tax (the "Sales Total"), not the fee alone —
         // matches what's actually charged at checkout below. Waived for an
@@ -551,6 +552,9 @@ router.post('/agreements', requirePermission('rentals_checkout'), async (req, re
     const planError = ratePlanError(rate_plan, window.start, window.end, lines.filter(l => !l.isMandatory).map(rateLineOf));
     if (planError) return res.status(400).json({ error: planError });
 
+    // Made out in another currency: today's rate, kept to the end of the rental.
+    let fx;
+    try { fx = await docCurrency.currentFx(db, req.body.currency); } catch(e) { return res.status(400).json({ error: e.message }); }
     const agreement_number = await nextNumber(db, 'rental_agreements', 'agreement_number', 'RA-', 6);
 
     const tx = await db.transaction('write');
@@ -563,12 +567,12 @@ router.post('/agreements', requirePermission('rentals_checkout'), async (req, re
       // cashier charges for them at checkout) — only WHO does the delivery/
       // operating (driver_id/operator_id) is deferred, to issue/return time.
       const agreementId = await insertPendingAgreement(tx, {
-        agreement_number, customer_id, employee_id, branch_id, sales_branch_id, due_date, notes, lines,
-        delivery_required: delivery_required ? 1 : 0, delivery_cost: delivery_required ? parseFloat(delivery_cost || 0) : 0,
+        agreement_number, customer_id, employee_id, branch_id, sales_branch_id, due_date, notes, lines, fx,
+        delivery_required: delivery_required ? 1 : 0, delivery_cost: delivery_required ? docCurrency.amount(delivery_cost, fx) : 0,
         delivery_address: delivery_required ? (delivery_address || null) : null,
-        pickup_required: pickup_required ? 1 : 0, pickup_cost: pickup_required ? parseFloat(pickup_cost || 0) : 0,
+        pickup_required: pickup_required ? 1 : 0, pickup_cost: pickup_required ? docCurrency.amount(pickup_cost, fx) : 0,
         pickup_address: pickup_required ? String(pickup_address).trim() : null,
-        operator_required: operator_required ? 1 : 0, operator_fee: operator_required ? parseFloat(operator_fee || 0) : 0,
+        operator_required: operator_required ? 1 : 0, operator_fee: operator_required ? docCurrency.amount(operator_fee, fx) : 0,
         customer_pickup: customer_pickup ? 1 : 0, rate_plan,
       });
 
@@ -671,17 +675,19 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
     const checkoutDateTime = new Date(Math.floor(Date.now() / 1000) * 1000);
     const dueDateTime = new Date(`${agreement.due_date}T${checkoutDateTime.toISOString().slice(11, 19)}.000Z`);
 
+    // In another currency (lib/docCurrency.js): at the agreement's locked rate.
+    const fx = docCurrency.docFx(agreement);
     let rentalSubtotal = 0, taxAmount = 0;
     for (const item of existingItems) {
-      item.rentalFee = item.is_mandatory ? 0 : feeFor({
+      item.rentalFee = item.is_mandatory ? 0 : docCurrency.amount(feeFor({
         rental_classification: item.rental_classification,
         rental_rate: item.daily_rate,
         rental_weekly_rate: item.weekly_rate,
         rental_monthly_rate: item.monthly_rate,
         rental_hourly_rate: item.hourly_rate,
         rate_plan: item.rate_plan,
-      }, item.quantity, checkoutDateTime, dueDateTime);
-      item.lineTax = parseFloat((item.rentalFee * (item.tax_rate || 0) / 100).toFixed(2));
+      }, item.quantity, checkoutDateTime, dueDateTime), fx);
+      item.lineTax = docCurrency.amount(item.rentalFee * (item.tax_rate || 0) / 100, fx);
       // Deposit mirrors fee + tax (the "Sales Total" on the printed invoice),
       // not the fee alone — so what's held as refundable equals what was
       // actually charged as the sale, tax included. Waived entirely when an
@@ -719,7 +725,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
       taxAmount = 0;
       existingItems.forEach((item, i) => {
         item.ticketDiscount = discountSplit.shares[i];
-        item.lineTax = parseFloat(((item.rentalFee - item.ticketDiscount) * (item.tax_rate || 0) / 100).toFixed(2));
+        item.lineTax = docCurrency.amount((item.rentalFee - item.ticketDiscount) * (item.tax_rate || 0) / 100, fx);
         taxAmount += item.lineTax;
       });
       taxAmount = parseFloat(taxAmount.toFixed(2));
@@ -749,7 +755,7 @@ router.patch('/agreements/:id/checkout', requireAnyPermission('rentals_checkout'
     const tx = await db.transaction('write');
     let committed = false;
     try {
-      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,discount_pre_tax,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,1,?)`, args: [transaction_number, agreement.customer_id, finalizeEmployeeId || null, agreement.customer_id, salesBranchOf(agreement), drawer_session_id || null, rentalSubtotal + depositTotal + serviceFeesTotal, taxAmount, discountAmount, total, method, tendered, changeAmt, `Rental checkout ${agreement.agreement_number}`, 'pos', approvalCode, depositTotal] });
+      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,discount_pre_tax,rental_deposit,currency,exchange_rate) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?)`, args: [transaction_number, agreement.customer_id, finalizeEmployeeId || null, agreement.customer_id, salesBranchOf(agreement), drawer_session_id || null, rentalSubtotal + depositTotal + serviceFeesTotal, taxAmount, discountAmount, total, method, tendered, changeAmt, `Rental checkout ${agreement.agreement_number}`, 'pos', approvalCode, depositTotal, fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
       const checkoutTxId = Number(txResult.lastInsertRowid);
       // Per-leg rows are what drawer reconciliation and the tender reports
       // sum for a split sale (single-method checkouts fall back to
@@ -1255,7 +1261,7 @@ router.patch('/agreements/:id/pickup-service', requirePermission('rentals_issue'
       const cost = parseFloat(pickup_cost);
       if (!(cost >= 0)) return res.status(400).json({ error: 'Enter the pickup fee (0 for no charge)' });
       if (!String(pickup_address || '').trim()) return res.status(400).json({ error: "Enter the pickup address — ask the customer where it's being collected from, even if it's their own address" });
-      newRequired = 1; newCost = parseFloat(cost.toFixed(2)); newAddress = String(pickup_address).trim();
+      newRequired = 1; newCost = docCurrency.amount(cost, docCurrency.docFx(a)); newAddress = String(pickup_address).trim();
     }
 
     // What was charged at checkout — recorded at checkout since this
@@ -2545,6 +2551,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
     // A Special Project rental's charges go on the project's charges invoice
     // (lib/spRentalCharges.js): extra time is only the time past its due
     // date, never a credit for an early return or a true-up of the quoted price.
+    const fx = docCurrency.docFx(agreement); // locked rate (lib/docCurrency.js)
     const isProject = !!agreement.quotation_id;
     const projectDueAt = isProject ? dueDateTime(agreement) : null;
     const projectLines = [];
@@ -2562,7 +2569,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         if (qty <= 0 || qty > available) throw new Error(`Cannot return ${qty} of "${item.product_name}" — only ${available} outstanding`);
 
         const newReturned = item.quantity_returned + qty;
-        const damageFee = parseFloat(input.damage_fee || 0);
+        const damageFee = fx ? docCurrency.amount(input.damage_fee, fx) : parseFloat(input.damage_fee || 0);
         const notes = input.damage_notes ? (item.damage_notes ? `${item.damage_notes}\n${input.damage_notes}` : input.damage_notes) : item.damage_notes;
         const nowFullyReturned = newReturned >= item.quantity;
 
@@ -2576,12 +2583,12 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         if (!item.is_mandatory) {
           actualFeePerUnit = blendedFeePerUnit(item, checkoutDateTime, effectiveNow);
         }
-        let thisReturnActualFee = parseFloat((actualFeePerUnit * qty).toFixed(2));
+        let thisReturnActualFee = docCurrency.amount(actualFeePerUnit * qty, fx);
         const originalEstimatePerUnit = item.quantity ? item.rental_fee / item.quantity : 0;
-        const thisReturnEstimate = parseFloat((originalEstimatePerUnit * qty).toFixed(2));
+        const thisReturnEstimate = docCurrency.amount(originalEstimatePerUnit * qty, fx);
         let delta = parseFloat((thisReturnActualFee - thisReturnEstimate).toFixed(2));
         if (isProject) {
-          delta = parseFloat((spCharges.projectExtraTimePerUnit(item, checkoutDateTime, projectDueAt, effectiveNow) * qty).toFixed(2));
+          delta = docCurrency.amount(spCharges.projectExtraTimePerUnit(item, checkoutDateTime, projectDueAt, effectiveNow) * qty, fx);
           thisReturnActualFee = parseFloat((thisReturnEstimate + delta).toFixed(2));
           if (delta > 0) projectLines.push({ agreement_item_id: item.id, kind: 'extra_time', description: `Additional Rental Time — ${item.product_name}${qty > 1 ? ` × ${qty}` : ''}`, amount: delta, tax_rate: item.tax_rate || 0 });
         }
@@ -2591,7 +2598,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         // on that same delta must true-up with it, or an early return leaves
         // the customer paying tax on fee they never actually incurred (and a
         // late return would undercharge tax on the extra time).
-        taxAdjustmentTotal += parseFloat((delta * (item.tax_rate || 0) / 100).toFixed(2));
+        taxAdjustmentTotal += docCurrency.amount(delta * (item.tax_rate || 0) / 100, fx);
 
         await tx.execute({ sql: `UPDATE rental_agreement_items SET quantity_returned = ?, condition_in = ?, damage_notes = ?, damage_fee = damage_fee + ?, final_rental_fee = final_rental_fee + ?, returned_at = ? WHERE id = ?`, args: [newReturned, input.condition_in || item.condition_in, notes || null, damageFee, thisReturnActualFee, nowFullyReturned ? now.toISOString() : item.returned_at, item.id] });
 
@@ -2603,7 +2610,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
         // An override replaces the auto-computed duration adjustment, but the
         // tax truing-up (computed per item above) still applies to the real
         // elapsed time and is not affected by a manual override.
-        durationAdjustmentTotal = parseFloat(duration_adjustment_override) || 0;
+        durationAdjustmentTotal = docCurrency.amount(parseFloat(duration_adjustment_override) || 0, fx);
         if (isProject) {
           const first = projectLines.find(l => l.kind === 'extra_time');
           const rate = first ? first.tax_rate : ((existingItems.find(i => !i.is_mandatory) || {}).tax_rate || 0);
@@ -2677,7 +2684,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       if (!needsCashierHold && !isProject) {
         const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
         const method = checkoutIsCredit ? 'credit' : (settlementAmount >= 0 ? (payment_method || 'cash') : 'refund');
-        const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, salesBranchOf(agreement), settleDrawerId, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0)] });
+        const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit,currency,exchange_rate) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, salesBranchOf(agreement), settleDrawerId, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0), fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
         settlementTxId = Number(settleResult.lastInsertRowid);
 
         if (durationAdjustmentTotal !== 0) {
@@ -2792,7 +2799,7 @@ router.patch('/agreements/:id/collect-balance', (req, res, next) => {
       const changeAmt = tenderLegs ? 0 : Math.max(0, parseFloat((tendered - balance).toFixed(2)));
       const approvalCode = tenderLegs && tenderLegs.length === 1 ? tenderLegs[0].approval_code : null;
       const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
-      const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,rental_deposit) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, employee_id || agreement.employee_id, agreement.customer_id, agreement.sales_branch_id && Number(agreement.sales_branch_id) !== Number(agreement.branch_id) ? agreement.sales_branch_id : (branch_id || agreement.branch_id), drawer_session_id || null, parseFloat((balance - agreement.tax_adjustment_total).toFixed(2)), agreement.tax_adjustment_total, balance, method, tendered, changeAmt, `Rental settlement ${agreement.agreement_number}`, 'pos', approvalCode, -(agreement.deposit_total || 0)] });
+      const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,approval_code,rental_deposit,currency,exchange_rate) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, employee_id || agreement.employee_id, agreement.customer_id, agreement.sales_branch_id && Number(agreement.sales_branch_id) !== Number(agreement.branch_id) ? agreement.sales_branch_id : (branch_id || agreement.branch_id), drawer_session_id || null, parseFloat((balance - agreement.tax_adjustment_total).toFixed(2)), agreement.tax_adjustment_total, balance, method, tendered, changeAmt, `Rental settlement ${agreement.agreement_number}`, 'pos', approvalCode, -(agreement.deposit_total || 0), docCurrency.docFx(agreement)?.currency ?? null, docCurrency.docFx(agreement)?.exchange_rate ?? null] });
       settlementTxId = Number(settleResult.lastInsertRowid);
       if (tenderLegs) {
         for (const leg of tenderLegs) {

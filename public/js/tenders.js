@@ -1,24 +1,23 @@
 // POS tender modals (cash, card, gift card, deposit, split) and alternate currency helpers.
 Object.assign(App, {
   // ─── Cash Tender Modal ────────────────────────────────────
-  showCashTenderModal(total) {
+  // `fx` is the sale's own currency (doc-currency.js): the total is shown in
+  // it and it's the payment currency offered first, at the sale's rate.
+  showCashTenderModal(total, fx = null) {
     return new Promise(resolve => {
-      const base = this.activeCurrency || this.settings.currency || 'USD';
-      const alts = this.altCurrencies || [];
+      const alts = this._tenderCurrencies(fx);
       document.querySelectorAll('.modal-overlay').forEach(el => el.remove());
       const overlay = document.createElement('div');
       overlay.className = 'modal-overlay';
-      const currencyOpts = [
-        `<option value="${base}" data-rate="1">${base} — base currency</option>`,
-        ...alts.map(c => `<option value="${c.code}" data-rate="${c.rate}">${c.code} &nbsp;(${this._altRateLabel(c, base)})</option>`)
-      ].join('');
+      const currencyOpts = this._tenderCurrencyOptions(fx);
       overlay.innerHTML = `
         <div class="modal" style="max-width:380px">
           <div class="modal-header"><span class="modal-title">Cash Payment</span><button id="ctm-x" class="modal-close">✕</button></div>
           <div class="modal-body">
             <div style="text-align:center;background:var(--bg);border-radius:8px;padding:12px;margin-bottom:16px">
               <div style="font-size:12px;color:var(--text-muted);margin-bottom:2px;text-transform:uppercase;letter-spacing:.5px">Total Due</div>
-              <div style="font-size:30px;font-weight:700">${this.fmt(total)}</div>
+              <div style="font-size:30px;font-weight:700">${fx ? this._fmtIn(total, fx) : this.fmt(total)}</div>
+              ${fx ? `<div style="font-size:13px;color:var(--text-muted)">${this.fmt(total)} at ${this._rateText(fx)}</div>` : ''}
             </div>
             ${alts.length > 0 ? `
             <div class="form-group">
@@ -53,8 +52,14 @@ Object.assign(App, {
       overlay.querySelector('#ctm-cancel').addEventListener('click', cancel);
       overlay.querySelector('#ctm-confirm').addEventListener('click', () => {
         const r = this._ctmGetResult(total);
-        if (r) { overlay.remove(); resolve(r); }
+        if (!r) return;
+        // Paid in the sale's own currency: the base amounts follow the total,
+        // so rounding can't leave it a cent short.
+        if (fx && r.currency === fx.currency) r.amountTendered = parseFloat((total + r.changeAmount).toFixed(2));
+        overlay.remove();
+        resolve(r);
       });
+      if (fx) this._ctmUpdate(total);
       setTimeout(() => overlay.querySelector('#ctm-tendered')?.focus(), 50);
     });
   },
@@ -146,7 +151,13 @@ Object.assign(App, {
     if (cashResult?.changeRate && cashResult.changeRate !== 1) {
       return `${cashResult.changeCurrency} ${this._n2(cashResult.changeAmountAlt)}`;
     }
-    return this.fmt(changeBase);
+    // Change the cashier gave in the base currency, whatever the sale is in.
+    return cashResult ? this._docMoney(changeBase, null) : this.fmt(changeBase);
+  },
+
+  // Cash handed over in the base currency, on a sale in any currency.
+  _tenderedDisplay(tx, cashResult) {
+    return cashResult ? this._docMoney(tx.amount_tendered, null) : this.fmt(tx.amount_tendered);
   },
 
   // ─── Card Approval Code Modal ─────────────────────────────
@@ -358,8 +369,10 @@ Object.assign(App, {
   // can't take Gift Card for a deposit — see routes/rentals.js).
   // `allowGiftMe` offers Gift Me as a leg (POS sales only — the server records
   // it there); `rows` pre-fills legs, e.g. [{ method, amount, card_number }].
-  showSplitTenderModal(total, { exclude = [], allowGiftMe = false, rows: preset = null } = {}) {
+  // `fx` is the sale's own currency: every leg can then be entered in it.
+  showSplitTenderModal(total, { exclude = [], allowGiftMe = false, rows: preset = null, fx = null } = {}) {
     this._stmTotal = total;
+    this._stmFx = fx;
     this._stmExclude = allowGiftMe ? exclude : [...exclude, 'gift_me'];
     return new Promise(resolve => {
       document.querySelectorAll('.modal-overlay').forEach(el => el.remove());
@@ -371,7 +384,8 @@ Object.assign(App, {
           <div class="modal-body">
             <div style="text-align:center;background:var(--bg);border-radius:8px;padding:12px;margin-bottom:14px">
               <div style="font-size:12px;color:var(--text-muted);margin-bottom:2px;text-transform:uppercase;letter-spacing:.5px">Total Due</div>
-              <div style="font-size:26px;font-weight:700">${this.fmt(total)}</div>
+              <div style="font-size:26px;font-weight:700">${fx ? this._fmtIn(total, fx) : this.fmt(total)}</div>
+              ${fx ? `<div style="font-size:13px;color:var(--text-muted)">${this.fmt(total)} at ${this._rateText(fx)}</div>` : ''}
             </div>
             <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px">Add two or more tenders that together cover the full total. Charge Account${exclude.includes('gift_card') ? ' and Gift Card aren\'t' : ' isn\'t'} available as a split leg.</p>
             <div id="stm-rows"></div>
@@ -386,7 +400,7 @@ Object.assign(App, {
       document.body.appendChild(overlay);
       const rowsEl = overlay.querySelector('#stm-rows');
       rowsEl.innerHTML = preset?.length
-        ? preset.map(r => this._stmRowHtml(r.method, r.amount != null ? Number(r.amount).toFixed(2) : '', r)).join('') + (preset.length < 2 ? this._stmRowHtml('', Math.max(0, total - preset.reduce((t, r) => t + (Number(r.amount) || 0), 0)).toFixed(2)) : '')
+        ? preset.map(r => this._stmRowHtml(r.method, r.amount != null ? Number(r.amount).toFixed(2) : '', r)).join('') + (preset.length < 2 ? this._stmRowHtml('', this._fxIn(Math.max(0, total - preset.reduce((t, r) => t + (Number(r.amount) || 0), 0)), fx).toFixed(2)) : '')
         : this._stmRowHtml() + this._stmRowHtml();
       this._updateStmSummary(total);
 
@@ -397,7 +411,12 @@ Object.assign(App, {
         const rows = this._getStmRows();
         const applied = parseFloat(rows.reduce((sum, r) => sum + r.amount, 0).toFixed(2));
         if (rows.length < 2) { this.alert('Add at least two tenders to split payment', 'error'); return; }
-        if (Math.abs(applied - total) > 0.01) { this.alert('Tender amounts must add up to the total due', 'error'); return; }
+        if (Math.abs(applied - total) > Math.max(0.01, this._stmTolerance())) { this.alert('Tender amounts must add up to the total due', 'error'); return; }
+        // What rounding to the foreign cent left over goes on the last leg.
+        if (fx) {
+          const last = rows.filter(r => r.method !== 'gift_me').pop() || rows[rows.length - 1];
+          last.amount = parseFloat((last.amount + total - applied).toFixed(2));
+        }
         for (const r of rows) {
           if (r.method === 'gift_me' && !/^[A-Z0-9]{6,32}$/.test(r.approval_code.replace(/[\s-]+/g, '').toUpperCase())) { this.alert('Enter the Gift Me card number (6 to 32 letters or digits)', 'error'); return; }
           if (this._stmRefRequired(r.method) && !r.approval_code) { this.alert(`Enter a reference/approval number for ${r.method.replace('_',' ')}`, 'error'); return; }
@@ -434,19 +453,36 @@ Object.assign(App, {
   // equivalent (what's actually validated/sent to the server) is shown as a
   // live hint underneath, same conversion math as _ctmGetResult().
   _stmHasAltCurrencies() {
-    return (this.altCurrencies || []).length > 0;
+    return this._tenderCurrencies(this._stmFx).length > 0;
   },
 
-  _stmCurrencyOptionsHtml() {
+  // Only cash is taken in another currency — unless the sale itself is in one.
+  _stmShowsCurrency(method) {
+    return this._stmHasAltCurrencies() && (method === 'cash' || !!this._stmFx);
+  },
+
+  // How far the legs may be from the total: half a cent of the sale's currency.
+  _stmTolerance() {
+    return this._stmFx ? this._stmFx.exchange_rate * 0.005 + 0.005 : 0.005;
+  },
+
+  // Currencies a tender can be taken in: Settings' list, with the sale's own
+  // currency at the rate the sale was made out at.
+  _tenderCurrencies(fx = null) {
+    const list = (this.altCurrencies || []).filter(c => c.code !== fx?.currency);
+    return fx ? [{ code: fx.currency, base_per_unit: fx.exchange_rate, rate: 1 / fx.exchange_rate }, ...list] : list;
+  },
+
+  _tenderCurrencyOptions(fx = null, selected = fx?.currency) {
     const base = this.activeCurrency || this.settings.currency || 'USD';
     return [
       `<option value="${base}" data-rate="1">${base} — base currency</option>`,
-      ...(this.altCurrencies || []).map(c => `<option value="${c.code}" data-rate="${c.rate}">${c.code} (${this._altRateLabel(c, base)})</option>`),
+      ...this._tenderCurrencies(fx).map(c => `<option value="${c.code}" data-rate="${c.rate}" ${c.code === selected ? 'selected' : ''}>${c.code} (${this._altRateLabel(c, base)})</option>`),
     ].join('');
   },
 
   _stmRowHtml(method = '', amount = '', preset = null) {
-    const showCurrency = method === 'cash' && this._stmHasAltCurrencies();
+    const showCurrency = this._stmShowsCurrency(method);
     return `<div class="stm-row" style="margin-bottom:8px;padding:8px;border:1px solid var(--border);border-radius:6px">
       <div style="display:flex;gap:8px;align-items:center">
         <select class="stm-method" style="flex:1.4" onchange="App._stmRowMethodChanged(this)">${this._stmMethodOptionsHtml(method)}</select>
@@ -454,7 +490,7 @@ Object.assign(App, {
         <button type="button" class="btn btn-danger btn-sm" style="flex-shrink:0" onclick="this.closest('.stm-row').remove();App._updateStmSummary()">✕</button>
       </div>
       ${this._stmHasAltCurrencies() ? `<div class="stm-currency-wrap" style="margin-top:6px;${showCurrency ? '' : 'display:none'}">
-        <select class="stm-currency" style="width:100%" onchange="App._updateStmSummary()">${this._stmCurrencyOptionsHtml()}</select>
+        <select class="stm-currency" style="width:100%" onchange="App._updateStmSummary()">${this._tenderCurrencyOptions(this._stmFx, method === 'gift_me' ? null : this._stmFx?.currency)}</select>
         <div class="stm-currency-hint" style="font-size:11px;color:var(--text-muted);margin-top:2px"></div>
       </div>` : ''}
       <input type="text" class="stm-ref" autocomplete="off" placeholder="${method === 'gift_me' ? 'Gift Me card #' : 'Ref / Approval #'}" value="${this.escapeAttr(preset?.card_number || '')}" style="width:100%;margin-top:6px;box-sizing:border-box;${this._stmRefShown(method) ? '' : 'display:none'}">
@@ -470,7 +506,7 @@ Object.assign(App, {
     const ref2 = row.querySelector('.stm-ref2');
     if (ref2) ref2.style.display = selectEl.value === 'gift_me' ? '' : 'none';
     const curWrap = row.querySelector('.stm-currency-wrap');
-    if (curWrap) curWrap.style.display = (selectEl.value === 'cash' && this._stmHasAltCurrencies()) ? '' : 'none';
+    if (curWrap) curWrap.style.display = this._stmShowsCurrency(selectEl.value) ? '' : 'none';
     this._updateStmSummary();
   },
 
@@ -516,11 +552,12 @@ Object.assign(App, {
     const rows = this._getStmRows();
     const applied = parseFloat(rows.reduce((sum, r) => sum + r.amount, 0).toFixed(2));
     const remaining = parseFloat((total - applied).toFixed(2));
-    const balanced = Math.abs(remaining) <= 0.005;
+    const balanced = Math.abs(remaining) <= this._stmTolerance();
+    const money = n => this._docMoney(n, this._stmFx);
     summary.style.color = balanced ? 'var(--success)' : 'var(--danger)';
     summary.textContent = balanced
-      ? `Applied ${this.fmt(applied)} of ${this.fmt(total)} — balanced ✓`
-      : `Applied ${this.fmt(applied)} of ${this.fmt(total)} — Remaining ${this.fmt(remaining)}`;
+      ? `Applied ${money(applied)} of ${money(total)} — balanced ✓`
+      : `Applied ${money(applied)} of ${money(total)} — Remaining ${money(remaining)}`;
     if (confirmBtn) confirmBtn.disabled = !balanced || rows.length < 2;
   },
 
