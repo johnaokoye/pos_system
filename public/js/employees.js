@@ -14,7 +14,7 @@ Object.assign(App, {
       <div class="section-header">
         <h2>Employees</h2>
         <div style="display:flex;gap:8px">
-          <button class="btn btn-primary" onclick="App.showEmployeeForm()">+ Add Employee</button>
+          ${this.can('employees_add') ? '<button class="btn btn-primary" onclick="App.showEmployeeForm()">+ Add Employee</button>' : ''}
         </div>
       </div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
@@ -78,7 +78,7 @@ Object.assign(App, {
               <td>${e.default_branch_name ? esc(e.default_branch_name) : '<span style="color:var(--text-muted)">None</span>'}</td>
               <td>${(e.branches||[]).map(b => `<span class="badge-pill badge-teal" style="margin-right:2px">${esc(b.name)}</span>`).join('')||'-'}</td>
               <td><span class="badge-pill ${e.active?'badge-success':'badge-danger'}">${e.active?'Active':'Inactive'}</span></td>
-              <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="App.showEmployeeForm(${e.id})">Edit</button> <button class="btn btn-secondary btn-sm" title="New employee with this employee's security group, roles and access" onclick="App.showEmployeeForm(null, ${e.id})">Copy</button></td>
+              <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="App.showEmployeeForm(${e.id})">${this.can('employees_edit') ? 'Edit' : 'View'}</button>${this.can('employees_add') ? ` <button class="btn btn-secondary btn-sm" title="New employee with this employee's security group, roles and access" onclick="App.showEmployeeForm(null, ${e.id})">Copy</button>` : ''}</td>
             </tr>`).join('') || '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:20px">No employees match these filters</td></tr>';
     const count = document.getElementById('emp-count');
     if (count) count.textContent = rows.length === all.length ? `${all.length} employees` : `${rows.length} of ${all.length} employees`;
@@ -89,8 +89,9 @@ Object.assign(App, {
   // save the server also copies their branch/drawer access, commission plans
   // and sales targets. Name and login credentials are never copied.
   async showEmployeeForm(id, copyFromId) {
-    // Someone else's password needs Edit Employees (routes/employees.js canSetPassword).
-    const pwLocked = !!id && Number(id) !== Number(this.currentUser.id) && !this.can('employees_edit');
+    // Without Edit Employees the form only shows the employee (the Staff
+    // Purchases box keeps its own permission).
+    const viewOnly = !!id && !this.can('employees_edit');
     const [empList, secGroups, branches, skills] = await Promise.all([
       this.api('GET', '/employees'),
       this.api('GET', '/security-groups'),
@@ -102,7 +103,7 @@ Object.assign(App, {
     this._efEmpList = empList;
     this.showModal(`
       <div class="modal" style="max-width:520px">
-        <div class="modal-header"><span class="modal-title">${id ? 'Edit Employee' : 'Add Employee'}</span><button class="modal-close">✕</button></div>
+        <div class="modal-header"><span class="modal-title">${viewOnly ? 'Employee' : id ? 'Edit Employee' : 'Add Employee'}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
           ${id ? '' : `<div style="background:var(--bg-secondary,rgba(0,0,0,.03));border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin-bottom:12px">
             <div class="form-group" style="margin-bottom:0"><label>Copy From Existing Employee</label>
@@ -133,8 +134,8 @@ Object.assign(App, {
           <div style="border-top:1px solid var(--border);margin:8px 0 12px;padding-top:12px">
             <div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">Login Credentials</div>
             <div class="input-row">
-              <div class="form-group"><label>Login Password</label><input type="password" id="ef-password" placeholder="${pwLocked ? 'Needs Edit Employees' : id ? 'Leave blank to keep' : 'Set login password'}" ${pwLocked ? 'disabled' : ''}></div>
-              <div class="form-group"><label>Confirm Password</label><input type="password" id="ef-password2" placeholder="Confirm password" ${pwLocked ? 'disabled' : ''}></div>
+              <div class="form-group"><label>Login Password</label><input type="password" id="ef-password" placeholder="${id ? 'Leave blank to keep' : 'Set login password'}"></div>
+              <div class="form-group"><label>Confirm Password</label><input type="password" id="ef-password2" placeholder="Confirm password"></div>
             </div>
             <div class="form-group" style="margin-top:4px">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">
@@ -210,10 +211,12 @@ Object.assign(App, {
           </div>` : ''}
         </div>
         <div class="modal-footer">
-          <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-primary" onclick="App.saveEmployee(${id||'null'})">Save</button>
+          <button class="btn btn-secondary" onclick="App.closeModal()">${viewOnly ? 'Close' : 'Cancel'}</button>
+          ${viewOnly ? '' : `<button class="btn btn-primary" onclick="App.saveEmployee(${id||'null'})">Save</button>`}
         </div>
       </div>`);
+    // Before the Staff Purchases box loads, so its own controls stay usable.
+    if (viewOnly) document.getElementById('ef-first').closest('.modal-body').querySelectorAll('input,select,textarea').forEach(el => { el.disabled = true; });
     if (id && this.can('employees_edit')) this._loadEmployeeSignature(id);
     if (id) this._loadStaffAccount(id);
     if (!id && copyFromId) {

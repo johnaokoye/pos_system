@@ -191,11 +191,6 @@ router.put('/:id/staff-purchase', requirePermission('employees_staff_accounts'),
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// Matches the "+ Add Employee" button's actual frontend gate — it's shown
-// to anyone with the `employees` module permission, not a finer sub-key
-// (the tree defines employees_add/_edit/_delete but the UI never checks
-// them individually), so enforcing a sub-key here would 403 users the UI
-// itself let through.
 // An employee's work email (CRM lead-assigned emails); only saved when the
 // body carries `email`. Returns an error message, or null.
 function employeeEmailError(body) {
@@ -214,7 +209,10 @@ async function saveEmployeeError(e, username) {
   return `The username "${username}" already belongs to ${x.first_name} ${x.last_name} (${x.employee_number}${Number(x.active) ? '' : ', inactive'}). ${Number(x.active) ? 'Edit that employee, or choose another username.' : 'Set the status filter to Inactive to find and reactivate them, or choose another username.'}`;
 }
 
-router.post('/', requirePermission('employees'), async (req, res) => {
+// Adding needs employees_add and changing an existing employee employees_edit
+// (owner's rule, 2026-12-22): the form sets the PIN and security group, so any
+// other Employees permission must not reach it.
+router.post('/', requirePermission('employees_add'), async (req, res) => {
   const { first_name, last_name, username, pin, password, must_change_password, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids, copy_from_id, copy_options } = req.body;
   if (!first_name || !last_name || !username || !pin) return res.status(400).json({ error: 'Required fields missing' });
   if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
@@ -242,7 +240,7 @@ router.post('/', requirePermission('employees'), async (req, res) => {
 
 // Your own password, or anyone's with employees_edit (owner's rule,
 // 2026-12-22). The change-password window only collects a new password, so the
-// old one isn't re-verified. PUT /:id applies the same rule to its password.
+// old one isn't re-verified. PUT /:id needs employees_edit throughout.
 const canSetPassword = (req, id) => !!req.apiKey || Number(id) === Number(req.employee.id) || can(req.employee.permissions, 'employees_edit');
 const PASSWORD_REFUSED = 'You can only change your own password. Changing someone else\'s needs the Edit Employees permission.';
 router.put('/:id/change-password', requireAuth, async (req, res) => {
@@ -258,10 +256,8 @@ router.put('/:id/change-password', requireAuth, async (req, res) => {
   }
 });
 
-// Same reasoning as POST / above — matches the "Edit" button's actual gate.
-router.put('/:id', requirePermission('employees'), async (req, res) => {
+router.put('/:id', requirePermission('employees_edit'), async (req, res) => {
   const { first_name, last_name, username, pin, password, must_change_password, active, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids } = req.body;
-  if (password && !canSetPassword(req, req.params.id)) return res.status(403).json({ error: PASSWORD_REFUSED });
   if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
   try {
     // The edit form omits `password` entirely when left blank ("leave blank

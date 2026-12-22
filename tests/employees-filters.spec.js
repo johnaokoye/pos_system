@@ -193,3 +193,60 @@ test("only Edit Employees can change someone else's password", async ({ page }) 
   expect(await put(e, `${target.id}`, { ...row(target), password: 'reset-4' })).toBe(200);
   expect((await signIn(target, 'reset-4')).ok).toBe(true);
 });
+
+// Owner's rule (2026-12-22): Add Employees to add, Edit Employees to change.
+test('adding and changing employees need their own permissions; others only view', async ({ page, browser }) => {
+  const s = `${Date.now()}`;
+  const mk = async (tag, permissions) => {
+    const g = await api(page, 'POST', '/security-groups', { name: `${tag}s ${s}`, permissions });
+    return api(page, 'POST', '/employees', { first_name: tag, last_name: `Acc ${s}`, username: `${tag}${s}`.toLowerCase(), pin: s.slice(-6), password: 'pw-123456', must_change_password: 0, default_branch_id: 1, security_group_id: g.id });
+  };
+  const off = { employees_add: false, employees_edit: false, employees_staff_accounts: false };
+  const viewer = await mk('Viewer', { employees: true, ...off, employees_salaries: true, employees_staff_accounts: true });
+  const adder = await mk('Adder', { employees: true, ...off, employees_add: true });
+  const editor = await mk('Changer', { employees: true, ...off, employees_edit: true });
+  const admins = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Administrator');
+  const open = async who => {
+    const p = await (await browser.newContext({ baseURL: new URL(page.url()).origin })).newPage();
+    await p.goto('/');
+    await p.fill('#login-user', who.username); await p.fill('#login-pass', 'pw-123456'); await p.click('button.login-btn');
+    await p.locator('.nav-item.active[data-section="home"]').waitFor();
+    await p.evaluate(() => App.showSection('employees'));
+    await p.fill('#emp-search', s);
+    const status = (m, u, d) => p.evaluate(async ([m, u, d]) => (await fetch(`/api${u}`, { method: m, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) })).status, [m, u, d]);
+    return { p, status, add: p.locator('button', { hasText: '+ Add Employee' }), row: n => p.locator('tr', { hasText: viewer.username }).locator('button', { hasText: n }) };
+  };
+  const self = who => ({ first_name: who.first_name, last_name: who.last_name, username: who.username, active: 1, must_change_password: 0, default_branch_id: 1, security_group_id: admins.id });
+  const fresh = tag => ({ first_name: tag, last_name: `New ${s}`, username: `${tag}new${s}`.toLowerCase(), pin: '482913' });
+
+  const v = await open(viewer);
+  await expect(v.row('View')).toBeVisible();
+  await expect(v.add).toHaveCount(0);
+  await expect(v.row('Copy')).toHaveCount(0);
+  await v.row('View').click();
+  await expect(v.p.locator('#ef-first')).toBeDisabled();
+  await expect(v.p.locator('#ef-sg')).toBeDisabled();
+  await expect(v.p.locator('.modal-footer button', { hasText: 'Save' })).toHaveCount(0);
+  await expect(v.p.locator('#ef-staff-box')).not.toContainText('Loading');
+  await expect(v.p.locator('#ef-staff-box').locator('button:enabled, input:enabled, select:enabled').first()).toBeVisible();
+  expect(await v.status('PUT', `/employees/${viewer.id}`, self(viewer))).toBe(403); // not into Administrator
+  expect(await v.status('POST', '/employees', fresh('Viewer'))).toBe(403);
+
+  const a = await open(adder);
+  await expect(a.row('View')).toBeVisible();
+  await expect(a.add).toBeVisible();
+  await expect(a.row('Copy')).toBeVisible();
+  expect(await a.status('PUT', `/employees/${adder.id}`, self(adder))).toBe(403);
+  await a.add.click();
+  await expect(a.p.locator('#ef-first')).toBeEnabled();
+  expect(await a.status('POST', '/employees', fresh('Adder'))).toBe(201);
+
+  const e = await open(editor);
+  await expect(e.row('Edit')).toBeVisible();
+  await expect(e.add).toHaveCount(0);
+  expect(await e.status('POST', '/employees', fresh('Changer'))).toBe(403);
+  await e.row('Edit').click();
+  await e.p.fill('#ef-first', 'Renamed');
+  await e.p.locator('.modal-footer button', { hasText: 'Save' }).click();
+  await expect.poll(async () => (await api(page, 'GET', '/employees')).find(x => x.id === viewer.id).first_name).toBe('Renamed');
+});
