@@ -3817,7 +3817,8 @@ async function _init() {
     // Where a Special Project rental line's item comes from (owner's request,
     // 2026-12-08): any active store or the rental yard, not just the
     // project's branch. NULL = the project's branch. The project is still
-    // billed at its own branch (the agreement's sales_branch_id).
+    // billed at its own branch (the agreement's sales_branch_id). Rental
+    // quotes use it the same way (2026-12-22).
     'ALTER TABLE quotation_items ADD COLUMN rental_branch_id INTEGER REFERENCES branches(id)',
     `CREATE TABLE IF NOT EXISTS sp_rental_charges (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,5 +1,5 @@
 const express = require('express');
-const { homeBranchError, rentalSalesBranch } = require('../lib/branchStock');
+const { homeBranchError, rentalSalesBranch, warehouseSaleError } = require('../lib/branchStock');
 const router = express.Router();
 const { db } = require('../database');
 const { requirePermission, requireAnyPermission, can } = require('../lib/permissions');
@@ -559,8 +559,10 @@ function specialProjectCustomFields(item, unit_price, fx = null) {
 // and accessory-expanded by lib/rentals.js's buildRentalLines (shared with
 // the direct rental-hold flow in routes/rentals.js POST /agreements) — same
 // availability rules, same mandatory/optional accessory handling. No
-// `sources`/branch-split concept exists for rentals: a rental quote only
-// ever checks stock at its own single branch, same as a direct rental hold.
+// `sources`/branch-split concept exists for rentals: a rental quote's items
+// all come from one location, same as a direct rental hold — `rental_branch_id`
+// on each pick (blank = the quote's branch), stored on the lines as NULL when
+// it's the quote's own branch. The quote and its sale stay with branch_id.
 //
 // The per-line total here is a NON-BINDING ESTIMATE only, computed via
 // feeFor() over [now, due_date] — the real charge is always recomputed
@@ -575,7 +577,12 @@ async function processRentalQuoteItems(items, branch_id, due_date, rate_plan = n
   if (!branch_id) throw new Error('A branch/location is required for a rental quote');
   if (!due_date) throw new Error('Due date is required for a rental quote');
 
-  const lines = await buildRentalLines(db, { branch_id, items });
+  const from = new Set();
+  for (const item of items) from.add(Number((await rentalLineBranch(item.rental_branch_id)) || branch_id));
+  if (from.size > 1) throw new Error('A rental\'s items all come from one location — quote items at another location separately');
+  const [stockBranch] = from;
+  const rental_branch_id = stockBranch === Number(branch_id) ? null : stockBranch;
+  const lines = await buildRentalLines(db, { branch_id: stockBranch, items });
   // Same window checkout bills (PATCH /rentals/agreements/:id/checkout):
   // due date at the same time of day the rental starts, not end of day —
   // otherwise the quote can bill an extra partial/whole day checkout won't.
@@ -596,7 +603,7 @@ async function processRentalQuoteItems(items, branch_id, due_date, rate_plan = n
       product_id: p.id, product_name: p.name, sku: p.sku,
       quantity: line.quantity, unit_price: p.rental_rate || 0,
       lineTotal: estFee, lineTax, is_mandatory: line.isMandatory ? 1 : 0,
-      condition_out: line.condition_out, parentIndex: line.parentIndex,
+      condition_out: line.condition_out, parentIndex: line.parentIndex, rental_branch_id,
     };
   });
   return {
@@ -869,13 +876,13 @@ router.post('/', async (req, res) => {
           isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo] });
       const quoteId = Number(result.lastInsertRowid);
       if (isRental) {
-        // No sources/branch-split concept for rentals — a rental quote only
-        // ever checks stock at its own branch (see processRentalQuoteItems).
+        // No sources/branch-split concept for rentals — one location per
+        // quote (see processRentalQuoteItems).
         // parent_item_id needs real row ids, which only exist post-insert —
         // set it in a second pass, same as lib/rentals.js's insertPendingAgreement.
         for (const item of processedItems) {
           const { product_id, product_name, sku, quantity, unit_price, lineTotal, lineTax, is_mandatory, condition_out } = item;
-          const itemResult = await tx.execute({ sql: 'INSERT INTO quotation_items (quote_id,product_id,product_name,sku,quantity,unit_price,discount_amount,tax_amount,total,is_temp_item,is_mandatory,condition_out) VALUES (?,?,?,?,?,?,0,?,?,0,?,?)', args: [quoteId, product_id, product_name, sku, quantity, unit_price, lineTax, lineTotal, is_mandatory, condition_out] });
+          const itemResult = await tx.execute({ sql: 'INSERT INTO quotation_items (quote_id,product_id,product_name,sku,quantity,unit_price,discount_amount,tax_amount,total,is_temp_item,is_mandatory,condition_out,rental_branch_id) VALUES (?,?,?,?,?,?,0,?,?,0,?,?,?)', args: [quoteId, product_id, product_name, sku, quantity, unit_price, lineTax, lineTotal, is_mandatory, condition_out, item.rental_branch_id] });
           item.id = Number(itemResult.lastInsertRowid);
         }
         for (const item of processedItems) {
@@ -983,7 +990,7 @@ router.put('/:id', async (req, res) => {
       if (isRental) {
         for (const item of processedItems) {
           const { product_id, product_name, sku, quantity, unit_price, lineTotal, lineTax, is_mandatory, condition_out } = item;
-          const itemResult = await tx.execute({ sql: 'INSERT INTO quotation_items (quote_id,product_id,product_name,sku,quantity,unit_price,discount_amount,tax_amount,total,is_temp_item,is_mandatory,condition_out) VALUES (?,?,?,?,?,?,0,?,?,0,?,?)', args: [quote.id, product_id, product_name, sku, quantity, unit_price, lineTax, lineTotal, is_mandatory, condition_out] });
+          const itemResult = await tx.execute({ sql: 'INSERT INTO quotation_items (quote_id,product_id,product_name,sku,quantity,unit_price,discount_amount,tax_amount,total,is_temp_item,is_mandatory,condition_out,rental_branch_id) VALUES (?,?,?,?,?,?,0,?,?,0,?,?,?)', args: [quote.id, product_id, product_name, sku, quantity, unit_price, lineTax, lineTotal, is_mandatory, condition_out, item.rental_branch_id] });
           item.id = Number(itemResult.lastInsertRowid);
         }
         for (const item of processedItems) {
@@ -1213,7 +1220,10 @@ router.post('/:id/convert', async (req, res) => {
     if (!items.length) return res.status(400).json({ error: 'No items in quotation' });
 
     if (quote.quote_type === 'rental') {
-      const targetBranchId = branch_id || quote.branch_id;
+      // Equipment quoted from another location: held and issued there, sold by
+      // the quote's branch.
+      const quotedFrom = items[0].rental_branch_id || null;
+      const targetBranchId = quotedFrom || branch_id || quote.branch_id;
       if (!targetBranchId) return res.status(400).json({ error: 'A branch/location is required to convert this rental quote' });
       if (!quote.due_date) return res.status(400).json({ error: 'This rental quote has no due date set' });
       if (!quote.customer_id) return res.status(400).json({ error: 'A customer is required to convert this rental quote' });
@@ -1233,7 +1243,13 @@ router.post('/:id/convert', async (req, res) => {
       // uncoverable shortfall, so a stock conflict here is a hard failure.
       // Equipment at the rental yard: the sale stays with the quote's location.
       let salesBranchId;
-      try { salesBranchId = await rentalSalesBranch(db, targetBranchId, quote.branch_id || (req.employee && req.employee.default_branch_id)); }
+      try {
+        if (quotedFrom && quote.branch_id) {
+          const cantSell = await warehouseSaleError(db, quote.branch_id);
+          if (cantSell) throw new Error(cantSell);
+          salesBranchId = Number(quote.branch_id);
+        } else salesBranchId = await rentalSalesBranch(db, targetBranchId, quote.branch_id || (req.employee && req.employee.default_branch_id));
+      }
       catch(e) { return res.status(400).json({ error: e.message, code: 'rental_sales_branch' }); }
 
       let lines;

@@ -151,3 +151,64 @@ test('new rental finds an item at another location; only staff there issue it', 
   expect((await call(yardCtx, 'PATCH', `/rentals/agreements/${a.id}/issue`, body)).error).toMatch(/at least one photo/);
   await yardCtx.dispose(); await ctx.close();
 });
+
+// The same for rental quotes: the quote and its sale stay with the salesperson's
+// branch, the equipment is held and issued where it is.
+test('a rental quote takes an item from another location, through edit and convert', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const store = (await page.evaluate(() => App._homeBranch())) || (await api(page, 'GET', '/branches')).find(b => b.active !== 0 && !b.is_warehouse && !b.is_rental_yard);
+  const yard = await api(page, 'POST', '/branches', { name: `Quote Yard ${s}` });
+  await api(page, 'PUT', `/branches/${yard.id}`, { ...(await api(page, 'GET', `/branches/${yard.id}`)), is_rental_yard: 1 });
+  const { id: batch_id } = await api(page, 'POST', '/customer-imports');
+  await api(page, 'POST', '/customers/import', { batch_id, rows: [{ first_name: 'Quote', last_name: `Renter ${s}`, phone: `876${s.slice(-7)}`, customer_type: 'cash', is_rental_customer: '1', rental_preapproved: '1' }] });
+  const customer = (await api(page, 'GET', `/customers?active=1&limit=5&search=${encodeURIComponent(`Renter ${s}`)}`))[0];
+  const item = (name, branch_id) => api(page, 'POST', '/products', { sku: `${name}-${s}`, name: `Lift ${name} ${s}`, is_rental: 1, rental_classification: 'tool', rental_rate: 100, branch_id, stock_qty: 2 });
+  const far = await item('Far', yard.id);
+  const near = await item('Near', store.id);
+  const due = await page.evaluate(() => App._storeDay(new Date(Date.now() + 2 * 86400000)));
+
+  await page.evaluate(() => App.showSection('quotations'));
+  await page.evaluate(() => App.showQuoteForm(null, 'rental'));
+  if (await page.locator('#qt-branch').isEnabled()) await page.selectOption('#qt-branch', String(store.id));
+  await page.fill('#rql-prod-search-0', `lift ${s}`);
+  const rows = page.locator('#rql-prod-dd-0 .nav-item');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText(store.name);
+  await rows.filter({ hasText: yard.name }).click();
+  await expect(page.locator('#rql-prod-search-0')).toHaveValue(`Lift Far ${s} — ${yard.name} (2 available)`);
+  await expect(page.locator('#qt-rental-stock-note')).toContainText(`credited to ${store.name}`);
+  await page.evaluate(() => App.addRentalQuoteLine());
+  await page.fill('#rql-prod-search-1', `lift near ${s}`);
+  await expect(page.locator('#rql-prod-dd-1 .nav-item')).toHaveAttribute('aria-disabled', 'true');
+  await page.evaluate(id => { document.getElementById('qt-cust').value = id; }, customer.id);
+  await page.fill('#qt-duedate', due);
+  const [saved] = await Promise.all([
+    page.waitForResponse(r => r.url().endsWith('/api/quotations') && r.request().method() === 'POST'),
+    page.evaluate(() => App.saveQuote()),
+  ]);
+  const q = await saved.json();
+  expect(q.error).toBeUndefined();
+  let full = await api(page, 'GET', `/quotations/${q.id}`);
+  expect(full.branch_id).toBe(store.id);
+  expect(full.items[0]).toMatchObject({ rental_branch_id: yard.id, rental_branch_name: yard.name });
+
+  // Mixed locations are refused by the server too.
+  expect(await attempt(page, 'POST', '/quotations', { quote_type: 'rental', customer_id: customer.id, branch_id: store.id, due_date: due, items: [{ product_id: far.id, quantity: 1, rental_branch_id: yard.id }, { product_id: near.id, quantity: 1 }] })).toMatch(/all come from one location/);
+
+  // Editing keeps the location; the view and the printed quote name it.
+  await page.evaluate(id => App.showQuoteForm(id), q.id);
+  await expect(page.locator('#rql-prod-search-0')).toHaveValue(`Lift Far ${s} — ${yard.name} (2 available)`);
+  await page.fill('#rql-qty-0', '2');
+  await Promise.all([
+    page.waitForResponse(r => r.url().endsWith(`/api/quotations/${q.id}`) && r.request().method() === 'PUT'),
+    page.evaluate(() => App.saveQuote()),
+  ]);
+  full = await api(page, 'GET', `/quotations/${q.id}`);
+  expect(full.items[0]).toMatchObject({ quantity: 2, rental_branch_id: yard.id });
+  await page.evaluate(id => App.viewQuote(id), q.id);
+  await expect(page.locator('.modal-body')).toContainText(`Equipment At: ${yard.name}`);
+  expect(await (await page.request.get(`/api/email/quote-preview/${q.id}`)).text()).toContain(yard.name);
+
+  const a = await api(page, 'POST', `/quotations/${q.id}/convert`, {});
+  expect(a).toMatchObject({ branch_id: yard.id, sales_branch_id: store.id, status: 'pending' });
+});

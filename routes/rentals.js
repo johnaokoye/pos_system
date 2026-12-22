@@ -456,14 +456,15 @@ router.get('/availability', requireRentalsManage, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// New Rental's item search: every rental item free now, one row per location
-// that has some (active stores and the rental yard, never a warehouse).
+// New Rental's and a rental quote's item search: every rental item free now, one
+// row per location that has some (active stores and the rental yard, never a
+// warehouse). all=1 (quotes) adds those a location stocks but has none free of.
 // available = the checkout guard's sum: stock − out/held − out of service there.
-router.get('/bookable-items', requirePermission('rentals_checkout'), async (req, res) => {
+router.get('/bookable-items', requireAnyPermission('rentals_checkout', 'quotations'), async (req, res) => {
   try {
     const { rows } = await db.execute({ sql: `SELECT * FROM (
       SELECT p.id, p.sku, p.name, p.tax_rate, p.rental_rate, p.rental_classification, p.rental_weekly_rate, p.rental_monthly_rate, p.rental_hourly_rate,
-        bi.branch_id, b.name AS branch_name, COALESCE(b.is_rental_yard, 0) AS is_rental_yard,
+        bi.branch_id, b.name AS branch_name, COALESCE(b.is_rental_yard, 0) AS is_rental_yard, COALESCE(bi.stock_qty, 0) AS on_hand,
         COALESCE(bi.stock_qty, 0) - COALESCE(o.qty, 0) - COALESCE(s.qty, 0) AS available
       FROM branch_inventory bi
       JOIN products p ON p.id = bi.product_id AND p.is_rental = 1 AND p.active = 1
@@ -473,7 +474,7 @@ router.get('/bookable-items', requirePermission('rentals_checkout'), async (req,
         WHERE ra.status IN ('active', 'pending', 'awaiting_issue') GROUP BY rai.product_id, ra.branch_id) o ON o.product_id = p.id AND o.branch_id = bi.branch_id
       LEFT JOIN (SELECT product_id, branch_id, SUM(quantity) AS qty FROM rental_out_of_service
         WHERE returned_to_service_at IS NULL GROUP BY product_id, branch_id) s ON s.product_id = p.id AND s.branch_id = bi.branch_id
-    ) WHERE available > 0 ORDER BY name, branch_name`, args: [] });
+    ) WHERE available > 0${req.query.all === '1' ? ' OR on_hand > 0' : ''} ORDER BY name, branch_name`, args: [] });
     res.json(rows);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });

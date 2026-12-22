@@ -3410,13 +3410,22 @@ Object.assign(App, {
   // Where this rental's equipment comes from: the location of its first
   // chosen item (one rental = one location, as it's issued and returned
   // there). `exceptIdx` leaves out the line being changed. Null = none chosen.
-  _rentalStockLocation(exceptIdx = null) {
-    for (const el of document.querySelectorAll('#rental-checkout-lines input[id^="rl-prod-"]')) {
-      if (!el.value || !el.dataset.branch || el.id === `rl-prod-${exceptIdx}`) continue;
-      const row = (this._rentalProducts || []).find(p => String(p.id) === el.value && String(p.branch_id) === el.dataset.branch);
-      if (row) return { id: row.branch_id, name: row.branch_name };
+  // A rental quote's lines ('rql-prod-') work the same way.
+  _rentalStockLocation(exceptIdx = null, prefix = 'rl-prod-') {
+    for (const el of document.querySelectorAll(`input[type="hidden"][id^="${prefix}"]`)) {
+      if (el.value && el.dataset.branch && el.id !== `${prefix}${exceptIdx}`) return { id: Number(el.dataset.branch), name: el.dataset.branchName || '' };
     }
     return null;
+  },
+
+  // bookable-items rows matching every word in the name, SKU or location
+  // ("compressor yard").
+  _matchRentalItems(rows, query) {
+    const words = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+    return (rows || []).filter(p => {
+      const text = `${p.name} ${p.sku || ''} ${p.branch_name}`.toLowerCase();
+      return words.every(w => text.includes(w));
+    });
   },
 
   // Equipment from another location: issued, returned and serviced there,
@@ -3484,14 +3493,8 @@ Object.assign(App, {
     document.querySelector('.rental-item-picker-overlay')?.remove();
   },
 
-  // Every word must be in the name, SKU or location ("compressor yard").
   _filterRentalItemPicker(idx) {
-    const words = (document.getElementById('rl-picker-search')?.value || '').toLowerCase().split(/\s+/).filter(Boolean);
-    const filtered = (this._rentalProducts || []).filter(p => {
-      const text = `${p.name} ${p.sku || ''} ${p.branch_name}`.toLowerCase();
-      return words.every(w => text.includes(w));
-    });
-    this._renderRentalItemPickerList(idx, filtered);
+    this._renderRentalItemPickerList(idx, this._matchRentalItems(this._rentalProducts, document.getElementById('rl-picker-search')?.value));
   },
 
   // One row per item per location, this location's first. Once another line
@@ -3526,7 +3529,7 @@ Object.assign(App, {
     if (!product) return;
     const hidden = document.getElementById(`rl-prod-${idx}`);
     const btn = document.getElementById(`rl-prod-btn-${idx}`);
-    if (hidden) { hidden.value = productId; hidden.dataset.avail = product.available; hidden.dataset.branch = branchId; }
+    if (hidden) { hidden.value = productId; hidden.dataset.avail = product.available; hidden.dataset.branch = branchId; hidden.dataset.branchName = product.branch_name; }
     if (btn) btn.textContent = `${product.name} — ${product.branch_name} (${product.available} available)`;
     this._closeRentalItemPicker();
     this._refreshRentalStockNote();

@@ -637,7 +637,8 @@ Object.assign(App, {
             <div class="card-header"><span class="card-title">Rental Items</span>
               <button class="btn btn-sm btn-outline" onclick="App.addRentalQuoteLine()">+ Add Item</button>
             </div>
-            <p style="font-size:11px;color:var(--text-muted);margin:-4px 0 8px">Item availability reflects stock at the selected branch. The total below is an estimate — the real charge is computed when the rental is finalized at the register.</p>
+            <p style="font-size:11px;color:var(--text-muted);margin:-4px 0 8px">Items can come from any location — the search shows where each one is. The total below is an estimate — the real charge is computed when the rental is finalized at the register.</p>
+            <div id="qt-rental-stock-note"></div>
             <div id="qt-rental-items"></div>
             <hr style="margin:12px 0">
             <strong>Additional Services</strong>
@@ -687,7 +688,7 @@ Object.assign(App, {
         if (parents.length) {
           parents.forEach(p => {
             const accessory_ids = q.items.filter(c => c.parent_item_id === p.id && !c.is_mandatory).map(c => c.product_id);
-            this.addRentalQuoteLine({ product_id: p.product_id, quantity: p.quantity, condition_out: p.condition_out, accessory_ids });
+            this.addRentalQuoteLine({ product_id: p.product_id, product_name: p.product_name, quantity: p.quantity, condition_out: p.condition_out, accessory_ids, branch_id: p.rental_branch_id || q.branch_id, branch_name: p.rental_branch_name || q.branch_name });
           });
         } else {
           this.addRentalQuoteLine();
@@ -709,7 +710,7 @@ Object.assign(App, {
       const branchSel = document.getElementById('qt-branch');
       if (branchSel && !branchSel.value && prefill?.branch_id && branchSel.querySelector(`option[value="${prefill.branch_id}"]`)) branchSel.value = String(prefill.branch_id);
       await this._refreshRentalQuoteBranch();
-      if (prefill?.items?.length) prefill.items.forEach(it => this.addRentalQuoteLine(it));
+      if (prefill?.items?.length) prefill.items.forEach(it => this.addRentalQuoteLine({ branch_id: prefill.branch_id, ...it }));
       else this.addRentalQuoteLine();
       if (prefill?.delivery_address) {
         const cb = document.getElementById('qt-delivery');
@@ -823,7 +824,7 @@ Object.assign(App, {
     document.getElementById('qt-items').innerHTML = '';
     document.getElementById('qt-rental-items').innerHTML = '';
     this._quoteItems = [];
-    if (type === 'rental') this.addRentalQuoteLine(); else this.addQuoteItem();
+    if (type === 'rental') { this.addRentalQuoteLine(); this._refreshRentalQuoteBranch(); } else this.addQuoteItem();
   },
 
   // A quote is made at its creator's default branch and keeps it whoever
@@ -1365,11 +1366,11 @@ Object.assign(App, {
 
   // ─── Rental quote item picker ────────────────────────────────────────────
   // Namespaced copies of showRentalCheckoutModal's addRentalCheckoutLine /
-  // _onRentalLineProductChange / _updateRentalLineAvail /
-  // _refreshRentalCheckoutBranch (kept separate rather than shared, so
+  // _onRentalLineProductChange / _updateRentalLineAvail (kept separate rather than shared, so
   // changes here can't affect the working rental-checkout flow). Reuses the
-  // same GET /products?is_rental=1 and GET /products/:id/accessories
-  // endpoints. `prefill.accessory_ids` (when editing an existing rental
+  // same GET /rentals/bookable-items (all=1: also items with none free) and
+  // GET /products/:id/accessories endpoints. `prefill.branch_id` = where the
+  // item is. `prefill.accessory_ids` (when editing an existing rental
   // quote) pre-checks those boxes once accessories load.
 
   addRentalQuoteLine(prefill) {
@@ -1377,10 +1378,15 @@ Object.assign(App, {
     if (!container) return;
     const idx = this._rentalQuoteLineIdx = (this._rentalQuoteLineIdx || 0);
     this._rentalQuoteLineIdx++;
-    const products = this._rentalQuoteProducts || [];
-    const prefillProduct = prefill && prefill.product_id ? products.find(p => String(p.id) === String(prefill.product_id)) : null;
-    const prefillAvail = prefillProduct ? (prefillProduct.stock_qty - (prefillProduct.rental_outstanding_qty||0)) : null;
-    const prefillLabel = prefillProduct ? `${prefillProduct.name} (${prefillAvail} available)` : '';
+    // The item where it was asked for, else at the quote's branch, else
+    // anywhere that has it.
+    const at = (prefill && prefill.product_id) ? (this._rentalQuoteProducts || []).filter(p => String(p.id) === String(prefill.product_id)) : [];
+    const atBranch = id => at.find(p => id && String(p.branch_id) === String(id));
+    const prefillProduct = prefill?.branch_id ? atBranch(prefill.branch_id) : (atBranch(document.getElementById('qt-branch')?.value) || at[0]);
+    const prefillAvail = prefillProduct ? Math.max(0, prefillProduct.available) : (prefill?.product_id ? 0 : null);
+    const prefillBranch = prefillProduct ? { id: prefillProduct.branch_id, name: prefillProduct.branch_name } : { id: prefill?.branch_id || '', name: prefill?.branch_name || '' };
+    const prefillName = prefillProduct?.name || prefill?.product_name || at[0]?.name || '';
+    const prefillLabel = prefill?.product_id ? this._rentalQuoteItemLabel(prefillName, prefillBranch.name, prefillAvail) : '';
     const wrap = document.createElement('div');
     wrap.id = `rq-line-${idx}`;
     wrap.style.cssText = 'border:1px solid var(--border);border-radius:6px;padding:8px;margin-bottom:8px';
@@ -1388,20 +1394,33 @@ Object.assign(App, {
     wrap.innerHTML = `
       <div style="display:flex;gap:6px;align-items:flex-start">
         <span class="rql-prod-search-wrap" style="flex:2;position:relative">
-          <input type="text" id="rql-prod-search-${idx}" placeholder="Search rental items…" autocomplete="off" style="width:100%;padding:6px;border:1px solid var(--border);border-radius:4px;font-size:13px"
+          <input type="text" id="rql-prod-search-${idx}" placeholder="Search rental items at every location…" autocomplete="off" style="width:100%;padding:6px;border:1px solid var(--border);border-radius:4px;font-size:13px"
             value="${this.escapeAttr(prefillLabel)}"
-            oninput="App._filterRentalQuoteLineOptions(${idx},this.value)" onfocus="App._filterRentalQuoteLineOptions(${idx},this.value)">
-          <input type="hidden" id="rql-prod-${idx}" value="${prefill&&prefill.product_id||''}" data-avail="${prefillAvail!=null?prefillAvail:''}">
+            oninput="App._filterRentalQuoteLineOptions(${idx},this.value)" onfocus="this.select();App._filterRentalQuoteLineOptions(${idx},document.getElementById('rql-prod-${idx}').value?'':this.value)">
+          <input type="hidden" id="rql-prod-${idx}" value="${prefill&&prefill.product_id||''}" data-avail="${prefillAvail!=null?prefillAvail:''}" data-branch="${prefillBranch.id}" data-branch-name="${this.escapeAttr(prefillBranch.name)}">
           <div id="rql-prod-dd-${idx}" style="display:none;position:absolute;top:100%;left:0;right:0;background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.18);z-index:200;max-height:220px;overflow-y:auto;margin-top:2px"></div>
         </span>
         <input type="number" id="rql-qty-${idx}" value="${prefill?prefill.quantity:1}" min="1" style="width:70px;padding:6px;border:1px solid var(--border);border-radius:4px" onchange="App._updateRentalQuoteLineAvail(${idx})">
         <input type="text" id="rql-cond-${idx}" placeholder="Condition out (optional)" value="${prefill?this.escapeAttr(prefill.condition_out):''}" style="flex:2;padding:6px;border:1px solid var(--border);border-radius:4px;font-size:13px">
         <span id="rql-warn-${idx}" style="font-size:11px;color:var(--danger);align-self:center"></span>
-        <button class="btn btn-sm btn-danger" onclick="document.getElementById('rq-line-${idx}').remove()">✕</button>
+        <button class="btn btn-sm btn-danger" onclick="document.getElementById('rq-line-${idx}').remove();App._refreshRentalQuoteNote()">✕</button>
       </div>
       <div id="rql-accessories-${idx}"></div>`;
     container.appendChild(wrap);
+    this._refreshRentalQuoteNote();
     if (prefill && prefill.product_id) this._onRentalQuoteLineProductChange(idx);
+  },
+
+  _rentalQuoteItemLabel(name, branchName, avail) {
+    return `${name}${branchName ? ` — ${branchName}` : ''} (${avail} available)`;
+  },
+
+  // Equipment from another location: says where it's issued and who sells it.
+  _refreshRentalQuoteNote() {
+    const el = document.getElementById('qt-rental-stock-note');
+    const sel = document.getElementById('qt-branch');
+    const at = sel?.value ? { id: sel.value, name: sel.selectedOptions[0]?.textContent.trim() || '' } : null;
+    if (el) el.innerHTML = this._rentalStockNoteHtml(this._rentalStockLocation(null, 'rql-prod-'), at);
   },
 
   // Searchable replacement for what used to be a plain <select> of every
@@ -1413,28 +1432,34 @@ Object.assign(App, {
   _filterRentalQuoteLineOptions(idx, query) {
     const dd = document.getElementById(`rql-prod-dd-${idx}`);
     if (!dd) return;
-    const q = (query || '').toLowerCase().trim();
-    const matches = (this._rentalQuoteProducts || []).filter(p => !q || `${p.name} ${p.sku || ''}`.toLowerCase().includes(q));
-    dd.innerHTML = matches.length ? matches.slice(0, 50).map(p => {
-      const avail = p.stock_qty - (p.rental_outstanding_qty||0);
-      return `<div class="nav-item" style="padding:8px 10px;cursor:pointer;color:var(--text)" onclick="App._selectRentalQuoteLineOption(${idx},${p.id})">
-        <strong>${p.name}</strong>
-        <div style="font-size:11px;color:var(--text-muted)">${avail} available${p.sku ? ' · ' + p.sku : ''}</div>
+    // One row per item per location, own location first. Once another line has
+    // an item, only that location's can be added (one rental = one location).
+    const matches = this._matchRentalItems(this._rentalQuoteProducts, query);
+    const from = this._rentalStockLocation(idx, 'rql-prod-');
+    const first = String(from ? from.id : document.getElementById('qt-branch')?.value || '');
+    const here = p => String(p.branch_id) === first;
+    const rows = [...matches.filter(here), ...matches.filter(p => !here(p))];
+    dd.innerHTML = rows.length ? rows.slice(0, 50).map(p => {
+      const off = from && !here(p);
+      return `<div class="nav-item" ${off ? 'aria-disabled="true" title="This quote\'s items come from another location — quote this one separately"' : `onclick="App._selectRentalQuoteLineOption(${idx},${p.id},${p.branch_id})"`} style="padding:8px 10px;color:var(--text);${off ? 'opacity:.5;cursor:not-allowed' : 'cursor:pointer'}">
+        <strong>${this.escapeAttr(p.name)}</strong>
+        <div style="font-size:11px;color:var(--text-muted)">📍 ${this.escapeAttr(p.branch_name)}${Number(p.is_rental_yard) ? ' (Rental Yard)' : ''} · ${Math.max(0, p.available)} available${p.sku ? ' · ' + this.escapeAttr(p.sku) : ''}</div>
       </div>`;
-    }).join('') : `<div style="padding:10px;color:var(--text-muted);font-size:13px">No rental items found</div>`;
+    }).join('') + (rows.length > 50 ? `<div style="padding:8px 10px;color:var(--text-muted);font-size:12px">Showing 50 of ${rows.length} — type more to narrow it down</div>` : '') : `<div style="padding:10px;color:var(--text-muted);font-size:13px">No rental items found</div>`;
     dd.style.display = '';
   },
 
-  _selectRentalQuoteLineOption(idx, productId) {
-    const p = (this._rentalQuoteProducts || []).find(x => x.id === productId);
+  _selectRentalQuoteLineOption(idx, productId, branchId) {
+    const p = (this._rentalQuoteProducts || []).find(x => x.id === productId && x.branch_id === branchId);
     if (!p) return;
     const hidden = document.getElementById(`rql-prod-${idx}`);
     const searchEl = document.getElementById(`rql-prod-search-${idx}`);
     const dd = document.getElementById(`rql-prod-dd-${idx}`);
-    const avail = p.stock_qty - (p.rental_outstanding_qty||0);
-    if (hidden) { hidden.value = productId; hidden.dataset.avail = avail; }
-    if (searchEl) searchEl.value = `${p.name} (${avail} available)`;
+    const avail = Math.max(0, p.available);
+    if (hidden) { hidden.value = productId; hidden.dataset.avail = avail; hidden.dataset.branch = branchId; hidden.dataset.branchName = p.branch_name; }
+    if (searchEl) searchEl.value = this._rentalQuoteItemLabel(p.name, p.branch_name, avail);
     if (dd) dd.style.display = 'none';
+    this._refreshRentalQuoteNote();
     this._onRentalQuoteLineProductChange(idx);
   },
 
@@ -1469,33 +1494,12 @@ Object.assign(App, {
     if (wrap) delete wrap.dataset.preselect;
   },
 
-  // Re-fetches rental items scoped to the quote's branch and refreshes every
-  // existing line's availability numbers in place.
+  // Loads the rental items at every location. The quote's branch only decides
+  // which are listed first and who sells the rental, so changing it keeps the
+  // items already chosen.
   async _refreshRentalQuoteBranch() {
-    const branchId = document.getElementById('qt-branch')?.value;
-    this._rentalQuoteProducts = branchId ? await this.api('GET', `/products?is_rental=1&active=1&branch_id=${branchId}`) : [];
-    if (!document.getElementById('qt-branch')) return;
-    document.querySelectorAll('#qt-rental-items [id^="rq-line-"]').forEach(line => {
-      const idx = line.id.replace('rq-line-','');
-      const hidden = document.getElementById(`rql-prod-${idx}`);
-      const searchEl = document.getElementById(`rql-prod-search-${idx}`);
-      if (!hidden) return;
-      const currentVal = hidden.value;
-      const match = currentVal ? this._rentalQuoteProducts.find(p => String(p.id) === String(currentVal)) : null;
-      if (match) {
-        const avail = match.stock_qty - (match.rental_outstanding_qty||0);
-        hidden.dataset.avail = avail;
-        if (searchEl) searchEl.value = `${match.name} (${avail} available)`;
-      } else if (currentVal) {
-        // Selected item isn't available at the new branch — clear it rather
-        // than silently keeping a stale selection the new branch can't serve.
-        hidden.value = '';
-        hidden.dataset.avail = '';
-        if (searchEl) searchEl.value = '';
-      }
-      this._updateRentalQuoteLineAvail(idx);
-      if (hidden.value) this._onRentalQuoteLineProductChange(idx);
-    });
+    if (!this._rentalQuoteProducts?.length) this._rentalQuoteProducts = await this.api('GET', '/rentals/bookable-items?all=1');
+    this._refreshRentalQuoteNote();
   },
 
   // Cached per-branch stock+price lookup — reuses the same branch-scoped
@@ -1753,7 +1757,8 @@ Object.assign(App, {
         const quantity = parseInt(document.getElementById(`rql-qty-${idx}`)?.value) || 0;
         const condition_out = document.getElementById(`rql-cond-${idx}`)?.value.trim() || null;
         const accessory_ids = Array.from(document.querySelectorAll(`.rql-acc-${idx}:checked`)).map(cb => cb.value);
-        if (product_id && quantity > 0) items.push({ product_id, quantity, condition_out, accessory_ids });
+        const rental_branch_id = document.getElementById(`rql-prod-${idx}`)?.dataset.branch || null;
+        if (product_id && quantity > 0) items.push({ product_id, quantity, condition_out, accessory_ids, rental_branch_id });
       });
       if (!items.length) { this.alert('Add at least one rental item', 'error'); return; }
       const deliveryRequired = document.getElementById('qt-delivery').checked;
@@ -2027,7 +2032,7 @@ Object.assign(App, {
       : null;
     const itemsTable = isRental ? `
       ${rentalDays ? `<div style="border:1px solid var(--border);border-left:3px solid var(--primary);border-radius:6px;padding:8px 12px;margin-bottom:10px;font-size:12px">
-        <strong>Rental Period:</strong> ${this.fmtDate(q.created_at)} – ${this.fmtDate(q.due_date)} (${rentalDays} day${rentalDays===1?'':'s'})
+        <strong>Rental Period:</strong> ${this.fmtDate(q.created_at)} – ${this.fmtDate(q.due_date)} (${rentalDays} day${rentalDays===1?'':'s'})${q.items[0]?.rental_branch_name ? `<br><strong>Equipment At:</strong> ${this.escapeAttr(q.items[0].rental_branch_name)} — issued and returned there, billed at ${this.escapeAttr(q.branch_name || '')}` : ''}
       </div>` : ''}
       <div class="table-wrap">
         <table>

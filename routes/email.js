@@ -1021,6 +1021,8 @@ function buildRentalQuoteHtml(q, s, { print = false } = {}) {
   const th = 'padding:8px;font-size:12px;color:#666;border-bottom:1px solid #e8e8e8';
   const section = title => `<div style="font-size:12px;font-weight:700;text-transform:uppercase;color:#666;border-bottom:1px solid #e8e8e8;padding-bottom:4px;margin:18px 0 6px">${title}</div>`;
   const customerAddr = [q.customer_address, q.customer_city, q.customer_state, q.customer_zip].filter(Boolean).join(', ');
+  // Where it's issued and returned, when that isn't the quote's branch.
+  const equipmentAt = (q.items || [])[0]?.rental_branch_name;
 
   const rows = (q.items || []).map(i => {
     const isChild = !!i.parent_item_id;
@@ -1093,7 +1095,8 @@ ${print ? PRINT_PAGE_STYLE : ''}
       ${shipToHtml(q, 'background:#f9fafb;border:1px solid #e8e8e8;border-radius:6px;padding:12px;margin-bottom:16px;font-size:13px')}
       ${period ? `<div style="background:#f9fafb;border:1px solid #e8e8e8;border-left:4px solid ${BRAND.green};border-radius:6px;padding:12px;font-size:13px">
         <strong>Rental Period:</strong> ${period.start.toLocaleDateString(undefined, { timeZone: 'UTC' })} – ${period.due.toLocaleDateString(undefined, { timeZone: 'UTC' })} (${period.days} day${period.days === 1 ? '' : 's'})<br>
-        <strong>Return Due:</strong> ${period.due.toLocaleDateString(undefined, { timeZone: 'UTC' })}
+        <strong>Return Due:</strong> ${period.due.toLocaleDateString(undefined, { timeZone: 'UTC' })}${equipmentAt ? `<br>
+        <strong>Equipment At:</strong> ${esc(equipmentAt)}` : ''}
       </div>` : ''}
       ${section('Rental Items')}
       <table width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #e8e8e8;border-radius:6px;font-size:13px">
@@ -1467,7 +1470,7 @@ async function loadQuoteForDocument(id) {
     LEFT JOIN employees ae ON q.approved_by = ae.id
     WHERE q.id = ?`, args: [id] });
   if (!q) return null;
-  const { rows: items } = await db.execute({ sql: 'SELECT * FROM quotation_items WHERE quote_id = ? ORDER BY id', args: [id] });
+  const { rows: items } = await db.execute({ sql: 'SELECT qi.*, rb.name AS rental_branch_name FROM quotation_items qi LEFT JOIN branches rb ON rb.id = qi.rental_branch_id WHERE qi.quote_id = ? ORDER BY qi.id', args: [id] });
   q.items = items;
   if (q.quote_type === 'rental') {
     await attachRentalRates(db, q.items);
@@ -3424,7 +3427,7 @@ function rentalQuotePdfModel(q, s) {
     title: 'RENTAL QUOTATION', number: q.quote_number,
     meta: [['Date', pdfDate(q.created_at)], ['Branch', q.branch_name], ['Prepared By', q.created_by_name]],
     party: { label: 'Customer', lines: [q.customer_name ? `${q.customer_name}${q.customer_number ? ` (${q.customer_number})` : ''}` : '', customerAddr, q.customer_phone, q.customer_email] }, shipTo: shipToParty(q),
-    info: period ? [['Rental Period', `${utc(period.start)} - ${utc(period.due)} (${period.days} day${period.days === 1 ? '' : 's'})`], ['Return Due', utc(period.due)]] : [],
+    info: period ? [['Rental Period', `${utc(period.start)} - ${utc(period.due)} (${period.days} day${period.days === 1 ? '' : 's'})`], ['Return Due', utc(period.due)], ...((q.items || [])[0]?.rental_branch_name ? [['Equipment At', q.items[0].rental_branch_name]] : [])] : [],
     tables: [
       { heading: 'Rental Items', mainCol: 1, columns: [{ label: 'SKU', width: 1.4 }, { label: 'Item', width: 4 }, { label: 'Qty', width: 0.8, align: 'center' }, { label: 'Est. Rental Fee', width: 1.8, align: 'right' }],
         rows: (q.items || []).map(i => {
