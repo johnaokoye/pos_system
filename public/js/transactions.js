@@ -48,6 +48,12 @@ Object.assign(App, {
             <option value="1">Discounted Only</option>
             <option value="approved">Manager-Approved Only</option>
           </select>
+          <select id="tx-resolution" style="width:150px;display:none" title="How the return was settled" onchange="App.loadTransactions()">
+            <option value="">All Returns</option>
+            <option value="credit_note">Credit Notes</option>
+            <option value="refund">Refunds</option>
+            <option value="replacement">Exchanges</option>
+          </select>
           <input type="text" id="tx-number" placeholder="Tx # search…" style="width:150px">
           <input type="text" id="tx-customer" placeholder="Customer name…" style="width:160px">
           ${spManager ? `<select id="tx-cashier" style="width:160px" title="Who rang the sale up">
@@ -315,7 +321,9 @@ Object.assign(App, {
   // branch, number and customer boxes; the sales-only filters are hidden.
   _txViewChanged() {
     const view = document.getElementById('tx-view')?.value;
-    ['tx-status', 'tx-source', 'tx-cashier', 'tx-credited'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = view === 'sales' ? '' : 'none'; });
+    ['tx-status', 'tx-source', 'tx-discounted', 'tx-cashier', 'tx-credited'].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = view === 'sales' ? '' : 'none'; });
+    const res = document.getElementById('tx-resolution');
+    if (res) res.style.display = view === 'returns' ? '' : 'none';
     const num = document.getElementById('tx-number');
     if (num) num.placeholder = view === 'returns' ? 'Return # or Tx #…' : view === 'payments' ? 'Payment # or reference…' : 'Tx # search…';
     this.loadTransactions();
@@ -368,13 +376,17 @@ Object.assign(App, {
     if (val('tx-branch')) params.set('branch_id', val('tx-branch'));
     if (val('tx-number')) params.set('number', val('tx-number'));
     if (val('tx-customer')) params.set('customer_name', val('tx-customer'));
+    if (val('tx-resolution')) params.set('resolution', val('tx-resolution'));
     const rows = await this.api('GET', `/transactions/returns?${params}`);
     const el = document.getElementById('tx-table');
     if (el) el.innerHTML = this.buildReturnsTable(rows);
   },
 
   buildReturnsTable(rows) {
-    if (!rows.length) return '<div class="empty-state"><p>No returns found for these dates</p></div>';
+    const only = { credit_note: 'credit notes', refund: 'refunds', replacement: 'exchanges' }[document.getElementById('tx-resolution')?.value];
+    if (!rows.length) return `<div class="empty-state"><p>No ${only || 'returns'} found for these dates</p></div>`;
+    const live = rows.filter(r => r.status !== 'cancelled');
+    const total = live.reduce((t, r) => t + (Number(r.total) || 0), 0);
     const label = { refund: 'Refund', credit_note: 'Credit Note', replacement: 'Exchange' };
     const badge = { refund: 'badge-warning', credit_note: 'badge-info', replacement: 'badge-secondary' };
     return `<table>
@@ -393,6 +405,7 @@ Object.assign(App, {
         <td style="font-size:12px;max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${this.escapeAttr(r.notes || '')}">${this.escapeAttr(r.notes || '—')}</td>
         <td style="white-space:nowrap"><button class="btn btn-secondary btn-sm" onclick="App.viewReturn(${r.id})">View / Print</button>${r.resolution === 'credit_note' && r.status !== 'cancelled' && this._canRefundCreditNote() ? ` <button class="btn btn-warning btn-sm" onclick="App.showCreditNoteRefund(${r.id})" title="The customer wants their money back instead of the credit note">Refund Instead</button>` : ''}</td>
       </tr>`).join('')}</tbody>
+      <tfoot><tr><td colspan="7" class="fw-600" style="text-align:right">${live.length} ${(live.length === 1 ? { 'credit notes': 'credit note', refunds: 'refund', exchanges: 'exchange' }[only] || 'return' : only || 'returns')}${live.length < rows.length ? ` (${rows.length - live.length} cancelled not counted)` : ''} — Total</td><td class="fw-600">${this.fmt(total)}</td><td colspan="4"></td></tr></tfoot>
     </table>`;
   },
 
