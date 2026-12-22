@@ -144,7 +144,7 @@ Object.assign(App, {
           <div class="input-row">
             <div class="form-group"><label>Security Group</label>
               <select id="ef-sg">
-                <option value="">-- None --</option>
+                <option value="">-- None (Home page only) --</option>
                 ${secGroups.map(g => `<option value="${g.id}" ${emp.security_group_id===g.id?'selected':''}>${g.name}</option>`).join('')}
               </select>
             </div>

@@ -193,6 +193,7 @@ Object.assign(App, {
           <div class="home-hours" id="home-hours"></div>
         </div>
         <div class="home-side">
+          ${this._hasSecurityGroup() ? '' : `<div class="home-card" id="home-no-group" style="border-left:4px solid var(--warning)"><h3>Your account isn't set up yet</h3><div style="font-size:13px">You can only see the Home page until a manager assigns you a security group. Sign out and back in once they have.</div></div>`}
           <div class="home-card" id="home-trf-late" style="display:none;border-left:4px solid var(--danger)"></div>
           <div class="home-card" id="home-crm" style="display:none;border-left:4px solid #7e57c2"></div>
           <div class="home-card"><h3>Sun today</h3><div id="home-sun"><div style="color:var(--text-muted);font-size:13px">—</div></div></div>

@@ -10,6 +10,7 @@ const { storeTodaySql } = require('./lib/storeTime');
 const { router: woocommerceRouter, runSyncAll: wooSyncAll } = require('./routes/woocommerce');
 const { apiKeyAuth } = require('./lib/apiKeyAuth');
 const { sessionAuth } = require('./lib/sessionAuth');
+const { hasSecurityGroup, homeOnlyWithoutGroup } = require('./lib/permissions');
 const { PROTECTED_UPLOAD_DIRS } = require('./lib/protectedUploads');
 const { activityLogger } = require('./lib/sessionActivity');
 const { logActivity } = require('./routes/crm');
@@ -77,7 +78,8 @@ app.use(['/uploads/quote-attachments', '/uploads/wo-attachments', '/uploads/po-a
 // instead of linking here (lib/protectedUploads.js). Product images and the
 // branding logo stay public — WooCommerce and the login screen need them.
 app.use(PROTECTED_UPLOAD_DIRS.map(d => `/uploads/${d}`), sessionAuth, (req, res, next) => {
-  if (req.employee) return next();
+  if (hasSecurityGroup(req.employee)) return next();
+  if (req.employee) return res.status(403).json({ error: 'Your account has no security group yet. Ask a manager to assign one.' });
   if (req.method === 'GET' && req.accepts(['json', 'html']) === 'html') return res.redirect(`/?next=${encodeURIComponent(req.originalUrl)}`);
   res.status(401).json({ error: 'Authentication required' });
 });
@@ -93,6 +95,8 @@ app.use('/api', apiKeyAuth);
 // through with req.employee unset — enforcement happens per-route via
 // requireAuth()/requirePermission() (lib/permissions.js), not here.
 app.use('/api', sessionAuth);
+// No security group = the Home page only.
+app.use('/api', homeOnlyWithoutGroup);
 // A document download link opened in a browser with no (or an expired)
 // session — e.g. pasted into a new tab — goes to the login screen instead of
 // a bare JSON 401; the SPA re-opens the download after sign-in (see

@@ -308,7 +308,8 @@ const App = {
     // Everyone starts on Home; drivers/guards on their own purpose-built
     // view — neither role needs more than their rental checkpoint queue.
     let firstSection;
-    if (this.currentUser.is_driver) firstSection = 'driver-dashboard';
+    if (!this._hasSecurityGroup()) firstSection = 'home';
+    else if (this.currentUser.is_driver) firstSection = 'driver-dashboard';
     else if (this.currentUser.is_security) firstSection = 'guard-dashboard';
     else firstSection = 'home';
     this.showSection(firstSection);
@@ -692,7 +693,7 @@ const App = {
   // Mark Dropped Off alone don't open the Transfers screens.
   _canManageTransfers() {
     const perms = this.currentUser?.permissions;
-    if (!perms) return true;
+    if (!perms) return false;
     if (perms.transfers) return true;
     const mod = this._permissionTree.find(m => m.key === 'transfers');
     return !!mod && mod.subs.some(s => !this._standaloneSubs.has(s.key) && !!perms[s.key]);
@@ -700,7 +701,7 @@ const App = {
 
   _canManageRentals() {
     const perms = this.currentUser?.permissions;
-    if (!perms) return true;
+    if (!perms) return false;
     if (perms.rentals) return true;
     const driverOnlySubs = this._standaloneSubs;
     const mod = this._permissionTree.find(m => m.key === 'rentals');
@@ -711,7 +712,7 @@ const App = {
   // Dispatch alone (lib/permissions.js canSeeRentalDeposits).
   _canSeeRentalDeposits() {
     const perms = this.currentUser?.permissions;
-    if (!perms) return true;
+    if (!perms) return false;
     return ['rentals_checkout', 'rentals_returns', 'rentals_deposit_refund', 'rentals_credit_note'].some(k => this.can(k));
   },
 
@@ -894,20 +895,21 @@ const App = {
       </div>` : ''}`;
   },
 
+  // No security group = the Home page only (the server refuses the rest:
+  // homeOnlyWithoutGroup in lib/permissions.js).
+  _hasSecurityGroup() { return !!this.currentUser?.security_group_name; },
+
   applyNavPermissions() {
     // Flag-based, not permission-based — these two are shown purely off the
     // employee's is_driver/is_security attribute (Employees → edit), same
     // idea as those flags filtering the delivery/security dropdowns
-    // elsewhere. Applied unconditionally, ahead of the `!perms` early
-    // return below, so it still works for an employee with no permissions
-    // object at all.
+    // elsewhere. Someone with no security group gets Home only.
+    const grouped = this._hasSecurityGroup();
     const driverEl = document.querySelector('.nav-item[data-section="driver-dashboard"]');
-    if (driverEl) driverEl.style.display = this.currentUser.is_driver ? '' : 'none';
+    if (driverEl) driverEl.style.display = this.currentUser.is_driver && grouped ? '' : 'none';
     const guardEl = document.querySelector('.nav-item[data-section="guard-dashboard"]');
-    if (guardEl) guardEl.style.display = this.currentUser.is_security ? '' : 'none';
+    if (guardEl) guardEl.style.display = this.currentUser.is_security && grouped ? '' : 'none';
 
-    const perms = this.currentUser.permissions;
-    if (!perms) return;
     document.querySelectorAll('.nav-item[data-section]').forEach(el => {
       const s = el.dataset.section;
       if (s === 'driver-dashboard' || s === 'guard-dashboard') return;
@@ -954,9 +956,8 @@ const App = {
       if (!confirm('You have unsaved changes in Settings. Leave without saving them?')) return;
       this._settingsDirty = false;
     }
-    const perms = this.currentUser?.permissions;
-    const sectionAllowed = name === 'home' ? true : (name === 'staff-purchases' || name === 'gift-me') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver : name === 'guard-dashboard' ? !!this.currentUser?.is_security : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
-    if (perms && !sectionAllowed) return;
+    const sectionAllowed = name === 'home' ? true : (name === 'staff-purchases' || name === 'gift-me') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver && this._hasSecurityGroup() : name === 'guard-dashboard' ? !!this.currentUser?.is_security && this._hasSecurityGroup() : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
+    if (this.currentUser && !sectionAllowed) return;
     this.section = name;
     this._reportSection(name);
     this.closeModal();
@@ -1043,6 +1044,8 @@ const App = {
   },
 
   async checkLowStock() {
+    document.getElementById('low-stock-alert').style.display = 'none';
+    if (!this._hasSecurityGroup()) return;
     try {
       const data = await this.api('GET', '/reports/dashboard');
       const el = document.getElementById('low-stock-alert');

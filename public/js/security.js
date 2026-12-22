@@ -235,7 +235,7 @@ Object.assign(App, {
   // configured at all (see lib/permissions.js's can(), which this mirrors).
   can(key) {
     const perms = this.currentUser?.permissions;
-    if (!perms) return true;
+    if (!perms) return false;
     const mod = this._permissionTree.find(m => m.key === key);
     if (mod) {
       return !!perms[key] || mod.subs.some(s => !!perms[s.key]);

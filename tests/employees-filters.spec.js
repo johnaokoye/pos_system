@@ -107,3 +107,51 @@ test('a username already in use names the employee who has it', async ({ page })
   await save('PUT', `/employees/${emp.id}`, { ...body, active: 0 });
   expect((await save('POST', '/employees', body)).error).toMatch(/inactive\)\. Set the status filter to Inactive/);
 });
+
+// Owner's rule (2026-12-22): no security group = the Home page only.
+test('an employee with no security group gets the Home page and nothing else', async ({ page, browser }) => {
+  const s = `${Date.now()}`;
+  const mk = (tag, extra) => api(page, 'POST', '/employees', { first_name: tag, last_name: `Group ${s}`, username: `${tag}${s}`.toLowerCase(), pin: s.slice(-6), password: 'pw-123456', must_change_password: 0, default_branch_id: 1, ...extra });
+  const none = await mk('None', { is_driver: 1, is_security: 1 });
+  const ctx = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  const p = await ctx.newPage();
+  const signIn = async () => {
+    await p.goto('/');
+    await p.fill('#login-user', none.username); await p.fill('#login-pass', 'pw-123456'); await p.click('button.login-btn');
+    await p.locator('.nav-item.active[data-section="home"]').waitFor();
+  };
+  const status = (m, u, d) => p.evaluate(async ([m, u, d]) => (await fetch(`/api${u}`, { method: m, headers: { 'Content-Type': 'application/json' }, body: d ? JSON.stringify(d) : undefined })).status, [m, u, d]);
+  const onlyHome = async () => {
+    await expect(p.locator('#home-no-group')).toBeVisible();
+    await expect(p.locator('.home-link')).toHaveCount(0);
+    expect(await p.locator('.nav-item[data-section]:visible').evaluateAll(els => els.map(e => e.dataset.section))).toEqual(['home']);
+    for (const x of ['pos', 'dashboard', 'sales-hub', 'settings', 'employees', 'driver-dashboard', 'guard-dashboard', 'rentals', 'transfers', 'drawers']) {
+      await p.evaluate(x => App.showSection(x), x);
+      expect(await p.evaluate(() => App.section), x).toBe('home');
+    }
+  };
+  await signIn();
+  await onlyHome();
+  await p.reload(); // the session restored from its cookie
+  await p.locator('.nav-item.active[data-section="home"]').waitFor();
+  await onlyHome();
+
+  // The server refuses the rest, whatever the page shows.
+  for (const u of ['/customers', '/products', '/employees', '/branches', '/reports/dashboard', '/transactions', '/rentals/agreements/driver-queue']) expect(await status('GET', u), u).toBe(403);
+  expect(await status('POST', '/email/send-receipt/1', { to: 'a@example.com' })).toBe(403);
+  expect(await status('PUT', '/employees/1/change-password', { password: 'x' })).toBe(403);
+  expect(await p.evaluate(async () => (await fetch('/uploads/rental-signatures/none.png')).status)).toBe(403);
+  expect(await status('GET', '/settings')).toBe(200);
+  expect(await status('PUT', `/employees/${none.id}/change-password`, { password: 'pw-123456' })).toBe(200);
+
+  // Given a group, they get its access.
+  const cashier = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Cashier');
+  await api(page, 'PUT', `/employees/${none.id}`, { first_name: 'None', last_name: `Group ${s}`, username: none.username, active: 1, must_change_password: 0, default_branch_id: 1, security_group_id: cashier.id });
+  await p.reload();
+  await p.locator('.nav-item[data-section="sales-hub"]').waitFor({ state: 'visible' });
+  await p.evaluate(() => App.showSection('pos'));
+  expect(await p.evaluate(() => App.section)).toBe('pos');
+  await expect(p.locator('#home-no-group')).toHaveCount(0);
+  expect(await status('GET', '/products?limit=1')).toBe(200);
+  await ctx.close();
+});

@@ -346,7 +346,7 @@ router.post('/login', async (req, res) => {
       logActivity({ kind: 'login_failed', detail: String(username || '').slice(0, 100), ip: clientIp(req) });
       return res.status(401).json({ error: 'Invalid credentials' });
     }
-    if (emp.permissions) emp.permissions = JSON.parse(emp.permissions);
+    emp.permissions = emp.permissions ? JSON.parse(emp.permissions) : {};
     await attachBranches(emp);
     const { token, sessionId } = await createSession(emp.id, req, emp.default_branch_id || null);
     logActivity({ sessionId, employeeId: emp.id, kind: 'login', detail: password ? 'password' : 'pin', ip: clientIp(req) });

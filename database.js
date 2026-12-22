@@ -5425,7 +5425,7 @@ async function _init() {
   // so on a truly fresh database the linkage UPDATE runs before those
   // employees exist and silently no-ops, leaving security_group_id NULL
   // forever. This was harmless before backend permission enforcement existed
-  // (frontend fails open on missing permissions), but now locks a fresh admin
+  // but now locks a fresh admin
   // out of every permission-gated action after their very first login. Placed
   // at the very end of _init() so every seed block above has already run.
   try {
