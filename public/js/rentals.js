@@ -644,7 +644,7 @@ Object.assign(App, {
 
   exportRentalItemsCsv() {
     const a = document.createElement('a');
-    a.href = '/api/products/export/rentals';
+    a.href = '/api/products/export/rentals' + (this._riSort ? `?sort=${this._riSort}` : '');
     a.download = '';
     document.body.appendChild(a);
     a.click();

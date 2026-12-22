@@ -867,13 +867,16 @@ router.post('/bulk-tax-rate-rentals', requirePermission('rentals_manage_items'),
 // columns (rates, classification, replacement value) instead of cost/supplier.
 router.get('/export/rentals', requirePermission('rentals_manage_items'), async (req, res) => {
   try {
+    // ?sort=equipment|tool puts that classification first (the Rental Items
+    // list's Class header sort); otherwise by name.
+    const sortClass = ['equipment', 'tool'].includes(req.query.sort) ? req.query.sort : null;
     const { rows: rentals } = await db.execute({ sql: `SELECT p.id, p.sku, p.name, p.description, p.long_description, p.model_number, p.size, c.name as category_name,
       (SELECT b.name FROM branch_inventory bi JOIN branches b ON bi.branch_id = b.id WHERE bi.product_id = p.id LIMIT 1) as branch_name,
       p.stock_qty, p.min_stock, p.tax_rate, p.taxable, p.rental_classification,
       p.rental_rate as daily_rate, p.rental_weekly_rate as weekly_rate, p.rental_monthly_rate as monthly_rate, p.rental_hourly_rate as hourly_rate,
       p.replacement_value, p.acquisition_date, p.cost, p.last_cost, p.is_accessory, p.active
       FROM products p LEFT JOIN categories c ON p.category_id = c.id
-      WHERE p.is_rental = 1 ORDER BY p.name`, args: [] });
+      WHERE p.is_rental = 1 ORDER BY ${sortClass ? "CASE WHEN COALESCE(p.rental_classification, 'tool') = ? THEN 0 ELSE 1 END, " : ''}p.name`, args: sortClass ? [sortClass] : [] });
 
     const escape = v => {
       if (v == null) return '';
