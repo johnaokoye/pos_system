@@ -3819,6 +3819,9 @@ async function _init() {
     // invoice, not the agreement's own settlement (lib/spRentalCharges.js,
     // owner's choice 2026-12-08). 1 = this agreement's charges were put there.
     'ALTER TABLE rental_agreements ADD COLUMN charges_to_project INTEGER NOT NULL DEFAULT 0',
+    // 1 = a Special Project rental that takes a deposit from a cash customer
+    // (lib/projectDeposits.js, 2026-12-22); 0 on ones approved before that.
+    'ALTER TABLE rental_agreements ADD COLUMN project_deposit INTEGER NOT NULL DEFAULT 0',
     // Where a Special Project rental line's item comes from (owner's request,
     // 2026-12-08): any active store or the rental yard, not just the
     // project's branch. NULL = the project's branch. The project is still

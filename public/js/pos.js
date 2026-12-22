@@ -608,7 +608,8 @@ Object.assign(App, {
     // cash/card/other tender is actually changing hands, so skip straight to
     // completing the sale instead of forcing a tender pick (previously the
     // only way through here was e.g. picking Cash and typing in "0").
-    const { total } = this.getCartTotals();
+    // (A refundable deposit can't be paid with a gift card or Gift Me.)
+    const { total, deposit } = this.getCartTotals();
     const hasStoreCredit = this._storeCreditApplied > 0;
     const hasCashBack = this._cashBackApplied > 0;
     if (total <= 0 && (hasStoreCredit || hasCashBack)) {
@@ -649,8 +650,8 @@ Object.assign(App, {
             <button class="pay-btn pay-debit-card" onclick="App.closeModal();App.processPayment('debit_card')"><span>🏧</span> Debit Card<span>Debit</span></button>
             <button class="pay-btn pay-check" onclick="App.closeModal();App.processPayment('check')"><span>🏦</span> Check<span>Personal / Business</span></button>
             <button class="pay-btn" style="background:#9C27B0;color:#fff;" onclick="App.closeModal();App.processPayment('credit')"><span>🧾</span> Credit<span>Charge Account</span></button>
-            <button class="pay-btn" style="background:#EC407A;color:#fff;" onclick="App.closeModal();App.processPayment('gift_card')"><span>🎁</span> Gift Card<span>Stored Value</span></button>
-            <button class="pay-btn" id="pay-gift-me" style="background:#E65100;color:#fff;" onclick="App.closeModal();App.processPayment('gift_me')"><span>🎀</span> Gift Me<span>Card # + Amount</span></button>
+            ${deposit > 0 ? '' : `<button class="pay-btn" style="background:#EC407A;color:#fff;" onclick="App.closeModal();App.processPayment('gift_card')"><span>🎁</span> Gift Card<span>Stored Value</span></button>`}
+            ${deposit > 0 ? '' : `<button class="pay-btn" id="pay-gift-me" style="background:#E65100;color:#fff;" onclick="App.closeModal();App.processPayment('gift_me')"><span>🎀</span> Gift Me<span>Card # + Amount</span></button>`}
             <button class="pay-btn" style="background:#0277BD;color:#fff;" onclick="App.closeModal();App.processPayment('direct_deposit')"><span>🏛️</span> Direct Deposit<span>Bank Transfer</span></button>
             <button class="pay-btn" id="pay-tax-exempt" style="background:#00796B;color:#fff;" onclick="App.closeModal();App.processPayment('tax_exempt_tender')"><span>🧾</span> Tax Exempt<span>Pays Total With GCT</span></button>
             <button class="pay-btn pay-split" onclick="App.closeModal();App.processPayment('split')"><span>➗</span> Split Tender<span>Multiple Methods</span></button>
@@ -2009,7 +2010,7 @@ Object.assign(App, {
     const isTaxExempt = this.isCartTaxExempt();
     // Straight from getCartTotals() — this is what the "Amount Due" box
     // below shows, so it has to be exactly what checkout charges.
-    const { subtotal, tax, discount, total, discountPreTax } = this.getCartTotals();
+    const { subtotal, tax, discount, total, discountPreTax, deposit } = this.getCartTotals();
     const discountLabel = this._returnCredit ? `↩ Return Credit ${this._returnCredit.return_number}` : this.autoAppliedPromo ? `🏷 ${this.autoAppliedPromo.name}` : this._manualTicketDiscountPct ? `Discount (${this._manualTicketDiscountPct}%)` : 'Discount';
 
     totals.innerHTML = `
@@ -2021,6 +2022,7 @@ Object.assign(App, {
         ${discount > 0 && !discountPreTax ? `<div class="pos-total-item"><label>${discountLabel}</label><span style="color:var(--success)">-${this.fmt(discount)}</span></div>` : ''}
         ${this._storeCreditApplied > 0 ? `<div class="pos-total-item"><label>💳 Available Credit</label><span style="color:var(--success)">-${this.fmt(this._storeCreditApplied)}</span></div>` : ''}
         ${this._cashBackApplied > 0 ? `<div class="pos-total-item"><label>🎁 Cash Back</label><span style="color:var(--success)">-${this.fmt(this._cashBackApplied)}</span></div>` : ''}
+        ${deposit > 0 ? `<div class="pos-total-item" id="pos-rental-deposit"><label>Refundable Deposit</label><span>${this.fmt(deposit)}</span></div>` : ''}
       </div>
       <div class="pos-amount-due"><label>Amount Due</label><span>${this.fmt(total)}</span></div>
       ${this._ticketCurrency ? `<div id="pos-base-total" style="text-align:right;font-size:12px;color:var(--text-muted)">${this._docMoney(total, null)} at ${this._rateText(this._ticketCurrency)}</div>` : ''}`;
@@ -2115,6 +2117,18 @@ Object.assign(App, {
       && !(promo.type === 'bundle' && this._cartLineDiscountPct(i) > 0));
   },
 
+  // Refundable deposit on a Special Project's rental lines, taken with its
+  // invoice — the same sum as depositOf in lib/projectDeposits.js. The lines
+  // come with the quote or its held invoice; 0 once the quote is off the ticket.
+  _projectDeposit(exempt, fx) {
+    const d = this._quoteDeposit;
+    if (!d || !this._activeQuoteId || d.quoteId !== this._activeQuoteId) return 0;
+    return parseFloat((d.lines || []).reduce((sum, l) => {
+      const fee = this._fxAmount(l.fee, fx);
+      return sum + fee + (exempt ? 0 : this._fxAmount(fee * (l.tax_rate || 0) / 100, fx));
+    }, 0).toFixed(2));
+  },
+
   getCartTotals() {
     const nets = this.cart.map(i => this._cartLineNet(i));
     const subtotal = nets.reduce((s, n) => s + n, 0);
@@ -2127,8 +2141,9 @@ Object.assign(App, {
     const discount = split.discount;
     const storeCredit = this._storeCreditApplied || 0;
     const cashBack = this._cashBackApplied || 0;
-    const total = Math.max(0, subtotal - discount + tax - storeCredit - cashBack);
-    return { subtotal: parseFloat(subtotal.toFixed(2)), tax: parseFloat(tax.toFixed(2)), discount: parseFloat(discount.toFixed(2)), storeCredit: parseFloat(storeCredit.toFixed(2)), cashBack: parseFloat(cashBack.toFixed(2)), total: parseFloat(total.toFixed(2)), discountPreTax, lineTaxes, lineShares: split.shares };
+    const deposit = this._projectDeposit(isTaxExempt, fx);
+    const total = Math.max(0, subtotal - discount + tax - storeCredit - cashBack) + deposit;
+    return { deposit, subtotal: parseFloat(subtotal.toFixed(2)), tax: parseFloat(tax.toFixed(2)), discount: parseFloat(discount.toFixed(2)), storeCredit: parseFloat(storeCredit.toFixed(2)), cashBack: parseFloat(cashBack.toFixed(2)), total: parseFloat(total.toFixed(2)), discountPreTax, lineTaxes, lineShares: split.shares };
   },
 
   // Manual per-line discount ("%" button on a cart row, or "$" for a fixed
@@ -2386,7 +2401,7 @@ Object.assign(App, {
       if (this.cartCustomer.customer_type !== 'credit') { this.alert('Selected customer does not have a credit account. Edit the customer and set type to Credit.', 'error'); return; }
     }
 
-    const { subtotal, tax, discount, total } = this.getCartTotals();
+    const { subtotal, tax, discount, total, deposit } = this.getCartTotals();
 
     // Refuse up front a charge that would take the account over its credit
     // limit (same rule the server applies — lib/creditBlock.js
@@ -2443,7 +2458,7 @@ Object.assign(App, {
         method = 'split';
       }
     } else if (method === 'split') {
-      const splitResult = await this.showSplitTenderModal(total, { fx: this._ticketCurrency, allowGiftMe: true, exclude: this._posTicketDiscounted() ? ['credit_card'] : [] });
+      const splitResult = await this.showSplitTenderModal(total, { fx: this._ticketCurrency, allowGiftMe: !(deposit > 0), exclude: [...(this._posTicketDiscounted() ? ['credit_card'] : []), ...(deposit > 0 ? ['gift_card'] : [])] });
       if (!splitResult) return;
       splitTenders = splitResult.tenders;
       splitForeignCash = splitResult.foreignCash;
@@ -2845,6 +2860,7 @@ Object.assign(App, {
       // — restoring it here is what makes checkout finalize the quote correctly,
       // exactly like loadQuoteToCart does for its own "Load Quote" pull flow.
       this._activeQuoteId = held.source_quote_id || null;
+      this._quoteDeposit = { quoteId: held.source_quote_id, lines: held.quote_deposit_lines };
       this._ticketCreatedBy = held.created_by || held.employee_id || null;
       this._ticketSalesperson = held.salesperson_id || null;
       this._ticketSalespersonName = held.salesperson_name || null;
@@ -3053,6 +3069,7 @@ Object.assign(App, {
       this.appliedPromoCode = null; this._lapsedPromoCode = null;
       this._returnCredit = null;
       this._activeQuoteId = quote.id;
+      this._quoteDeposit = { quoteId: quote.id, lines: quote.rental_deposit_lines };
       // The quote's salesperson started this sale (credit and receipt).
       this._ticketCreatedBy = quote.original_employee_id || quote.employee_id || null;
       this._renderTicketSalesperson();
@@ -3091,11 +3108,10 @@ Object.assign(App, {
   },
 
   clearActiveQuote() {
+    const hadDeposit = this.getCartTotals().deposit > 0;
     this._activeQuoteId = null;
-    if (this._ticketCurrency) { // no quote, no locked rate
-      this._ticketCurrency = this._currencyFx(this._ticketCurrency.currency);
-      this.renderCart();
-    }
+    if (this._ticketCurrency) this._ticketCurrency = this._currencyFx(this._ticketCurrency.currency); // no quote, no locked rate
+    if (this._ticketCurrency || hadDeposit) this.renderCart();
     const aqBar = document.getElementById('active-quote-bar');
     if (aqBar) aqBar.style.display = 'none';
   },
@@ -3131,6 +3147,12 @@ Object.assign(App, {
     return String(this.settings?.receipt_footer || fallback)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/\r?\n/g, '<br>');
+  },
+
+  // The refundable deposit on a Special Project's invoice, on its own row
+  // under the sale (stored inside subtotal and total).
+  _txProjectDeposit(tx) {
+    return tx.source_quote_id && tx.rental_deposit > 0 ? Number(tx.rental_deposit) : 0;
   },
 
   _txDocTitle(tx) {
@@ -3262,11 +3284,12 @@ Object.assign(App, {
               ${i.transfer_qty > 0 ? `<div style="font-size:11px;font-weight:600;padding-left:8px">TO COLLECT: ${i.transfer_qty} — coming from another branch; we'll contact you when it's here</div>` : ''}
             </div>`; }).join('')}
             <hr>
-            ${(ld => ld > 0 ? `<div class="receipt-row"><span>Before Discounts</span><span>${this.fmt(tx.subtotal + ld)}</span></div><div class="receipt-row"><span>Line Discounts</span><span>-${this.fmt(ld)}</span></div>` : '')(this._lineDiscountTotal(tx))}
-            <div class="receipt-row"><span>Subtotal</span><span>${this.fmt(tx.subtotal)}</span></div>
+            ${(ld => ld > 0 ? `<div class="receipt-row"><span>Before Discounts</span><span>${this.fmt(tx.subtotal - this._txProjectDeposit(tx) + ld)}</span></div><div class="receipt-row"><span>Line Discounts</span><span>-${this.fmt(ld)}</span></div>` : '')(this._lineDiscountTotal(tx))}
+            <div class="receipt-row"><span>Subtotal</span><span>${this.fmt(tx.subtotal - this._txProjectDeposit(tx))}</span></div>
             ${tx.discount_amount > 0 && tx.discount_pre_tax ? `<div class="receipt-row"><span>Discount${tx.promotion_code ? ` (${tx.promotion_code})` : ''}</span><span>-${this.fmt(tx.discount_amount)}</span></div>${tx.promotion_name ? `<div style="color:#666;font-size:11px;padding-left:4px">${tx.promotion_name}</div>` : ''}` : ''}
             ${tx.tax_exempt ? `<div class="receipt-row" style="color:#2e7d32"><span>Tax Exempt${tx.tax_exemption_number ? ` — Ref: ${tx.tax_exemption_number}` : ''}</span><span>—</span></div>` : `<div class="receipt-row"><span>Tax</span><span>${this.fmt(tx.tax_amount)}</span></div>`}
             ${tx.discount_amount > 0 && !tx.discount_pre_tax ? `<div class="receipt-row"><span>Discount${tx.promotion_code ? ` (${tx.promotion_code})` : ''}</span><span>-${this.fmt(tx.discount_amount)}</span></div>${tx.promotion_name ? `<div style="color:#666;font-size:11px;padding-left:4px">${tx.promotion_name}</div>` : ''}` : ''}
+            ${this._txProjectDeposit(tx) ? `<div class="receipt-row"><span>Refundable Deposit</span><span>${this.fmt(this._txProjectDeposit(tx))}</span></div>` : ''}
             <hr>
             <div class="receipt-row receipt-total"><span>TOTAL</span><span>${this.fmt(tx.total)}</span></div>
             ${this._docCurrencyNote(tx, tx.total)}
@@ -3394,7 +3417,7 @@ Object.assign(App, {
     // equals Sales Total (fee + tax), per the double-charge model in
     // PATCH .../checkout in routes/rentals.js.
     let rentalBreakdown = null;
-    if (isRental) {
+    if (isRental && !this._txProjectDeposit(tx)) {
       const depositLine = items.find(i => i.sku === 'DEPOSIT' && i.total > 0);
       if (depositLine) {
         const serviceTotal = items.filter(i => ['DELIVERY', 'PICKUP', 'OPERATOR'].includes(i.sku)).reduce((s, i) => s + i.total, 0);
@@ -3410,12 +3433,13 @@ Object.assign(App, {
       ['Rental Deposit', this.fmt(rentalBreakdown.depositAmt)],
       tx.discount_amount > 0 ? ['Discount', `-${this.fmt(tx.discount_amount)}`] : null,
     ] : [
-      ...(ld => ld > 0 ? [['Before Discounts', this.fmt(tx.subtotal + ld)], ['Line Discounts', `-${this.fmt(ld)}`]] : [])(this._lineDiscountTotal(tx)),
-      ['Subtotal', this.fmt(tx.subtotal)],
+      ...(ld => ld > 0 ? [['Before Discounts', this.fmt(tx.subtotal - this._txProjectDeposit(tx) + ld)], ['Line Discounts', `-${this.fmt(ld)}`]] : [])(this._lineDiscountTotal(tx)),
+      ['Subtotal', this.fmt(tx.subtotal - this._txProjectDeposit(tx))],
       // Discount above tax on sales where it came off before tax (discount_pre_tax), below it on older ones.
       tx.discount_amount > 0 && tx.discount_pre_tax ? [`Discount${tx.promotion_code ? ` (${tx.promotion_code})` : ''}`, `-${this.fmt(tx.discount_amount)}`] : null,
       tx.tax_exempt ? [`Tax Exempt${tx.tax_exemption_number ? ` — Ref: ${tx.tax_exemption_number}` : ''}`, '—'] : ['Tax', this.fmt(tx.tax_amount)],
       tx.discount_amount > 0 && !tx.discount_pre_tax ? [`Discount${tx.promotion_code ? ` (${tx.promotion_code})` : ''}`, `-${this.fmt(tx.discount_amount)}`] : null,
+      this._txProjectDeposit(tx) ? ['Refundable Deposit', this.fmt(this._txProjectDeposit(tx))] : null,
     ]).filter(Boolean);
 
     const tenderRows = [];

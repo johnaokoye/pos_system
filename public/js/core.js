@@ -8,6 +8,7 @@ const App = {
   _storeCreditApplied: 0,
   _cashBackApplied: 0,
   _activeQuoteId: null,
+  _quoteDeposit: null, // { quoteId, lines } — see _projectDeposit
   // Employee who started the current cart, when recalled from a hold someone
   // else created — sent as created_by so the receipt can show both people.
   _ticketCreatedBy: null,

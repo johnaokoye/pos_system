@@ -11,6 +11,7 @@ const { layawayForTransaction } = require('../lib/layawayReceipt');
 const { inlineProtectedImages } = require('../lib/protectedUploads');
 const { orderLineUnit } = require('../lib/units');
 const { rentalQuoteSummary, attachRentalRates, attachRateBasis, rentalWindow, rateBasisLabel } = require('../lib/rentals');
+const { attachProjectDeposit } = require('../lib/projectDeposits');
 const docCurrency = require('../lib/docCurrency');
 const { shipToOf } = require('../lib/shipTo');
 const { lineExtended, rentPeriodLabel, lineDiscountLabel, quoteDocTotals } = require('../lib/quoteLines');
@@ -250,6 +251,10 @@ function layawayItemsHtml(tx) {
       <div style="font-size:12px;color:#666;margin-top:4px">${note}</div>`;
 }
 
+// The refundable deposit on a Special Project's invoice (lib/projectDeposits.js),
+// shown on its own row under the sale; stored inside subtotal and total.
+const projectDepositOf = tx => (tx.source_quote_id && Number(tx.rental_deposit) > 0 ? Number(tx.rental_deposit) : 0);
+
 function buildReceiptHtml(tx, s) {
   const storeName = s.store_name || 'My Store';
   const storeAddr = tx.branch_address
@@ -300,11 +305,12 @@ function buildReceiptHtml(tx, s) {
         <tbody>${rows}</tbody>
       </table>
       <table width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;color:#444;margin-top:12px">
-        ${(ld => ld > 0 ? `<tr><td style="padding:3px 0">Before Discounts</td><td style="text-align:right">${fmt(parseFloat(tx.subtotal) + ld)}</td></tr><tr><td style="padding:3px 0;color:${BRAND.green}">Line Discounts</td><td style="text-align:right;color:${BRAND.green}">-${fmt(ld)}</td></tr>` : '')(lineDiscountTotal(tx))}
-        <tr><td style="padding:3px 0">Subtotal</td><td style="text-align:right">${fmt(tx.subtotal)}</td></tr>
+        ${(ld => ld > 0 ? `<tr><td style="padding:3px 0">Before Discounts</td><td style="text-align:right">${fmt(parseFloat(tx.subtotal) - projectDepositOf(tx) + ld)}</td></tr><tr><td style="padding:3px 0;color:${BRAND.green}">Line Discounts</td><td style="text-align:right;color:${BRAND.green}">-${fmt(ld)}</td></tr>` : '')(lineDiscountTotal(tx))}
+        <tr><td style="padding:3px 0">Subtotal</td><td style="text-align:right">${fmt(tx.subtotal - projectDepositOf(tx))}</td></tr>
         ${parseFloat(tx.discount_amount) > 0 && tx.discount_pre_tax ? `<tr><td style="padding:3px 0;color:${BRAND.green}">Discount</td><td style="text-align:right;color:${BRAND.green}">-${fmt(tx.discount_amount)}</td></tr>` : ''}
         <tr><td style="padding:3px 0">Tax</td><td style="text-align:right">${fmt(tx.tax_amount)}</td></tr>
         ${parseFloat(tx.discount_amount) > 0 && !tx.discount_pre_tax ? `<tr><td style="padding:3px 0;color:${BRAND.green}">Discount</td><td style="text-align:right;color:${BRAND.green}">-${fmt(tx.discount_amount)}</td></tr>` : ''}
+        ${projectDepositOf(tx) ? `<tr><td style="padding:3px 0">Refundable Deposit</td><td style="text-align:right">${fmt(projectDepositOf(tx))}</td></tr>` : ''}
         <tr><td colspan="2"><hr style="border:none;border-top:2px solid #111;margin:8px 0"></td></tr>
         <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">TOTAL</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(tx.total)}</td></tr>
         ${parseFloat(tx.change_amount) > 0 ? `<tr><td style="padding:3px 0;color:${BRAND.green}">Change</td><td style="text-align:right;color:${BRAND.green}">${fmt(tx.change_amount)}</td></tr>` : ''}
@@ -688,6 +694,7 @@ function buildRentalInvoiceHtml(agreement, tx, s, origin) {
         ${tx.created_by_name || tx.employee_name ? `<tr><td colspan="2" style="padding:2px 0"><strong>Created By:</strong> ${tx.created_by_name || tx.employee_name}</td></tr>` : ''}
         ${tx.employee_name ? `<tr><td colspan="2" style="padding:2px 0"><strong>Cashier:</strong> ${tx.employee_name}</td></tr>` : ''}
         <tr><td colspan="2" style="padding:2px 0"><strong>Item(s) Rented:</strong> ${rentedItemsLabel || '—'}</td></tr>
+        ${agreement.quotation_id && agreement.deposit_total > 0 ? `<tr><td colspan="2" style="padding:2px 0"><strong>Deposit on This Rental:</strong> ${fmt(agreement.deposit_total)}</td></tr>` : ''}
         <tr><td style="padding:2px 0"><strong>Rented:</strong> ${rentedLabel}</td><td style="text-align:right;padding:2px 0"><strong>Returned:</strong> ${returnedLabel}</td></tr>
         <tr><td colspan="2" style="padding:2px 0"><strong>Duration:</strong> ${durationLabel}</td></tr>
       </table>
@@ -751,7 +758,16 @@ function rentalSummaryFigures(agreement) {
 
   const serviceFeesTotal = (agreement.delivery_required ? agreement.delivery_cost||0 : 0) + (agreement.pickup_cost_charged != null ? agreement.pickup_cost_charged : (agreement.pickup_required ? agreement.pickup_cost||0 : 0)) + (agreement.operator_required ? agreement.operator_fee||0 : 0);
   const rentalFeeSubtotal = parseFloat(((agreement.checkout_subtotal||0) - agreement.deposit_total - serviceFeesTotal).toFixed(2));
-  const checkoutRows = agreement.checkout_transaction_id ? [
+  // A Special Project rental holding a deposit: its own fee and deposit — the
+  // checkout figures are the whole project's invoice.
+  const projectFee = agreement.quotation_id && agreement.deposit_total > 0 ? (agreement.items || []).reduce((sum, i) => sum + (i.rental_fee || 0), 0) : null;
+  const checkoutRows = projectFee != null ? [
+    ['Rental Fee', fmt(projectFee)],
+    ['Tax', fmt(agreement.deposit_total - projectFee)],
+    ['Deposit Collected', fmt(agreement.deposit_total)],
+    ['Paid On', `Special Project invoice ${agreement.checkout_transaction_number || ''}`],
+    ['Payment Method', (agreement.checkout_payment_method||'').replace(/_/g, ' ').toUpperCase()],
+  ] : agreement.checkout_transaction_id ? [
     ['Rental Fee Subtotal', fmt(rentalFeeSubtotal)],
     serviceFeesTotal > 0 ? ['Delivery / Pickup / Operator Fees', fmt(serviceFeesTotal)] : null,
     ['Tax', fmt(agreement.checkout_tax_amount)],
@@ -909,6 +925,7 @@ function buildQuoteHtml(q, s, { print = false } = {}) {
   const footer = footerHtml(s);
   const isSP = q.quote_type === 'special_project';
   const totals = quoteDocTotals(q);
+  const deposit = Number(q.rental_deposit) || 0; // a Special Project's rental items
   const th = (label, align) => `<th style="padding:8px;text-align:${align};font-size:12px;color:#666;border-bottom:1px solid #e8e8e8">${label}</th>`;
   const head = isSP
     ? th('Item No.', 'left') + th('Item Description', 'left') + th('Quantity', 'right') + th('U.O.M', 'left') + th('Rent Period', 'left') + th('Unit Price', 'right') + th('Extended Price', 'right')
@@ -963,10 +980,11 @@ ${print ? PRINT_PAGE_STYLE : ''}
         <tr><td style="padding:3px 0">Subtotal</td><td style="text-align:right">${fmt(totals.subtotal)}</td></tr>
         ${totals.discount > 0 ? `<tr><td style="padding:3px 0;color:${BRAND.green}">Discount</td><td style="text-align:right;color:${BRAND.green}">-${fmt(totals.discount)}</td></tr>` : ''}
         <tr><td style="padding:3px 0">Tax</td><td style="text-align:right">${fmt(q.tax_amount)}</td></tr>
+        ${deposit ? `<tr><td style="padding:3px 0;font-weight:700">Project Total</td><td style="text-align:right;font-weight:700">${fmt(q.total)}</td></tr><tr><td style="padding:3px 0">Refundable Deposit (rental items)</td><td style="text-align:right">${fmt(deposit)}</td></tr>` : ''}
         <tr><td colspan="2"><hr style="border:none;border-top:2px solid #111;margin:8px 0"></td></tr>
-        <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">TOTAL</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(q.total)}</td></tr>
+        <tr><td style="font-size:16px;font-weight:700;color:${BRAND.black}">${deposit ? 'TOTAL DUE' : 'TOTAL'}</td><td style="font-size:16px;font-weight:700;color:${BRAND.black};text-align:right">${fmt(q.total + deposit)}</td></tr>
       </table>
-      ${currencyNoteHtml(q.total)}
+      ${currencyNoteHtml(q.total + deposit)}
       ${q.notes ? `<div style="margin-top:16px;font-size:13px;color:#444"><strong>Notes:</strong> ${q.notes}</div>` : ''}
       ${approvalSignatureHtml(q)}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footer}</div>
@@ -1478,6 +1496,7 @@ async function loadQuoteForDocument(id) {
   if (!q) return null;
   const { rows: items } = await db.execute({ sql: 'SELECT qi.*, rb.name AS rental_branch_name FROM quotation_items qi LEFT JOIN branches rb ON rb.id = qi.rental_branch_id WHERE qi.quote_id = ? ORDER BY qi.id', args: [id] });
   q.items = items;
+  await attachProjectDeposit(db, q);
   if (q.quote_type === 'rental') {
     await attachRentalRates(db, q.items);
     for (const i of q.items) i.rate_plan = q.rate_plan;
@@ -3333,6 +3352,7 @@ const ITEM_COLUMNS = [{ label: 'Item', width: 4 }, { label: 'Qty', width: 0.8, a
 function quotePdfModel(q, s) {
   const isSP = q.quote_type === 'special_project';
   const totals = quoteDocTotals(q);
+  const deposit = Number(q.rental_deposit) || 0; // a Special Project's rental items
   const cols = isSP ? 7 : 5;
   const columns = isSP
     ? [{ label: 'Item No.', width: 1.2 }, { label: 'Item Description', width: 2.7 }, { label: 'Quantity', width: 1.3, align: 'right' }, { label: 'U.O.M', width: 0.8 }, { label: 'Rent Period', width: 1.3 }, { label: 'Unit Price', width: 1.2, align: 'right' }, { label: 'Extended Price', width: 1.5, align: 'right' }]
@@ -3353,9 +3373,10 @@ function quotePdfModel(q, s) {
       { label: 'Subtotal', value: fmt(totals.subtotal) },
       totals.discount > 0 ? { label: 'Discount', value: `-${fmt(totals.discount)}`, style: 'green' } : null,
       { label: 'Tax', value: fmt(q.tax_amount) },
-      { label: 'TOTAL', value: fmt(q.total), style: 'grand' },
+      ...(deposit ? [{ label: 'Project Total', value: fmt(q.total) }, { label: 'Refundable Deposit', value: fmt(deposit) }] : []),
+      { label: deposit ? 'TOTAL DUE' : 'TOTAL', value: fmt(q.total + deposit), style: 'grand' },
     ],
-    notes: [currencyNote(q.total), q.notes ? `Notes: ${q.notes}` : ''],
+    notes: [currencyNote(q.total + deposit), q.notes ? `Notes: ${q.notes}` : ''],
     signatures: q.approval_signature ? [{ label: 'Approved By', name: q.approved_by_name || '', signedAt: pdfDateTime(q.approved_at), image: q.approval_signature }] : [],
     footer: s.receipt_footer || 'Thank you for your business!',
   };
@@ -3483,11 +3504,12 @@ function receiptPdfModel(tx, s) {
     ],
     notes: docFxNow ? [currencyNote(tx.total)] : tx.layaway ? [`Layaway ${tx.layaway.plan_number}: ${layawaySummaryRows(tx.layaway).map(([k, v]) => `${k} ${v}`).join(', ')}`] : [],
     totals: [
-      ...(ld => ld > 0 ? [{ label: 'Before Discounts', value: fmt(parseFloat(tx.subtotal) + ld) }, { label: 'Line Discounts', value: `-${fmt(ld)}`, style: 'green' }] : [])(lineDiscountTotal(tx)),
-      { label: 'Subtotal', value: fmt(tx.subtotal) },
+      ...(ld => ld > 0 ? [{ label: 'Before Discounts', value: fmt(parseFloat(tx.subtotal) - projectDepositOf(tx) + ld) }, { label: 'Line Discounts', value: `-${fmt(ld)}`, style: 'green' }] : [])(lineDiscountTotal(tx)),
+      { label: 'Subtotal', value: fmt(tx.subtotal - projectDepositOf(tx)) },
       parseFloat(tx.discount_amount) > 0 && tx.discount_pre_tax ? { label: 'Discount', value: `-${fmt(tx.discount_amount)}`, style: 'green' } : null,
       tx.tax_exempt ? { label: `Tax Exempt${tx.tax_exemption_number ? ` (Ref: ${tx.tax_exemption_number})` : ''}`, value: '-' } : { label: 'Tax', value: fmt(tx.tax_amount) },
       parseFloat(tx.discount_amount) > 0 && !tx.discount_pre_tax ? { label: 'Discount', value: `-${fmt(tx.discount_amount)}`, style: 'green' } : null,
+      projectDepositOf(tx) ? { label: 'Refundable Deposit', value: fmt(projectDepositOf(tx)) } : null,
       { label: 'TOTAL', value: fmt(tx.total), style: 'grand' },
       parseFloat(tx.change_amount) > 0 ? { label: 'Change', value: fmt(tx.change_amount), style: 'muted' } : null,
     ],
@@ -3513,6 +3535,7 @@ function rentalInvoicePdfModel(agreement, tx, s) {
     info: [
       ['Created By', tx.created_by_name || tx.employee_name], ['Cashier', tx.employee_name],
       ['Item(s) Rented', (agreement.items || []).filter(i => !i.parent_item_id).map(i => `${i.product_name} x${i.quantity}`).join(', ') || '-'],
+      ...(agreement.quotation_id && agreement.deposit_total > 0 ? [['Deposit on This Rental', fmt(agreement.deposit_total)]] : []),
       ['Rented', agreement.checkout_datetime ? pdfDateTime(agreement.checkout_datetime) : '-'],
       ['Returned', agreement.returned_at ? pdfDateTime(agreement.returned_at) : 'Not yet returned'],
       ['Duration', rentalDurationText(agreement.checkout_datetime, agreement.due_date, agreement.returned_at)],

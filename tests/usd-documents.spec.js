@@ -320,7 +320,7 @@ test('a rental in USD: checkout, damage and refund at the rate it was taken at',
 
 test('a USD Special Project: its rentals and their charges are billed in USD', async ({ page }) => {
   const s = `${Date.now()}`;
-  const c = await customer(page, s, 'cash');
+  const c = await customer(page, s, 'credit', { credit_limit: '1000000' }); // no deposit, so its charges go on the project
   const admins = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Administrator');
   const guard = await api(page, 'POST', '/employees', { first_name: 'Usdp', last_name: `Guard ${s}`, username: `up${s}`, pin: s.slice(-6), password: 'pw-123456', must_change_password: 0, security_group_id: admins.id, active: 1, is_security: 1 });
   const item = await api(page, 'POST', '/products', { sku: `UP-${s}`, name: `Usd Mixer ${s}`, is_rental: 1, rental_rate: 400, tax_rate: 15, branch_id: 1, stock_qty: 5 });
@@ -351,6 +351,7 @@ test('a USD Special Project: its rentals and their charges are billed in USD', a
   await photo(page, raId, 'issue');
   await api(page, 'PATCH', `/rentals/agreements/${raId}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
   await photo(page, raId, 'return');
+  await api(page, 'PUT', `/customers/${c.id}`, { ...(await api(page, 'GET', `/customers/${c.id}`)), customer_type: 'cash' }); // paid at the POS, not on account
   const ra = await api(page, 'GET', `/rentals/agreements/${raId}`);
   const back = await api(page, 'PATCH', `/rentals/agreements/${raId}/return`, { items: [{ item_id: ra.items[0].id, quantity_returned: 1, condition_in: 'ok', damage_fee: 1550 }], duration_adjustment_override: 310, return_security_employee_id: guard.id, security_signature: SIG });
   const bill = back.project_charges.bill;
@@ -365,4 +366,28 @@ test('a USD Special Project: its rentals and their charges are billed in USD', a
   const tx = await page.evaluate(() => App._lastReceiptTx);
   expect(tx).toMatchObject({ currency: 'USD', exchange_rate: 155, total: bill.total });
   expect(usd(tx.change_amount)).toBe(7.7);
+});
+
+test("a USD Special Project's deposit is to the US cent and the till's total matches the server's", async ({ page }) => {
+  const s = `${Date.now()}`;
+  const c = await customer(page, s, 'cash');
+  const item = await api(page, 'POST', '/products', { sku: `UD-${s}`, name: `Usd Tiller ${s}`, is_rental: 1, rental_rate: 400, tax_rate: 15, branch_id: 1, stock_qty: 5 });
+  const day = n => page.evaluate(k => App._storeDay(new Date(Date.now() + k * 86400000)), n);
+  const project = await api(page, 'POST', '/quotations', { currency: 'USD', quote_type: 'special_project', employee_id: 1, branch_id: 1, customer_id: c.id, items: [
+    { product_id: item.id, product_name: item.name, quantity: 1, unit_price: 5000, is_rental_line: 1, rental_start: await day(0), rental_end: await day(7) },
+  ] });
+  await api(page, 'PATCH', `/quotations/${project.id}/submit-for-approval`, {});
+  await api(page, 'PATCH', `/quotations/${project.id}/approve`, { signature: SIG });
+  const q = await api(page, 'GET', `/quotations/${project.id}`);
+  onCent(q.rental_deposit);
+  expect(q.rental_deposit).toBe(q.total); // one rental line, no discount: fee + GCT again
+  await openPos(page);
+  await page.evaluate(id => App.loadQuoteToCart(id), project.id);
+  const due = await page.evaluate(() => App.getCartTotals());
+  expect(due).toMatchObject({ deposit: q.rental_deposit, total: Math.round((q.total + q.rental_deposit) * 100) / 100 });
+  const paying = pay(page, 'cash');
+  await page.fill('#ctm-tendered', usd(due.total).toFixed(2));
+  await page.click('#ctm-confirm');
+  await paying;
+  expect(await page.evaluate(() => App._lastReceiptTx)).toMatchObject({ currency: 'USD', total: due.total, rental_deposit: due.deposit });
 });

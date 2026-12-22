@@ -32,6 +32,7 @@ const { blockedMessage, creditLimitError, quoteCreditReleased } = require('../li
 const { resolveUnit, lineName, parseQty, stockUnits } = require('../lib/units');
 const { isSerialNumberProduct, serialNumberLabel, serialNumberOf, serialClashError } = require('../lib/serialNumber');
 const { checkDiscountEligibility } = require('./promotions');
+const { depositsForSale, pendingDepositLines } = require('../lib/projectDeposits');
 const docCurrency = require('../lib/docCurrency');
 const { shipToFor } = require('../lib/shipTo');
 const { allocateTicketDiscount, returnedDiscountShare, promoLineFlags } = require('../lib/ticketDiscount');
@@ -721,6 +722,8 @@ router.get('/:id', requireAuth, async (req, res) => {
     tx.payments = payments;
     // Goods coming from other branches for this sale (lib/saleTransfers.js).
     if (tx.collection_status) tx.sale_transfers = await saleTransfersFor([tx.id]).then(m => m.get(tx.id) || []);
+    // A project's held invoice: the deposit the till adds to it.
+    if (tx.status === 'hold' && tx.source_quote_id) tx.quote_deposit_lines = await pendingDepositLines(db, tx.source_quote_id);
     const isSpRentalLine = await spRentalLineMatcher(req.params.id);
     for (const item of items) if (isSpRentalLine(item)) item.is_sp_rental = 1;
     // Each line's share of the ticket discount — the return screen takes it
@@ -1126,7 +1129,18 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       cashBack = 0;
     }
 
-    const total = parseFloat((subtotal - disc + tax_amount - storeCredit - cashBack).toFixed(2));
+    // A Special Project's rental items: a cash customer's refundable deposit is
+    // taken with the invoice (lib/projectDeposits.js). It isn't part of the
+    // sale — no discount, store credit, cash back, points or commission on it.
+    const projectDeposits = quote_id ? await depositsForSale(db, quote_id, { fx, exempt: !!isTaxExempt }) : { total: 0, agreements: new Map() };
+    const rentalDeposit = projectDeposits.total;
+    const saleTotal = parseFloat((subtotal - disc + tax_amount - storeCredit - cashBack).toFixed(2));
+    if (rentalDeposit > 0) {
+      if (saleTotal < -0.01) return res.status(400).json({ error: "Store credit and cash back can't pay the refundable deposit — reduce what's applied to the ticket" });
+      const methods = tenders && tenders.length ? tenders.map(l => l.method) : [payment_method];
+      if (methods.some(m => m === 'gift_card' || m === GIFT_ME_METHOD)) return res.status(400).json({ code: 'deposit_no_gift_card', error: "This ticket includes a refundable rental deposit, so it can't be paid with a gift card or Gift Me" });
+    }
+    const total = parseFloat((saleTotal + rentalDeposit).toFixed(2));
 
     // Split tender: an optional array of {method, amount, approval_code} legs
     // that together cover the total, instead of a single payment_method.
@@ -1206,7 +1220,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         throw Object.assign(new Error('This held ticket is no longer on hold — it may already have been completed at another till. Check Transactions before taking payment again.'), { status: 409, holdGone: true });
       }
       const txSource = req.apiKey ? 'online' : 'pos';
-      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,promotion_code,promotion_name,total,payment_method,amount_tendered,change_amount,is_credit,notes,source_return_id,store_credit_applied,cash_back_applied,tax_exempt,tax_exemption_number,approval_code,source,discount_pre_tax,po_number,discount_override_by,currency,exchange_rate,ship_to) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, customer_id || null, employee_id || 1, createdBy, salespersonId, branch_id || null, saleDrawerId, subtotal, tax_amount, disc, salePromoCode, salePromoName, total, method, tendered, change > 0 ? change : 0, isCredit ? 1 : 0, notes || null, source_return_id || null, storeCredit > 0 ? storeCredit : 0, cashBack > 0 ? cashBack : 0, isTaxExempt, tax_exemption_number || null, finalApprovalCode, txSource, discountPreTax, poNumber, ticketDiscountOverrideBy, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo] });
+      const txResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,created_by,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,discount_amount,promotion_code,promotion_name,total,payment_method,amount_tendered,change_amount,is_credit,notes,source_return_id,store_credit_applied,cash_back_applied,tax_exempt,tax_exemption_number,approval_code,source,discount_pre_tax,po_number,discount_override_by,currency,exchange_rate,ship_to,rental_deposit) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, customer_id || null, employee_id || 1, createdBy, salespersonId, branch_id || null, saleDrawerId, parseFloat((subtotal + rentalDeposit).toFixed(2)), tax_amount, disc, salePromoCode, salePromoName, total, method, tendered, change > 0 ? change : 0, isCredit ? 1 : 0, notes || null, source_return_id || null, storeCredit > 0 ? storeCredit : 0, cashBack > 0 ? cashBack : 0, isTaxExempt, tax_exemption_number || null, finalApprovalCode, txSource, discountPreTax, poNumber, ticketDiscountOverrideBy, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo, rentalDeposit] });
       const txId = Number(txResult.lastInsertRowid);
 
       const paymentLegs = tenderLegs || [{ payment_method: method, amount: total, approval_code: finalApprovalCode }];
@@ -1271,8 +1285,8 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       }
 
       if (customer_id) {
-        const loyaltyPts = Math.floor(total * 0.5);
-        await tx.execute({ sql: 'UPDATE customers SET loyalty_points = loyalty_points + ?, total_spent = total_spent + ? WHERE id = ?', args: [loyaltyPts, total, customer_id] });
+        const loyaltyPts = Math.floor(saleTotal * 0.5);
+        await tx.execute({ sql: 'UPDATE customers SET loyalty_points = loyalty_points + ?, total_spent = total_spent + ? WHERE id = ?', args: [loyaltyPts, saleTotal, customer_id] });
         if (isCredit) {
           await tx.execute({ sql: 'UPDATE customers SET account_balance = account_balance + ? WHERE id = ?', args: [total, customer_id] });
         }
@@ -1303,8 +1317,13 @@ router.post('/', requirePermission('pos'), async (req, res) => {
         // A Special Project's held rental items are paid for by this sale —
         // they're now ready to issue through the Rentals screen, exactly
         // like a rental paid at its own checkout (see holdSpecialProjectRentals
-        // in routes/quotations.js). No deposit on these.
+        // in routes/quotations.js).
         await tx.execute({ sql: `UPDATE rental_agreements SET status = 'awaiting_issue', checkout_transaction_id = ?, deposit_total = 0 WHERE quotation_id = ? AND status = 'pending'`, args: [txId, quote_id] });
+        for (const [agreementId, d] of projectDeposits.agreements) {
+          await tx.execute({ sql: 'UPDATE rental_agreements SET deposit_total = ? WHERE id = ? AND checkout_transaction_id = ?', args: [d.total, agreementId, txId] });
+          for (const i of d.items) await tx.execute({ sql: 'UPDATE rental_agreement_items SET deposit_amount = ? WHERE id = ?', args: [i.amount, i.id] });
+        }
+        if (rentalDeposit > 0) await tx.execute({ sql: 'INSERT INTO transaction_items (transaction_id,product_name,sku,quantity,unit_price,tax_amount,total,ticket_discount) VALUES (?,?,?,?,?,?,?,?)', args: [txId, 'Refundable Deposit', 'DEPOSIT', 1, rentalDeposit, 0, rentalDeposit, 0] });
       }
 
       await tx.commit();
@@ -1323,7 +1342,7 @@ router.post('/', requirePermission('pos'), async (req, res) => {
       // salesperson who originally brought in the deal.
       const commissionEmployeeId = salespersonId || createdBy || savedTx.employee_id;
       // Auto-calculate commission (non-blocking, best-effort)
-      try { await calcCommission(commissionEmployeeId, savedTx.total, 'transaction', txId, savedTx.transaction_number); } catch(e) {}
+      try { await calcCommission(commissionEmployeeId, savedTx.total - (savedTx.rental_deposit || 0), 'transaction', txId, savedTx.transaction_number); } catch(e) {}
       // A credit sale can take the account over its limit — re-check so the
       // Block box (lib/creditBlock.js) reflects it straight away, as rental
       // credit checkouts already do. Required lazily: customers.js loads after.
@@ -1431,7 +1450,7 @@ async function spRentalLineMatcher(txId) {
   const { rows } = await db.execute({ sql: `SELECT qi.product_name FROM quotation_items qi
     WHERE qi.is_rental_line = 1 AND qi.quote_id IN (SELECT quotation_id FROM rental_agreements WHERE checkout_transaction_id = ? AND quotation_id IS NOT NULL)`, args: [txId] });
   const names = rows.map(r => r.product_name);
-  return txItem => !txItem.product_id && (txItem.sku === 'RENTAL' || names.some(n => String(txItem.product_name || '').startsWith(n)));
+  return txItem => !txItem.product_id && (txItem.sku === 'RENTAL' || txItem.sku === 'DEPOSIT' || names.some(n => String(txItem.product_name || '').startsWith(n)));
 }
 
 // Credit card refunds are only allowed this many days after the sale (the
@@ -1730,6 +1749,7 @@ router.post('/:id/return', requirePermission('transactions_returns'), async (req
       const txItem = txItems.find(i => i.id === item.transaction_item_id);
       if (!txItem) return res.status(400).json({ error: `Item ${item.transaction_item_id} not found in transaction` });
       if (txItem.is_comment) return res.status(400).json({ error: 'A comment line has nothing to return' });
+      if (txItem.sku === 'DEPOSIT' && isSpRentalLine(txItem)) return res.status(400).json({ error: "The refundable deposit is settled when the rental comes back, from the Rentals screen — it can't be returned here." });
       if (isSpRentalLine(txItem)) return res.status(400).json({ error: `"${txItem.product_name}" is a rental — it's checked back in from the Rentals screen, not returned here.` });
       const alreadyRet = returnedMap[item.transaction_item_id] || 0;
       // Lines in a decimal unit (lib/units.js) can be part-returned, e.g. 1.5 of 2.5 yd.

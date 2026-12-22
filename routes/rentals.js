@@ -377,13 +377,15 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
     // Process Payment modal can show an estimated total — this is NOT
     // persisted and will be recomputed for real when checkout completes.
     agreement.deposit_waived_reason = depositWaiver(agreement);
+    const noDeposit = agreement.deposit_waived_reason || (agreement.quotation_id && !agreement.project_deposit);
     if (agreement.status === 'pending' && items.length) {
       // Whole seconds, same as checkout below — see the note there.
       const estCheckoutDateTime = new Date(Math.floor(Date.now() / 1000) * 1000);
       const estDueDateTime = new Date(`${agreement.due_date}T${estCheckoutDateTime.toISOString().slice(11, 19)}.000Z`);
       let estRentalSubtotal = 0, estTax = 0;
       for (const item of items) {
-        const estFee = item.is_mandatory ? 0 : docCurrency.amount(feeFor({
+        // A Special Project's price is the approved one, not the rate card.
+        const estFee = item.is_mandatory ? 0 : agreement.quotation_id ? item.rental_fee : docCurrency.amount(feeFor({
           rental_classification: item.rental_classification,
           rental_rate: item.daily_rate,
           rental_weekly_rate: item.weekly_rate,
@@ -396,7 +398,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
         // Deposit mirrors fee + tax (the "Sales Total"), not the fee alone —
         // matches what's actually charged at checkout below. Waived for an
         // operator or a credit customer — see PATCH .../checkout.
-        item.estimated_deposit_amount = agreement.deposit_waived_reason ? 0 : parseFloat((estFee + estLineTax).toFixed(2));
+        item.estimated_deposit_amount = noDeposit ? 0 : parseFloat((estFee + estLineTax).toFixed(2));
         estRentalSubtotal += estFee;
         estTax += estLineTax;
       }
@@ -405,7 +407,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       const operatorFee = agreement.operator_required ? parseFloat(agreement.operator_fee || 0) : 0;
       agreement.estimated_rental_subtotal = parseFloat(estRentalSubtotal.toFixed(2));
       agreement.estimated_tax = parseFloat(estTax.toFixed(2));
-      agreement.estimated_deposit_total = agreement.deposit_waived_reason ? 0 : parseFloat((estRentalSubtotal + estTax).toFixed(2));
+      agreement.estimated_deposit_total = noDeposit ? 0 : parseFloat((estRentalSubtotal + estTax).toFixed(2));
       agreement.estimated_discount = rentalDiscount(agreement.discount_amount, agreement.estimated_rental_subtotal, agreement.estimated_tax, deliveryCost + pickupCost + operatorFee);
       // Discount comes off before tax; the deposit above stays fee + full tax.
       agreement.estimated_tax = rentalTaxAfterDiscount(agreement.estimated_discount, agreement.estimated_rental_subtotal, agreement.estimated_tax, deliveryCost + pickupCost + operatorFee);
@@ -2367,12 +2369,23 @@ router.patch('/agreements/:id/cancel', requirePermission('rentals_returns'), asy
       if (agreement.checkout_transaction_id) {
         const { rows: [checkoutTx] } = await tx.execute({ sql: 'SELECT * FROM transactions WHERE id = ?', args: [agreement.checkout_transaction_id] });
         if (checkoutTx && checkoutTx.status !== 'voided') {
+          // Voiding a Special Project's invoice gives back every deposit on it:
+          // its other rentals hold none from here, and one whose deposit was
+          // already settled at return would be paid back twice.
+          const { rows: others } = await tx.execute({ sql: 'SELECT id, agreement_number, status FROM rental_agreements WHERE checkout_transaction_id = ? AND id != ? AND deposit_total > 0', args: [agreement.checkout_transaction_id, agreement.id] });
+          const settled = others.find(o => o.status === 'returned');
+          if (settled) throw new Error(`${settled.agreement_number}, on the same project invoice, is already back and its deposit settled, so the invoice can't be voided — return this rental instead of cancelling it`);
+          for (const o of others) {
+            await tx.execute({ sql: 'UPDATE rental_agreements SET deposit_total = 0 WHERE id = ?', args: [o.id] });
+            await tx.execute({ sql: 'UPDATE rental_agreement_items SET deposit_amount = 0 WHERE agreement_id = ?', args: [o.id] });
+          }
           await tx.execute({ sql: "UPDATE transactions SET status='voided', voided_by=?, voided_at=CURRENT_TIMESTAMP, void_reason=? WHERE id=?", args: [employee_id || null, reason || null, agreement.checkout_transaction_id] });
           if (checkoutTx.customer_id) {
             // Loyalty was only ever accrued on the rental-fee portion of the
             // checkout, not the deposit (see POST /agreements) — reverse that
             // same amount, not the full subtotal, or this double-deducts the deposit.
-            const rentalFeePortion = Math.max(0, (checkoutTx.subtotal || 0) - (agreement.deposit_total || 0) - (checkoutTx.discount_amount || 0));
+            // (A Special Project's sale can hold the deposits of several rentals.)
+            const rentalFeePortion = Math.max(0, (checkoutTx.subtotal || 0) - (checkoutTx.rental_deposit || agreement.deposit_total || 0) - (checkoutTx.discount_amount || 0));
             const loyaltyPts = Math.floor(rentalFeePortion * 0.5);
             await tx.execute({ sql: 'UPDATE customers SET loyalty_points = MAX(0, loyalty_points - ?), total_spent = MAX(0, total_spent - ?) WHERE id = ?', args: [loyaltyPts, rentalFeePortion, checkoutTx.customer_id] });
             // The checkout billed the full total to the customer's account —
@@ -2624,11 +2637,14 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       }
     }
 
-    // A Special Project rental's charges go on the project's charges invoice
-    // (lib/spRentalCharges.js): extra time is only the time past its due
-    // date, never a credit for an early return or a true-up of the quoted price.
+    // A Special Project rental: extra time is only the time past its due
+    // date, never a credit for an early return or a true-up of the quoted
+    // price. Its charges go on the project's charges invoice
+    // (lib/spRentalCharges.js) — unless it holds a deposit
+    // (lib/projectDeposits.js), which settles them here like any rental.
     const fx = docCurrency.docFx(agreement); // locked rate (lib/docCurrency.js)
     const isProject = !!agreement.quotation_id;
+    const chargesToProject = isProject && !(agreement.deposit_total > 0);
     const projectDueAt = isProject ? dueDateTime(agreement) : null;
     const projectLines = [];
     let projectBill = null, projectAdded = 0;
@@ -2692,6 +2708,10 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
           const rate = first ? first.tax_rate : ((existingItems.find(i => !i.is_mandatory) || {}).tax_rate || 0);
           for (let i = projectLines.length - 1; i >= 0; i--) if (projectLines[i].kind === 'extra_time') projectLines.splice(i, 1);
           if (durationAdjustmentTotal > 0) projectLines.unshift({ kind: 'extra_time', description: 'Additional Rental Time (adjusted at return)', amount: durationAdjustmentTotal, tax_rate: rate });
+          if (!chargesToProject) { // settled here: taxed the same, and still no credit
+            durationAdjustmentTotal = Math.max(0, durationAdjustmentTotal);
+            taxAdjustmentTotal = docCurrency.amount(durationAdjustmentTotal * rate / 100, fx);
+          }
         }
       }
       durationAdjustmentTotal = parseFloat(durationAdjustmentTotal.toFixed(2));
@@ -2741,7 +2761,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       // via POS Hold Recall, same pattern as Work Orders' awaiting_pickup.
       // A refund-due or credit-financed settlement still finalizes here:
       // there's no cash to collect from the customer in either case.
-      const needsCashierHold = !isProject && !checkoutIsCredit && settlementAmount > 0;
+      const needsCashierHold = !chargesToProject && !checkoutIsCredit && settlementAmount > 0;
       let settlementTxId = null;
       // Stamped alongside the settlement so the Deposits dashboard can
       // aggregate without re-deriving this on every read. 'account_credit'
@@ -2750,14 +2770,14 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       // that's the case a human still has to record via
       // PATCH .../deposit-return (or POST .../credit-note for store credit).
       let depositReturnMethod = checkoutIsCredit ? 'account_credit' : (settlementAmount < 0 ? null : 'not_applicable');
-      if (isProject) {
+      if (chargesToProject) {
         depositReturnMethod = 'not_applicable';
         if (serviceAdjustment) projectLines.push({ kind: 'pickup', description: pickupAdjustmentLabel(serviceAdjustment), amount: serviceAdjustment, tax_rate: 0 });
         projectAdded = await spCharges.recordCharges(tx, { agreement, lines: projectLines, employeeId: req.employee ? req.employee.id : null });
         await tx.execute({ sql: 'UPDATE rental_agreements SET charges_to_project = 1 WHERE id = ?', args: [agreement.id] });
       }
 
-      if (!needsCashierHold && !isProject) {
+      if (!needsCashierHold && !chargesToProject) {
         const transaction_number = await nextNumber(tx, 'transactions', 'transaction_number', 'TXN-', 6);
         const method = checkoutIsCredit ? 'credit' : (settlementAmount >= 0 ? (payment_method || 'cash') : 'refund');
         const settleResult = await tx.execute({ sql: `INSERT INTO transactions (transaction_number,customer_id,employee_id,salesperson_id,branch_id,drawer_session_id,subtotal,tax_amount,total,payment_method,amount_tendered,change_amount,notes,source,rental_deposit,currency,exchange_rate) VALUES (?,?,?,${CUSTOMER_SALESPERSON_SQL},?,?,?,?,?,?,?,?,?,?,?,?,?)`, args: [transaction_number, agreement.customer_id, agreement.employee_id, agreement.customer_id, salesBranchOf(agreement), settleDrawerId, settlementSubtotal, taxAdjustmentTotal, settlementAmount, method, 0, 0, `Rental settlement ${agreement.agreement_number}`, 'pos', -(agreement.deposit_total || 0), fx ? fx.currency : null, fx ? fx.exchange_rate : null] });
@@ -2793,7 +2813,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
       // The project's last rental is back: bill its charges.
       if (isProject && allReturned) projectBill = await spCharges.autoBillIfAllBack(tx, agreement.quotation_id, req.employee ? req.employee.id : null);
       await tx.commit();
-      if (checkoutIsCredit && !isProject) { try { await runCreditCheck(agreement.customer_id); } catch(e) {} }
+      if (checkoutIsCredit && !chargesToProject) { try { await runCreditCheck(agreement.customer_id); } catch(e) {} }
       if (projectBill && projectBill.on_account) { try { await runCreditCheck(projectBill.customer_id); } catch(e) {} }
       if (fleetBack.length) await fleethub.syncPending(db, agreement.id);
     } catch(e) {
@@ -2804,7 +2824,7 @@ router.patch('/agreements/:id/return', requirePermission('rentals_returns'), asy
     const { rows: [updated] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     const { rows: updatedItems } = await db.execute({ sql: 'SELECT * FROM rental_agreement_items WHERE agreement_id = ?', args: [req.params.id] });
     updated.items = updatedItems;
-    if (isProject) updated.project_charges = { added: projectAdded, bill: projectBill };
+    if (chargesToProject) updated.project_charges = { added: projectAdded, bill: projectBill };
     if (closedDayGraceApplied) updated.closed_day_grace_applied = { closedReason: closedDayGraceApplied.closedReason, nextOpenDate: closedDayGraceApplied.nextOpenDate, returnBy: closedDayGraceApplied.returnBy };
 
     // Only fires once the agreement is fully closed (every item returned) —

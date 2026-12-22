@@ -26,7 +26,7 @@ async function setup(page, s, { type, items }) {
   const home = await page.evaluate(() => App.currentUser.default_branch_id || 1);
   const { id: batch_id } = await api(page, 'POST', '/customer-imports');
   const last = `Charges ${type} ${s}`;
-  await api(page, 'POST', '/customers/import', { batch_id, rows: [{ first_name: 'Cora', last_name: last, phone: `87${type === 'credit' ? 7 : 6}${s.slice(-7)}`, customer_type: type, is_rental_customer: '1', rental_preapproved: '1', credit_limit: '500000' }] });
+  await api(page, 'POST', '/customers/import', { batch_id, rows: [{ first_name: 'Cora', last_name: last, phone: `87${type === 'credit' ? 7 : 6}${s.slice(-7)}`, customer_type: 'credit', is_rental_customer: '1', rental_preapproved: '1', credit_limit: '500000' }] });
   const customer = (await api(page, 'GET', `/customers?active=1&limit=5&search=${encodeURIComponent(last)}`))[0];
   const products = [];
   for (const n of items) products.push(await api(page, 'POST', '/products', { sku: `SPC${n}-${type}-${s}`, name: `Charge ${n} ${type} ${s}`, is_rental: 1, rental_rate: 40, tax_rate: 15, branch_id: home, stock_qty: 5 }));
@@ -39,6 +39,9 @@ async function setup(page, s, { type, items }) {
     quote_id: project.id, customer_id: customer.id, branch_id: home, employee_id: 1, payment_method: 'cash', amount_tendered: 100000,
     items: full.items.filter(i => !i.parent_item_id).map(i => ({ product_id: i.product_id, product_name: i.product_name, quantity: i.quantity, unit_price: i.unit_price, tax_rate: 0 })),
   });
+  // Charges go on the project only for rentals holding no deposit: the customer
+  // is on credit when it's paid (sp-rental-deposit.spec.js has the deposit ones).
+  if (type === 'cash') await api(page, 'PUT', `/customers/${customer.id}`, { ...(await api(page, 'GET', `/customers/${customer.id}`)), customer_type: 'cash' });
   const ras = (await api(page, 'GET', `/quotations/${project.id}`)).items.filter(i => i.rental_agreement_id && !i.parent_item_id).map(i => i.rental_agreement_id);
   return { customer, project, ras, home };
 }

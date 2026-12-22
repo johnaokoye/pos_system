@@ -1959,6 +1959,7 @@ Object.assign(App, {
     const wentOut = ['active', 'returned'].includes(r.status);
     parts.push(`<strong>Check-out:</strong> ${wentOut && r.checkout_datetime ? `${this.fmtDateTime(r.checkout_datetime)}${r.issued_by_name ? ` · signed out by ${r.issued_by_name}` : ''}` : '<span style="color:var(--text-muted)">not yet</span>'}`
       + ` &nbsp; <strong>Check-in:</strong> ${r.returned_at ? `${this.fmtDateTime(r.returned_at)}${r.returned_by_name ? ` · signed in by ${r.returned_by_name}` : ''}` : '<span style="color:var(--text-muted)">not yet</span>'}`);
+    if (r.deposit_total > 0) parts.push(`<strong>Deposit:</strong> ${this.fmt(r.deposit_total)}`);
     const conds = (r.items || []).filter(it => it.condition_out || it.condition_in || it.damage_notes)
       .map(it => `${r.items.length > 1 ? `${it.product_name}: ` : ''}${it.condition_out || '—'} → ${it.condition_in || '—'}${it.damage_notes ? ` <span style="color:var(--danger)">(${it.damage_notes})</span>` : ''}`);
     if (conds.length) parts.push(`<strong>Condition:</strong> ${conds.join('; ')}`);
@@ -2106,7 +2107,9 @@ Object.assign(App, {
             <div>Subtotal: ${this.fmt(q.subtotal + lineDiscounts)}</div>
             ${q.discount_amount + lineDiscounts > 0 ? `<div>Discount: -${this.fmt(q.discount_amount + lineDiscounts)}</div>` : ''}
             <div>Tax: ${this.fmt(q.tax_amount)}</div>
-            <div style="font-size:16px;font-weight:700">Total: ${this.fmt(q.total)}</div>${this._docCurrencyNote(q, q.total)}
+            <div style="font-size:16px;font-weight:700">${q.rental_deposit > 0 ? 'Project Total' : 'Total'}: ${this.fmt(q.total)}</div>
+            ${q.rental_deposit > 0 ? `<div>Refundable Deposit (rental items): ${this.fmt(q.rental_deposit)}</div>
+            <div style="font-size:16px;font-weight:700">Total Due: ${this.fmt(q.total + q.rental_deposit)}</div>` : ''}${this._docCurrencyNote(q, q.total + (q.rental_deposit || 0))}
           </div>`}
           ${isSpecialProject && q.items.some(i => i.rental_agreement_id) ? '<div id="sp-rental-charges" style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px"></div>' : ''}
           <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px">
@@ -2426,7 +2429,7 @@ Object.assign(App, {
       <div class="modal" style="max-width:440px">
         <div class="modal-header"><span class="modal-title">${isRental?'Convert to Rental':'Convert to Invoice'}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="font-size:13px">Converting quotation <strong>${q.quote_number}</strong> — ${isRental?'Estimated Total':'Total'}: <strong>${this._docMoney(q.total, q)}</strong></p>
+          <p style="font-size:13px">Converting quotation <strong>${q.quote_number}</strong> — ${isRental?'Estimated Total':'Total'}: <strong>${this._docMoney(q.total, q)}</strong>${q.rental_deposit > 0 ? ` + <strong>${this._docMoney(q.rental_deposit, q)}</strong> refundable deposit` : ''}</p>
           <p style="font-size:13px;color:var(--text-muted);margin-top:8px">${isRental
             ? 'This reserves the item(s) and sends it to the POS as a pending rental — a cashier will collect payment via Recall Held Order to start the rental.'
             : 'This creates an invoice and sends it to the POS as a held order — a cashier will pick it up from Recall Held Order to collect payment.'}</p>

@@ -1723,7 +1723,16 @@ Object.assign(App, {
 
     const serviceFeesTotal = (a.delivery_required ? a.delivery_cost||0 : 0) + (a.pickup_cost_charged != null ? a.pickup_cost_charged : (a.pickup_required ? a.pickup_cost||0 : 0)) + (a.operator_required ? a.operator_fee||0 : 0);
     const rentalFeeSubtotal = parseFloat(((a.checkout_subtotal||0) - a.deposit_total - serviceFeesTotal).toFixed(2));
-    const checkoutRows = a.checkout_transaction_id ? [
+    // A Special Project rental holding a deposit: its own fee and deposit — the
+    // checkout figures are the whole project's invoice.
+    const projectFee = a.quotation_id && a.deposit_total > 0 ? (a.items || []).reduce((sum, i) => sum + (i.rental_fee || 0), 0) : null;
+    const checkoutRows = projectFee != null ? [
+      ['Rental Fee', this.fmt(projectFee)],
+      ['Tax', this.fmt(a.deposit_total - projectFee)],
+      ['Deposit Collected', this.fmt(a.deposit_total)],
+      ['Paid On', `Special Project invoice ${a.checkout_transaction_number || ''}`],
+      ['Payment Method', (a.checkout_payment_method||'').replace(/_/g, ' ').toUpperCase()],
+    ] : a.checkout_transaction_id ? [
       ['Rental Fee Subtotal', this.fmt(rentalFeeSubtotal)],
       serviceFeesTotal > 0 ? ['Delivery / Pickup / Operator Fees', this.fmt(serviceFeesTotal)] : null,
       ['Tax', this.fmt(a.checkout_tax_amount)],
@@ -1997,7 +2006,7 @@ Object.assign(App, {
             </tr>`;}).join('')}</tbody>
           </table>
           <div style="display:flex;justify-content:space-between;font-size:13px">
-            <span>Deposit Total: ${this.fmt(a.deposit_total)}</span>
+            <span>${a.status === 'pending' && a.quotation_id && a.estimated_deposit_total > 0 ? `Deposit (due with the project invoice): ${this.fmt(a.estimated_deposit_total)}` : `Deposit Total: ${this.fmt(a.deposit_total)}`}</span>
             <span>Duration Adjustment: ${this.fmt(a.duration_adjustment_total)}</span>
             <span>Damage Fee: ${this.fmt(a.damage_fee_total)}</span>
             <span>Deposit Refunded: ${this.fmt(a.deposit_refunded)}</span>
@@ -4204,7 +4213,7 @@ Object.assign(App, {
           ${checkin ? `<div style="padding:8px 12px;background:rgba(22,163,74,0.08);border-left:3px solid #16a34a;border-radius:4px;font-size:12px;color:#166534;margin-bottom:12px">✓ Checked in by ${this.escapeAttr(a.return_checkin_by_name || 'security')} on ${this.fmtDateTime(a.return_checkin_at)}${this._sigButton(a.return_checkin_signature, 'View Guard Signature')} — quantities and condition below are what they recorded.
             ${this.can('rentals_returns') ? `<button type="button" class="btn btn-sm btn-outline" style="margin-left:6px" onclick="App._undoRentalCheckin(${id}, true)">Undo Check-In</button>` : ''}</div>` : ''}
           ${a.closed_day_grace ? `<div style="padding:8px 12px;background:rgba(0,126,55,0.08);border-left:3px solid var(--primary);border-radius:4px;font-size:12px;margin-bottom:12px">${this._closedDayGraceNote(a)}.</div>` : ''}
-          ${a.quotation_id ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;color:#3b82f6;margin-bottom:12px">Special Project rental${a.special_project_number ? ` (${this.escapeAttr(a.special_project_number)})` : ''}: nothing is collected here. Time past the due date and any damage fee go on the project's rental charges, billed on one invoice when the project's last item is back.</div>` : ''}
+          ${a.quotation_id ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;color:#3b82f6;margin-bottom:12px">Special Project rental${a.special_project_number ? ` (${this.escapeAttr(a.special_project_number)})` : ''}${a.deposit_total > 0 ? `: ${this._docMoney(a.deposit_total, a)} deposit held. Time past the due date and any damage fee come out of it first; what's left is refunded, and anything over it is collected at the POS.` : ": nothing is collected here. Time past the due date and any damage fee go on the project's rental charges, billed on one invoice when the project's last item is back."}</div>` : ''}
           ${a.checkout_payment_method === 'credit' && !a.quotation_id ? `<div style="padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px;font-size:12px;color:#3b82f6;margin-bottom:12px">This rental was charged to the customer's account. The settlement (duration adjustment, damage fees, and deposit) will be applied directly to their account balance — no cash/card is collected here.</div>` : ''}
           ${outstanding.map(i => {
             const remaining = i.quantity - i.quantity_returned;

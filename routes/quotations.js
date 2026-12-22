@@ -12,6 +12,7 @@ const { feeFor, getBranchStock, buildRentalLines, revalidateQuoteLines, insertPe
 const { ratePlanError } = require('../lib/rentalPricing');
 const { allocateTicketDiscount } = require('../lib/ticketDiscount');
 const { RENT_PERIOD_UNITS, quoteLineForSale } = require('../lib/quoteLines');
+const { attachProjectDeposit } = require('../lib/projectDeposits');
 const docCurrency = require('../lib/docCurrency');
 const { shipToFor } = require('../lib/shipTo');
 const { storeToday, storeOffsetModifier, storeTodaySql } = require('../lib/storeTime');
@@ -291,6 +292,7 @@ router.get('/:id', async (req, res) => {
     quote.items = await attachQuoteItemSources(items);
     for (const i of quote.items) i.sale_line = quoteLineForSale(i, quote);
     await attachSpecialProjectRentals(quote.items);
+    await attachProjectDeposit(db, quote);
     if (quote.quote_type === 'rental') {
       await attachRentalRates(db, quote.items);
       for (const i of quote.items) i.rate_plan = quote.rate_plan;
@@ -622,8 +624,8 @@ async function processRentalQuoteItems(items, branch_id, due_date, rate_plan = n
 // charges it, so the agreement can't be checked out on its own
 // (PATCH /rentals/agreements/:id/checkout refuses it). Paying the invoice at
 // the POS moves it to awaiting_issue (POST /transactions), and from there it's
-// issued and returned like any rental. No deposit: the project invoice is
-// the customer's commitment.
+// issued and returned like any rental. A cash customer's deposit is taken
+// with the project invoice (project_deposit, lib/projectDeposits.js).
 async function holdSpecialProjectRentals(tx, quote, employeeId) {
   const { rows: items } = await tx.execute({ sql: 'SELECT * FROM quotation_items WHERE quote_id = ? AND is_rental_line = 1 ORDER BY id', args: [quote.id] });
   const parents = items.filter(i => i.parent_item_id == null && !i.rental_agreement_id);
@@ -654,7 +656,7 @@ async function holdSpecialProjectRentals(tx, quote, employeeId) {
       notes: `Special Project ${quote.quote_number} — rental ${parent.rental_start} to ${parent.rental_end}`, lines,
       rate_plan: parent.rate_plan || null, fx: docCurrency.docFx(quote),
     });
-    await tx.execute({ sql: 'UPDATE rental_agreements SET quotation_id = ? WHERE id = ?', args: [quote.id, agreementId] });
+    await tx.execute({ sql: 'UPDATE rental_agreements SET quotation_id = ?, project_deposit = 1 WHERE id = ?', args: [quote.id, agreementId] });
     // insertPendingAgreement inserts in `lines` order, which is `group` order.
     const { rows: agItems } = await tx.execute({ sql: 'SELECT id FROM rental_agreement_items WHERE agreement_id = ? ORDER BY id', args: [agreementId] });
     for (let i = 0; i < group.length; i++) {
