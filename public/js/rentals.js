@@ -593,6 +593,7 @@ Object.assign(App, {
       search: val('ri-search') || fallback.search || '',
       branch: val('ri-branch-filter') || (fallback.branchId ? String(fallback.branchId) : ''),
       type: val('ri-type-filter'),
+      sort: this._riSort || '',
     };
   },
 
@@ -629,6 +630,7 @@ Object.assign(App, {
       document.getElementById('ri-branch-filter').value = filters.branch || '';
       document.getElementById('ri-type-filter').value = filters.type || '';
     }
+    this._riSort = filters?.sort || '';
     await this.loadRentalItems();
   },
 
@@ -747,6 +749,15 @@ Object.assign(App, {
     const typeFilter = document.getElementById('ri-type-filter')?.value || '';
     if (typeFilter) filtered = filtered.filter(p => typeFilter === 'accessory' ? p.is_accessory : !p.is_accessory);
     if (search) filtered = filtered.filter(p => p.name.toLowerCase().includes(search) || p.sku.toLowerCase().includes(search));
+    // Class column sort: '' = list order, 'equipment' = Equipment first,
+    // 'tool' = Tools first (stable, so each group keeps the list order).
+    const sort = this._riSort || '';
+    if (sort) {
+      const rank = p => ((p.rental_classification || 'tool') === sort ? 0 : 1);
+      filtered = filtered.map((p, i) => [p, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map(x => x[0]);
+    }
+    const classArrow = sort === 'equipment' ? ' ▲' : sort === 'tool' ? ' ▼' : '';
+    const classTitle = sort === 'equipment' ? 'Equipment first — click for Tools first' : sort === 'tool' ? 'Tools first — click for the usual order' : 'Sort by classification (Equipment first)';
     // Rows are drawn in batches as the table scrolls (same as Retail
     // Inventory's buildProductTable) — see _riMoreRows.
     this._riTable = { rows: filtered, branchFilter, shown: 0 };
@@ -754,7 +765,7 @@ Object.assign(App, {
       <div class="card">
         <div class="table-wrap" id="ri-table-wrap" style="max-height:65vh;overflow-y:auto" onscroll="if(this.scrollTop+this.clientHeight>=this.scrollHeight-400)App._riMoreRows()">
           <table class="sticky-table">
-            <thead><tr><th style="width:52px"></th><th>SKU</th><th>Name</th><th>Branch</th><th>Class</th><th>Daily</th><th>Weekly</th><th>Monthly</th><th>Hourly</th><th>Stock</th><th>Available</th><th>Status</th><th></th></tr></thead>
+            <thead><tr><th style="width:52px"></th><th>SKU</th><th>Name</th><th>Branch</th><th style="cursor:pointer;user-select:none;white-space:nowrap" title="${classTitle}" onclick="App._riSortByClass()">Class${classArrow || ' <span style="opacity:.4">⇅</span>'}</th><th>Daily</th><th>Weekly</th><th>Monthly</th><th>Hourly</th><th>Stock</th><th>Available</th><th>Status</th><th></th></tr></thead>
             <tbody id="ri-tbody">${this._riTakeRows()}</tbody>
           </table>
           <div id="ri-more" style="padding:10px;text-align:center;color:var(--text-muted);font-size:12px;${this._riTable.shown < filtered.length ? '' : 'display:none'}">
@@ -762,6 +773,12 @@ Object.assign(App, {
           </div>
         </div>
       </div>`;
+  },
+
+  // Class header click: Equipment first → Tools first → list order.
+  _riSortByClass() {
+    this._riSort = this._riSort === 'equipment' ? 'tool' : this._riSort === 'tool' ? '' : 'equipment';
+    this._filterRentalItemsTable();
   },
 
   _riTakeRows() {
