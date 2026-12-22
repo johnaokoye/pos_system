@@ -25,12 +25,12 @@ const fs = require('fs');
 const multer = require('multer');
 const { cloudUpload } = require('../lib/cloudinary');
 const { loadClosedDaySettings, closedDayGrace, zonedTimeToUtc } = require('../lib/closedDays');
-const { rentalSalesBranch } = require('../lib/branchStock');
+const { rentalBookingBranch, rentalIssueBranchError } = require('../lib/branchStock');
 const spCharges = require('../lib/spRentalCharges');
 
 // Where a rental's sales are recorded and paid: its sales location, which
-// differs from branch_id only for equipment at the rental yard (owner's rule,
-// 2026-12-04 — rentalSalesBranch in lib/branchStock.js).
+// differs from branch_id when the equipment is at another location, e.g. the
+// rental yard (rentalBookingBranch in lib/branchStock.js).
 const salesBranchOf = agreement => agreement.sales_branch_id || agreement.branch_id || null;
 
 // A yard rental is paid at a till at its sales location: refuses a drawer
@@ -456,6 +456,28 @@ router.get('/availability', requireRentalsManage, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// New Rental's item search: every rental item free now, one row per location
+// that has some (active stores and the rental yard, never a warehouse).
+// available = the checkout guard's sum: stock − out/held − out of service there.
+router.get('/bookable-items', requirePermission('rentals_checkout'), async (req, res) => {
+  try {
+    const { rows } = await db.execute({ sql: `SELECT * FROM (
+      SELECT p.id, p.sku, p.name, p.tax_rate, p.rental_rate, p.rental_classification, p.rental_weekly_rate, p.rental_monthly_rate, p.rental_hourly_rate,
+        bi.branch_id, b.name AS branch_name, COALESCE(b.is_rental_yard, 0) AS is_rental_yard,
+        COALESCE(bi.stock_qty, 0) - COALESCE(o.qty, 0) - COALESCE(s.qty, 0) AS available
+      FROM branch_inventory bi
+      JOIN products p ON p.id = bi.product_id AND p.is_rental = 1 AND p.active = 1
+      JOIN branches b ON b.id = bi.branch_id AND COALESCE(b.active, 1) = 1 AND COALESCE(b.is_warehouse, 0) = 0
+      LEFT JOIN (SELECT rai.product_id, ra.branch_id, SUM(rai.quantity - rai.quantity_returned) AS qty
+        FROM rental_agreement_items rai JOIN rental_agreements ra ON ra.id = rai.agreement_id
+        WHERE ra.status IN ('active', 'pending', 'awaiting_issue') GROUP BY rai.product_id, ra.branch_id) o ON o.product_id = p.id AND o.branch_id = bi.branch_id
+      LEFT JOIN (SELECT product_id, branch_id, SUM(quantity) AS qty FROM rental_out_of_service
+        WHERE returned_to_service_at IS NULL GROUP BY product_id, branch_id) s ON s.product_id = p.id AND s.branch_id = bi.branch_id
+    ) WHERE available > 0 ORDER BY name, branch_name`, args: [] });
+    res.json(rows);
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 // For the e-commerce site (API key scope rentals:read): per rentable branch,
 // how many are free for start..end (store days, default today), free today,
 // and when `quantity` are next free for that many days. product_id or ids
@@ -536,9 +558,9 @@ router.post('/agreements', requirePermission('rentals_checkout'), async (req, re
       await assertNoUnpaidRentalReturns(db, customer);
     } catch(e) { return res.status(400).json({ error: e.message }); }
 
-    // Renting from the rental yard: the sale is the booker's location's.
+    // Wherever the equipment is, the sale is the booker's location's.
     let sales_branch_id;
-    try { sales_branch_id = await rentalSalesBranch(db, branch_id, req.employee ? req.employee.default_branch_id : null); }
+    try { sales_branch_id = await rentalBookingBranch(db, req, branch_id, req.body.sales_branch_id); }
     catch(e) { return res.status(400).json({ error: e.message, code: 'rental_sales_branch' }); }
 
     let lines;
@@ -1057,6 +1079,13 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
     // (no delivery) from My Verifications: they sign as the guard
     // themselves, the customer signs, the clock starts now — no back-dating,
     // and nothing financial is involved (it's already paid).
+    // It's issued from where the equipment is — except the driver finishing a
+    // delivery they already signed out from there.
+    const deliveringIt = req.employee.is_driver && driverAlreadyDone && agreement.delivery_driver_id === req.employee.id;
+    if (!deliveringIt) {
+      const elsewhere = await rentalIssueBranchError(db, req.employee, agreement.branch_id);
+      if (elsewhere) return res.status(403).json({ error: elsewhere, code: 'issue_location' });
+    }
     if (!can(req.employee.permissions, 'rentals_issue')) {
       const isDriver = req.employee.is_driver && can(req.employee.permissions, 'rentals_confirm_delivery');
       if (isDriver && agreement.delivery_driver_id === req.employee.id && driverAlreadyDone) {

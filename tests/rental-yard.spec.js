@@ -80,14 +80,74 @@ test('rental yard: equipment there, sale and payment at the salesperson\'s locat
   const b = await call(sellerCtx, 'POST', '/rentals/agreements', { customer_id: customer.id, branch_id: store.id, due_date: due, items: [{ product_id: shovel.id, quantity: 1 }] });
   expect(await api(page, 'GET', `/rentals/agreements/${b.id}`)).toMatchObject({ branch_id: store.id, sales_branch_id: store.id });
 
-  // The New Rental picker says where the sale goes.
-  const note = await page.evaluate(([yardId, storeId, yardName]) => {
-    App.currentUser.branches = [...App.currentUser.branches.filter(x => x.id !== yardId).map(x => ({ ...x, is_default: x.id === storeId ? 1 : 0 })), { id: yardId, name: yardName, is_rental_yard: 1 }];
-    return App._rentalYardNoteHtml(yardId);
-  }, [yard.id, store.id, yard.name]);
-  expect(note).toContain(`credited to <strong>${store.name}</strong>`);
-
   await call(yardCtx, 'PATCH', `/drawers/sessions/${yardSession.id}/close`, {});
   await call(sellerCtx, 'PATCH', `/drawers/sessions/${storeSession.id}/close`, {});
   await sellerCtx.dispose(); await yardCtx.dispose();
+});
+
+// Owner's request, 2026-12-22: New Rental searches every location, the sale
+// stays with the booker's branch, and the equipment is issued where it is.
+test('new rental finds an item at another location; only staff there issue it', async ({ page, browser }) => {
+  const s = `${Date.now()}`;
+  const stores = (await api(page, 'GET', '/branches')).filter(b => b.active !== 0 && !b.is_warehouse && !b.is_rental_yard);
+  const [store, other] = stores;
+  const yard = await api(page, 'POST', '/branches', { name: `Hire Yard ${s}` });
+  await api(page, 'PUT', `/branches/${yard.id}`, { ...(await api(page, 'GET', `/branches/${yard.id}`)), is_rental_yard: 1 });
+  // One location only: no multi_branch_access.
+  const group = await api(page, 'POST', '/security-groups', { name: `Rental desk ${s}`, permissions: { rentals: true, rentals_checkout: true, rentals_issue: true, rentals_view_agreements: true } });
+  const person = (tag, n, branchId, extra = {}) => api(page, 'POST', '/employees', { first_name: 'Desk', last_name: `${tag} ${s}`, username: `${tag}${s}`, pin: `${s.slice(-5)}${n}`, password: 'pw-123456', must_change_password: 0, security_group_id: group.id, active: 1, default_branch_id: branchId, ...extra });
+  const seller = await person('ds', 5, store.id);
+  const yardHand = await person('dy', 6, yard.id, { is_security: 1 });
+  const { id: batch_id } = await api(page, 'POST', '/customer-imports');
+  await api(page, 'POST', '/customers/import', { batch_id, rows: [{ first_name: 'Hire', last_name: `Renter ${s}`, phone: `876${s.slice(-7)}`, customer_type: 'cash', is_rental_customer: '1', rental_preapproved: '1' }] });
+  const customer = (await api(page, 'GET', `/customers?active=1&limit=5&search=${encodeURIComponent(`Renter ${s}`)}`))[0];
+  const item = (name, branch_id) => api(page, 'POST', '/products', { sku: `${name.slice(0, 3)}-${branch_id}-${s}`, name: `${name} ${s}`, is_rental: 1, rental_classification: 'tool', rental_rate: 100, branch_id, stock_qty: 2 });
+  const comp = await item('Compressor Big', yard.id);
+  await item('Compressor Small', store.id);
+  const third = await item('Compressor Mid', other.id);
+
+  const ctx = await browser.newContext({ baseURL: new URL(page.url()).origin });
+  const p = await ctx.newPage();
+  await ctx.request.post('/api/employees/login', { data: { username: seller.username, password: 'pw-123456' } });
+  await p.goto('/');
+  await p.waitForFunction(() => window.App ? !!App.currentUser : typeof App !== 'undefined' && !!App.currentUser);
+  await p.evaluate(() => App.showSection('rentals'));
+  await p.evaluate(() => App.showRentalCheckoutModal());
+  await p.locator('#rl-prod-btn-0').click();
+  await p.fill('#rl-picker-search', `compressor ${s}`);
+  const rows = p.locator('#rl-picker-list .nav-item');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.first()).toContainText(store.name); // own location first
+  await expect(p.locator('#rl-picker-list')).toContainText(other.name);
+  await rows.filter({ hasText: yard.name }).click();
+  await expect(p.locator('#rl-prod-btn-0')).toContainText(`${yard.name} (2 available)`);
+  await expect(p.locator('#rc-yard-note')).toContainText(`credited to ${store.name}`);
+  // A second item has to come from the same place.
+  await p.evaluate(() => App.addRentalCheckoutLine());
+  await p.locator('#rl-prod-btn-1').click();
+  await p.fill('#rl-picker-search', `compressor ${s}`);
+  await expect(p.locator('#rl-picker-list .nav-item[aria-disabled="true"]')).toHaveCount(2);
+  await p.evaluate(() => App._closeRentalItemPicker());
+  await p.evaluate(id => { document.getElementById('rc-customer').value = id; }, customer.id);
+  const [saved] = await Promise.all([
+    p.waitForResponse(r => r.url().endsWith('/api/rentals/agreements') && r.request().method() === 'POST'),
+    p.evaluate(() => App.holdRentalCheckout()),
+  ]);
+  const a = await saved.json();
+  expect(a.error).toBeUndefined();
+  expect(a).toMatchObject({ branch_id: yard.id, sales_branch_id: store.id });
+
+  // Another store's item is the booker's sale too, whatever the request says.
+  const b = await p.evaluate(d => App.api('POST', '/rentals/agreements', d), { customer_id: customer.id, branch_id: other.id, sales_branch_id: other.id, due_date: a.due_date, items: [{ product_id: third.id, quantity: 1 }] });
+  expect(b).toMatchObject({ branch_id: other.id, sales_branch_id: store.id });
+
+  // Paid; the store can't issue it, the yard can (as far as the photo step).
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/checkout`, { payment_method: 'cash', amount_tendered: 1000000 });
+  const body = { security_employee_id: yardHand.id, customer_signature: 'x', security_signature: 'x' };
+  expect(await attempt(p, 'PATCH', `/rentals/agreements/${a.id}/issue`, body)).toMatch(new RegExp(`at ${yard.name} — it has to be issued by staff there`));
+  await p.evaluate(id => App.showIssueRentalModal(id), a.id);
+  await expect(p.locator('#ri-issued-at')).toHaveCount(0);
+  const yardCtx = await loginAs(page, yardHand.username);
+  expect((await call(yardCtx, 'PATCH', `/rentals/agreements/${a.id}/issue`, body)).error).toMatch(/at least one photo/);
+  await yardCtx.dispose(); await ctx.close();
 });

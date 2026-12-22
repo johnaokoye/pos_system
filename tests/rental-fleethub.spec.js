@@ -243,7 +243,6 @@ test('booking screens show how many fleet units are ready now, without blocking'
 
   // New Rental's item picker and the chosen line both say so.
   await page.evaluate(() => App.showRentalCheckoutModal());
-  await page.evaluate(id => { const el = document.getElementById('rc-branch'); el.value = String(id); if (el.tagName === 'SELECT') App._refreshRentalCheckoutBranch(); }, branch.id);
   await page.waitForFunction(() => (App._rentalProducts || []).length > 0);
   const idx = await page.evaluate(() => document.querySelector('[id^="rl-prod-btn-"]').id.replace('rl-prod-btn-', ''));
   await page.evaluate(i => App._openRentalItemPicker(i), idx);

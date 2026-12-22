@@ -266,8 +266,6 @@ test('a rental in USD: checkout, damage and refund at the rate it was taken at',
   const due = await page.evaluate(() => App._storeDay(new Date(Date.now() + 3 * 86400000)));
   // New Rental: the delivery fee is typed in USD, the estimate shows USD.
   await page.evaluate(() => App.showRentalCheckoutModal());
-  // A yard added by another spec may be the default here.
-  await page.evaluate(() => { document.getElementById('rc-branch').value = '1'; return App._refreshRentalCheckoutBranch(); });
   await page.selectOption('#rc-currency', 'USD');
   await expect(page.locator('#rc-rate-note')).toContainText('1 USD = J$155.00, kept for the whole rental');
   await page.evaluate(([cid, pid]) => {

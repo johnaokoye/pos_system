@@ -1354,7 +1354,7 @@ Object.assign(App, {
         <tbody>${agreements.map(a => `<tr>
           <td class="fw-600">${a.agreement_number}${a.special_project_number ? `<div>${canOpenSp ? `<a href="#" class="badge-pill badge-danger" style="font-size:10px;text-decoration:none" title="Rental billed on a Special Project — open the project" onclick="event.preventDefault();App.viewQuote(${a.quotation_id})">SP ${a.special_project_number}</a>` : `<span class="badge-pill badge-danger" style="font-size:10px" title="Rental billed on a Special Project">SP ${a.special_project_number}</span>`}</div>` : ''}</td>
           <td>${a.customer_name||'—'}</td>
-          <td>${a.branch_name||'—'}</td>
+          <td>${a.branch_name||'—'}${this._rentalBilledElsewhere(a) ? `<div style="font-size:11px;color:var(--text-muted)">Billed at ${this.escapeAttr(a.sales_branch_name || '')}</div>` : ''}</td>
           <td>${(a.status==='pending'||a.status==='awaiting_issue') ? '—' : this.fmtDate(a.checkout_date)}</td>
           <td>${this.fmtDate(a.due_date)}${a.current_pause_started_at ? `<div style="font-size:11px;color:var(--warning)">${this._pauseReasonLabel(a.current_pause_reason)} since ${this.fmtDateTime(a.current_pause_started_at)}${a.current_pause_resume_at ? ` · resumes ${this.fmtDateTime(a.current_pause_resume_at)}` : ''}</div>` : ''}${a.next_scheduled_pause_at ? `<div style="font-size:11px;color:#3b82f6">Stop scheduled ${this.fmtDateTime(a.next_scheduled_pause_at)}</div>` : ''}${a.closed_day_grace ? `<div style="font-size:11px;color:var(--primary)" title="${this.escapeAttr(this._closedDayGraceNote(a))}">Closed day — back by ${this._closedDayReturnBy(a.closed_day_grace, { long: false })}</div>` : ''}</td>
           <td>${(a.status==='pending'||a.status==='awaiting_issue') ? '—' : this.rentalDurationLabel(a.checkout_date, a.due_date, a.returned_at)}</td>
@@ -2775,18 +2775,17 @@ Object.assign(App, {
   },
 
   async showRentalCheckoutModal() {
-    const branches = this.currentUser.branches || [];
-    const defaultBranch = branches.find(b => b.is_default) || branches[0] || null;
-    // Same convention as the POS/Drawers branch bar: only employees with
-    // multi_branch_access AND more than one assigned branch get a picker —
-    // everyone else is locked to their own (default) branch.
-    const isMultiBranch = this.currentUser.permissions?.multi_branch_access && branches.length > 1;
-    const products = await this.api('GET', `/products?is_rental=1&active=1${defaultBranch ? '&branch_id='+defaultBranch.id : ''}`);
-    // Only items actually available at this branch are offered for
-    // selection — stock_qty already reflects branch-scoped stock when
-    // branch_id is passed (see routes/products.js), so this nets that
-    // against what's currently checked out elsewhere.
-    this._rentalProducts = products.filter(p => (p.stock_qty - (p.rental_outstanding_qty||0)) > 0);
+    // Rented at = where the sale goes: the person's default branch, as at the
+    // till (_posBranches). The equipment can come from any location — each row
+    // of _rentalProducts is an item at one location that has some free.
+    const branches = this._posBranches();
+    const defaultBranch = branches[0] || null;
+    const isMultiBranch = branches.length > 1;
+    if (!defaultBranch && this._homeBranch()) {
+      this.alert(`Rentals are booked by a salesperson at one of the stores — your default location is ${this._homeBranch().name}`, 'error');
+      return;
+    }
+    this._rentalProducts = await this.api('GET', '/rentals/bookable-items');
     this._rentalCustomers = [];
     this._rentalLineIdx = 0;
     this._rentalFx = null;
@@ -2805,9 +2804,9 @@ Object.assign(App, {
               <input type="hidden" id="rc-customer" value="">
               <div id="rc-customer-dd" style="display:none;position:absolute;top:100%;left:0;right:0;background:var(--bg);border:1px solid var(--border);border-radius:6px;box-shadow:0 4px 12px rgba(0,0,0,.18);z-index:200;max-height:220px;overflow-y:auto;margin-top:2px"></div>
             </div>
-            <div class="form-group"><label>Branch / Location *</label>
+            <div class="form-group"><label>Rented At *</label>
               ${isMultiBranch ? `
-              <select id="rc-branch" onchange="App._refreshRentalCheckoutBranch()">
+              <select id="rc-branch" onchange="App._refreshRentalStockNote()">
                 <option value="">Select location…</option>
                 ${branches.map(b=>`<option value="${b.id}" ${defaultBranch && b.id===defaultBranch.id?'selected':''}>${b.name}</option>`).join('')}
               </select>` : `
@@ -2818,8 +2817,8 @@ Object.assign(App, {
           <div id="rc-customer-warning" style="display:none;margin-top:6px"></div>
           <div id="rc-customer-info"></div>
           <div id="rc-unpaid-warning" style="display:none;margin-top:6px"></div>
-          <p style="font-size:11px;color:var(--text-muted);margin-top:-6px">Item availability below reflects stock at the selected location.</p>
-          <div id="rc-yard-note">${this._rentalYardNoteHtml(defaultBranch?.id)}</div>
+          <p style="font-size:11px;color:var(--text-muted);margin-top:-6px">The sale is credited to and paid at this location. Items can come from any location — the search shows where each one is.</p>
+          <div id="rc-yard-note"></div>
           <div class="form-group"><label>Due Date *</label>
             <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
               <input type="date" id="rc-duedate" value="${tomorrow}" oninput="App._onRentalDueDateChange()" style="flex:1;min-width:150px">
@@ -3408,23 +3407,30 @@ Object.assign(App, {
     `;
   },
 
-  // Re-fetches rental items scoped to the newly-selected branch and refreshes
-  // every existing line's availability numbers in place (keeping whatever
-  // item/qty the user already picked). A line's item is cleared if it isn't
-  // available at the newly-selected branch.
-  // Renting from the rental yard (branches.is_rental_yard): the equipment is
-  // issued, returned and serviced there, but the sale is credited to and paid
-  // at the booker's default location — refused when that's the yard itself
-  // (rentalSalesBranch in lib/branchStock.js).
-  _rentalYardNoteHtml(branchId) {
-    const branches = this.currentUser?.branches || [];
-    const b = branches.find(x => String(x.id) === String(branchId));
-    if (!b || !Number(b.is_rental_yard)) return '';
-    const home = this._homeBranch();
-    if (!home || Number(home.is_rental_yard) || Number(home.is_warehouse)) {
-      return `<div style="font-size:12px;margin:6px 0;padding:8px 12px;background:rgba(245,158,11,0.08);border-left:3px solid #d97706;border-radius:4px;color:#b45309">Rentals from ${this.escapeAttr(b.name)} are booked by a salesperson at one of the stores and credited to their location. ${home ? `Your default location is ${this.escapeAttr(home.name)}, so you can't book one.` : 'Set a default branch first.'}</div>`;
+  // Where this rental's equipment comes from: the location of its first
+  // chosen item (one rental = one location, as it's issued and returned
+  // there). `exceptIdx` leaves out the line being changed. Null = none chosen.
+  _rentalStockLocation(exceptIdx = null) {
+    for (const el of document.querySelectorAll('#rental-checkout-lines input[id^="rl-prod-"]')) {
+      if (!el.value || !el.dataset.branch || el.id === `rl-prod-${exceptIdx}`) continue;
+      const row = (this._rentalProducts || []).find(p => String(p.id) === el.value && String(p.branch_id) === el.dataset.branch);
+      if (row) return { id: row.branch_id, name: row.branch_name };
     }
-    return `<div style="font-size:12px;margin:6px 0;padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px">Equipment from <strong>${this.escapeAttr(b.name)}</strong>: it's issued, returned and serviced there. The sale is credited to <strong>${this.escapeAttr(home.name)}</strong>, and the customer pays at a till there.</div>`;
+    return null;
+  },
+
+  // Equipment from another location: issued, returned and serviced there,
+  // while the sale stays with the location the rental is made at
+  // (rentalBookingBranch in lib/branchStock.js).
+  _rentalStockNoteHtml(stock, soldAt) {
+    if (!stock || !soldAt || String(stock.id) === String(soldAt.id)) return '';
+    return `<div style="font-size:12px;margin:6px 0;padding:8px 12px;background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;border-radius:4px">Equipment from <strong>${this.escapeAttr(stock.name)}</strong>: it's issued and returned there. The sale is credited to <strong>${this.escapeAttr(soldAt.name)}</strong>, and the customer pays at a till there.</div>`;
+  },
+
+  _refreshRentalStockNote() {
+    const el = document.getElementById('rc-yard-note');
+    const at = document.getElementById('rc-branch')?.value;
+    if (el) el.innerHTML = this._rentalStockNoteHtml(this._rentalStockLocation(), this._posBranches().find(b => String(b.id) === String(at)));
   },
 
   // The printed agreement/invoice header: the location that bills it (a
@@ -3443,39 +3449,10 @@ Object.assign(App, {
     };
   },
 
-  // An agreement whose equipment is at the rental yard and whose sale belongs
-  // to another location (rental_agreements.sales_branch_id).
+  // An agreement whose equipment is at one location and whose sale belongs to
+  // another, e.g. from the rental yard (rental_agreements.sales_branch_id).
   _rentalBilledElsewhere(a) {
     return !!(a && a.billing_branch_id && a.branch_id && String(a.billing_branch_id) !== String(a.branch_id));
-  },
-
-  async _refreshRentalCheckoutBranch() {
-    const branchId = document.getElementById('rc-branch')?.value;
-    const yardNote = document.getElementById('rc-yard-note');
-    if (yardNote) yardNote.innerHTML = this._rentalYardNoteHtml(branchId);
-    const all = branchId ? await this.api('GET', `/products?is_rental=1&active=1&branch_id=${branchId}`) : [];
-    this._rentalProducts = all.filter(p => (p.stock_qty - (p.rental_outstanding_qty||0)) > 0);
-    if (!document.getElementById('rc-branch')) return;
-    document.querySelectorAll('#rental-checkout-lines [id^="rental-line-"]').forEach(line => {
-      const idx = line.id.replace('rental-line-','');
-      const hidden = document.getElementById(`rl-prod-${idx}`);
-      const btn = document.getElementById(`rl-prod-btn-${idx}`);
-      if (!hidden) return;
-      const stillAvailable = this._rentalProducts.find(p => String(p.id) === String(hidden.value));
-      if (stillAvailable) {
-        const avail = stillAvailable.stock_qty - (stillAvailable.rental_outstanding_qty||0);
-        hidden.dataset.avail = avail;
-        if (btn) btn.textContent = `${stillAvailable.name} (${avail} available)`;
-      } else {
-        hidden.value = '';
-        delete hidden.dataset.avail;
-        if (btn) btn.textContent = 'Select item…';
-      }
-      this._updateRentalLineAvail(idx);
-      if (hidden.value) this._onRentalLineProductChange(idx);
-      else { const accEl = document.getElementById(`rl-accessories-${idx}`); if (accEl) accEl.innerHTML = ''; }
-    });
-    this._recalcRentalCheckoutEstimate();
   },
 
   // ─── Rental item picker popup (New Rental screen) ──────────────────────
@@ -3488,18 +3465,18 @@ Object.assign(App, {
     overlay.className = 'rental-item-picker-overlay';
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:1100;display:flex;align-items:center;justify-content:center;padding:20px';
     overlay.innerHTML = `
-      <div class="modal" style="max-width:420px;max-height:80vh;display:flex;flex-direction:column">
+      <div class="modal" style="max-width:520px;max-height:80vh;display:flex;flex-direction:column">
         <div class="modal-header">
           <span class="modal-title">Select Rental Item</span>
           <button type="button" class="modal-close" onclick="App._closeRentalItemPicker()">✕</button>
         </div>
         <div class="modal-body" style="overflow-y:auto">
-          <input type="text" id="rl-picker-search" placeholder="Search items…" autocomplete="off" oninput="App._filterRentalItemPicker(${idx})">
+          <input type="text" id="rl-picker-search" placeholder="Search items at every location…" autocomplete="off" oninput="App._filterRentalItemPicker(${idx})">
           <div id="rl-picker-list" style="margin-top:10px"></div>
         </div>
       </div>`;
     document.body.appendChild(overlay);
-    this._renderRentalItemPickerList(idx, this._rentalProducts || []);
+    this._filterRentalItemPicker(idx);
     setTimeout(() => document.getElementById('rl-picker-search')?.focus(), 50);
   },
 
@@ -3507,38 +3484,52 @@ Object.assign(App, {
     document.querySelector('.rental-item-picker-overlay')?.remove();
   },
 
+  // Every word must be in the name, SKU or location ("compressor yard").
   _filterRentalItemPicker(idx) {
-    const q = (document.getElementById('rl-picker-search')?.value || '').toLowerCase();
-    const filtered = (this._rentalProducts || []).filter(p => !q || p.name.toLowerCase().includes(q) || (p.sku||'').toLowerCase().includes(q));
+    const words = (document.getElementById('rl-picker-search')?.value || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const filtered = (this._rentalProducts || []).filter(p => {
+      const text = `${p.name} ${p.sku || ''} ${p.branch_name}`.toLowerCase();
+      return words.every(w => text.includes(w));
+    });
     this._renderRentalItemPickerList(idx, filtered);
   },
 
+  // One row per item per location, this location's first. Once another line
+  // has an item, only that location's can be added.
   _renderRentalItemPickerList(idx, products) {
     const list = document.getElementById('rl-picker-list');
     if (!list) return;
-    if (!products.length) { list.innerHTML = '<div class="empty-state"><p>No available items at this location.</p></div>'; return; }
-    list.innerHTML = products.map(p => {
-      const avail = p.stock_qty - (p.rental_outstanding_qty||0);
-      return `<div class="nav-item" style="padding:10px;cursor:pointer;color:var(--text);border-bottom:1px solid var(--border);border-radius:4px" onclick="App._pickRentalItem(${idx},${p.id})">
+    if (!products.length) { list.innerHTML = '<div class="empty-state"><p>No available items found at any location.</p></div>'; return; }
+    const from = this._rentalStockLocation(idx);
+    const first = String(from ? from.id : document.getElementById('rc-branch')?.value || '');
+    const here = p => String(p.branch_id) === first;
+    const MAX = 100;
+    const rows = [...products.filter(here), ...products.filter(p => !here(p))];
+    list.innerHTML = (from ? `<p style="font-size:12px;color:var(--text-muted);margin:0 0 8px">This rental's equipment comes from <strong>${this.escapeAttr(from.name)}</strong>. Items at another location need a separate rental.</p>` : '')
+      + rows.slice(0, MAX).map(p => {
+        const off = from && !here(p);
+        return `<div class="nav-item" ${off ? 'aria-disabled="true"' : ''} style="padding:10px;color:var(--text);border-bottom:1px solid var(--border);border-radius:4px;${off ? 'opacity:.5;cursor:not-allowed' : 'cursor:pointer'}" ${off ? '' : `onclick="App._pickRentalItem(${idx},${p.id},${p.branch_id})"`}>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-          <div><strong>${p.name}</strong><div style="font-size:11px;color:var(--text-muted)">${p.sku}</div></div>
-          <span class="badge-pill badge-info" style="white-space:nowrap">${avail} available</span>
+          <div><strong>${this.escapeAttr(p.name)}</strong><div style="font-size:11px;color:var(--text-muted)">${this.escapeAttr(p.sku || '')}</div>
+            <div style="font-size:12px">📍 ${this.escapeAttr(p.branch_name)}${Number(p.is_rental_yard) ? ' (Rental Yard)' : ''}</div></div>
+          <span class="badge-pill badge-info" style="white-space:nowrap">${p.available} available</span>
         </div>
         ${p.rental_classification === 'equipment' && p.sku ? `<div data-fleet-sku="${this.escapeAttr(p.sku)}"></div>` : ''}
       </div>`;
-    }).join('');
+      }).join('')
+      + (rows.length > MAX ? `<p style="font-size:12px;color:var(--text-muted);padding:8px">Showing ${MAX} of ${rows.length} — type more to narrow it down.</p>` : '');
     this._fleetReadyFill(list, { short: true });
   },
 
-  _pickRentalItem(idx, productId) {
-    const product = (this._rentalProducts || []).find(p => p.id === productId);
+  _pickRentalItem(idx, productId, branchId) {
+    const product = (this._rentalProducts || []).find(p => p.id === productId && p.branch_id === branchId);
     if (!product) return;
-    const avail = product.stock_qty - (product.rental_outstanding_qty||0);
     const hidden = document.getElementById(`rl-prod-${idx}`);
     const btn = document.getElementById(`rl-prod-btn-${idx}`);
-    if (hidden) { hidden.value = productId; hidden.dataset.avail = avail; }
-    if (btn) btn.textContent = `${product.name} (${avail} available)`;
+    if (hidden) { hidden.value = productId; hidden.dataset.avail = product.available; hidden.dataset.branch = branchId; }
+    if (btn) btn.textContent = `${product.name} — ${product.branch_name} (${product.available} available)`;
     this._closeRentalItemPicker();
+    this._refreshRentalStockNote();
     this._onRentalLineProductChange(idx);
   },
 
@@ -3558,10 +3549,11 @@ Object.assign(App, {
 
   async holdRentalCheckout() {
     const customer_id = document.getElementById('rc-customer').value;
-    const branch_id = document.getElementById('rc-branch').value || null;
+    const sales_branch_id = document.getElementById('rc-branch').value || null;
+    const branch_id = this._rentalStockLocation()?.id || sales_branch_id;
     const due_date = document.getElementById('rc-duedate').value;
     if (!customer_id) { this.alert('Please select a customer', 'error'); return; }
-    if (!branch_id) { this.alert('Please select a branch/location', 'error'); return; }
+    if (!sales_branch_id) { this.alert('Please select the location the rental is made at', 'error'); return; }
     if (!due_date) { this.alert('Please select a due date', 'error'); return; }
     const items = [];
     document.querySelectorAll('#rental-checkout-lines [id^="rental-line-"]').forEach(line => {
@@ -3595,7 +3587,7 @@ Object.assign(App, {
         delivery_schedule, pickup_schedule,
         rate_plan: document.getElementById('rc-rateplan')?.value || null,
         currency: this._rentalFx?.currency || null,
-        customer_id, branch_id, employee_id: this.currentUser.id, due_date, items,
+        customer_id, branch_id, sales_branch_id, employee_id: this.currentUser.id, due_date, items,
         notes: document.getElementById('rc-agreement-notes')?.value.trim() || null,
         delivery_required: deliveryRequired ? 1 : 0,
         delivery_cost: deliveryRequired ? this._fxOut(document.getElementById('rc-delivery-cost').value, this._rentalFx) : 0,
@@ -3979,6 +3971,12 @@ Object.assign(App, {
       this.api('GET', '/employees'),
     ]);
     if (a.status !== 'awaiting_issue') { this.alert('This rental is not awaiting issue', 'warning'); return; }
+    // Issued from where the equipment is (rentalIssueBranchError, lib/branchStock.js).
+    const home = this._homeBranch();
+    if (home && a.branch_id && !this.currentUser.permissions?.multi_branch_access && String(home.id) !== String(a.branch_id)) {
+      this.alert(`This equipment is at ${a.branch_name} — it has to be issued by staff there`, 'warning');
+      return;
+    }
     const drivers = employees.filter(e => e.is_driver);
     const operators = employees.filter(e => e.is_operator);
     const securityEmployees = employees.filter(e => e.is_security);
@@ -3994,6 +3992,7 @@ Object.assign(App, {
           <div class="input-row" style="margin-bottom:10px">
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Customer</label><div>${a.customer_name||'—'}</div></div>
             <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Due Date</label><div>${this.fmtDate(a.due_date)}</div></div>
+            <div><label style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Issue From</label><div>${this.escapeAttr(a.branch_name || '—')}</div></div>
           </div>
           <div style="border:1px solid var(--border);border-radius:6px;padding:10px;margin-bottom:12px">
             ${a.items.filter(i=>!i.parent_item_id).map(i => {
