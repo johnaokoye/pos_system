@@ -593,6 +593,7 @@ Object.assign(App, {
       search: val('ri-search') || fallback.search || '',
       branch: val('ri-branch-filter') || (fallback.branchId ? String(fallback.branchId) : ''),
       type: val('ri-type-filter'),
+      cls: val('ri-class-filter'),
       sort: this._riSort || '',
     };
   },
@@ -614,6 +615,16 @@ Object.assign(App, {
             <option value="accessory">Accessories Only</option>
             <option value="item">Exclude Accessories</option>
           </select>
+          <select id="ri-class-filter" onchange="App._filterRentalItemsTable()" title="Show only one rental classification" style="padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--card);color:var(--text)">
+            <option value="">All Classes</option>
+            <option value="equipment">Equipment Only</option>
+            <option value="tool">Tools Only</option>
+          </select>
+          <select id="ri-sort" onchange="App._riSort=this.value;App._filterRentalItemsTable()" title="Order of the list and the CSV export" style="padding:7px 10px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--card);color:var(--text)">
+            <option value="">Sort: Name</option>
+            <option value="equipment">Sort: Equipment first</option>
+            <option value="tool">Sort: Tools first</option>
+          </select>
           <button class="btn btn-secondary btn-sm" onclick="App.exportRentalItemsCsv()" title="Export rental items to CSV">&#8659; Export CSV</button>
           ${this.can('rentals_manage_items') ? `
           <a class="btn btn-secondary btn-sm" href="/api/products/export/rentals/template" download title="Download import template">&#8659; Template</a>
@@ -631,6 +642,8 @@ Object.assign(App, {
       document.getElementById('ri-type-filter').value = filters.type || '';
     }
     this._riSort = filters?.sort || '';
+    if (filters) document.getElementById('ri-class-filter').value = filters.cls || '';
+    document.getElementById('ri-sort').value = this._riSort;
     await this.loadRentalItems();
   },
 
@@ -644,7 +657,11 @@ Object.assign(App, {
 
   exportRentalItemsCsv() {
     const a = document.createElement('a');
-    a.href = '/api/products/export/rentals' + (this._riSort ? `?sort=${this._riSort}` : '');
+    const q = new URLSearchParams();
+    if (this._riSort) q.set('sort', this._riSort);
+    const cls = document.getElementById('ri-class-filter')?.value;
+    if (cls) q.set('class', cls);
+    a.href = '/api/products/export/rentals' + (q.toString() ? `?${q}` : '');
     a.download = '';
     document.body.appendChild(a);
     a.click();
@@ -748,6 +765,8 @@ Object.assign(App, {
       : this._rentalItemsAll.filter(atBranch);
     const typeFilter = document.getElementById('ri-type-filter')?.value || '';
     if (typeFilter) filtered = filtered.filter(p => typeFilter === 'accessory' ? p.is_accessory : !p.is_accessory);
+    const classFilter = document.getElementById('ri-class-filter')?.value || '';
+    if (classFilter) filtered = filtered.filter(p => (p.rental_classification || 'tool') === classFilter);
     if (search) filtered = filtered.filter(p => p.name.toLowerCase().includes(search) || p.sku.toLowerCase().includes(search));
     // Class column sort: '' = list order, 'equipment' = Equipment first,
     // 'tool' = Tools first (stable, so each group keeps the list order).
@@ -778,6 +797,8 @@ Object.assign(App, {
   // Class header click: Equipment first → Tools first → list order.
   _riSortByClass() {
     this._riSort = this._riSort === 'equipment' ? 'tool' : this._riSort === 'tool' ? '' : 'equipment';
+    const box = document.getElementById('ri-sort');
+    if (box) box.value = this._riSort;
     this._filterRentalItemsTable();
   },
 
