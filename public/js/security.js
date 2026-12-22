@@ -88,6 +88,7 @@ Object.assign(App, {
       { key: 'rentals_issue', label: 'Issue / Dispatch Rentals' },
       { key: 'rentals_pause', label: 'Authorize Rental Pauses' },
       { key: 'rentals_cancel_authorize', label: 'Authorize Rental Cancellations (manager PIN)' },
+      { key: 'rentals_issue_authorize', label: 'Sign Off Rentals Going Out (Manager)' },
       { key: 'rentals_confirm_pickup', label: 'Confirm Rental Pickups (Driver)' },
       { key: 'rentals_deposit_refund', label: 'Record Deposit Refunds' },
       { key: 'rentals_credit_note', label: 'Issue Credit Notes' },

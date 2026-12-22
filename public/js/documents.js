@@ -38,9 +38,10 @@ Object.assign(App, {
     return po ? this.escapeAttr(po) : '<span class="write-in"></span>';
   },
 
-  // Customer (unless they already signed digitally) and Manager.
-  _invoiceSignatureLinesHtml(customerSigned = false) {
-    const labels = [customerSigned ? null : 'Customer Signature', 'Manager Signature'].filter(Boolean);
+  // Customer and Manager, unless they already signed digitally.
+  _invoiceSignatureLinesHtml(customerSigned = false, managerSigned = false) {
+    const labels = [customerSigned ? null : 'Customer Signature', managerSigned ? null : 'Manager Signature'].filter(Boolean);
+    if (!labels.length) return '';
     return `<div style="display:flex;justify-content:space-between;margin-top:70px;gap:64px">
       ${labels.map(l => `<div style="flex:1;text-align:center"><div style="border-top:1px solid #333;padding-top:6px;font-size:11px;color:#555">${l}</div></div>`).join('')}
     </div>`;

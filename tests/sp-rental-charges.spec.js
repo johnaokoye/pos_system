@@ -45,7 +45,7 @@ async function setup(page, s, { type, items }) {
 
 async function issue(page, id, guard) {
   await photo(page, id, 'issue');
-  await api(page, 'PATCH', `/rentals/agreements/${id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
 }
 
 async function giveBack(page, id, guard, extra = {}) {

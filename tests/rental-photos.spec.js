@@ -30,7 +30,7 @@ test('issue and return need photos of the item, kept on the agreement', async ({
   await api(page, 'PATCH', `/rentals/agreements/${ag.id}/checkout`, { payment_method: 'cash', amount_tendered: 100000 });
 
   // Refused without a photo.
-  expect(await attempt(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { security_employee_id: guard.id, customer_signature: 'data:image/png;base64,' + PNG.toString('base64'), security_signature: 'data:image/png;base64,' + PNG.toString('base64') }))
+  expect(await attempt(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: 'data:image/png;base64,' + PNG.toString('base64'), security_signature: 'data:image/png;base64,' + PNG.toString('base64') }))
     .toMatch(/photo of the item\(s\) at issue/);
   // Return photos can't be taken before it's out.
   expect(await page.evaluate(async id => {
@@ -48,6 +48,7 @@ test('issue and return need photos of the item, kept on the agreement', async ({
   await page.evaluate(id => App.showIssueRentalModal(id), ag.id);
   await page.locator('#ri-security-employee').selectOption(String(guard.id));
   await drawSig(page, 'ri-guard-sig');
+  await page.fill('#ri-manager-pin', '1234');
   await drawSig(page, 'ri-customer-sig');
   await page.click('button:has-text("Issue Rental")');
   await expect(page.locator('.alert-error', { hasText: 'photo of the item(s) at issue' }).last()).toBeVisible();
@@ -152,6 +153,7 @@ test('security hands over a counter rental with photos and signatures, and sees 
   await page.locator('#rph-issue').locator('..').locator('input[capture]').setInputFiles(photo('gate.png'));
   await expect(page.locator('#rph-issue img')).toHaveCount(1);
   await drawSig(page, 'gi-guard-sig');
+  await page.fill('#gi-manager-pin', '1234');
   await page.fill('#gi-customer-name', 'Pat Collector');
   await drawSig(page, 'gi-customer-sig');
   await page.click('button:has-text("Hand Over & Start Rental")');

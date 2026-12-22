@@ -337,6 +337,7 @@ Object.assign(App, {
           <td>${a.operator_required ? (a.operator_name || notAssigned) : notApplicable}</td>
           <td><span class="badge-pill ${sc[a.display_status]||'badge-secondary'}">${a.display_status}</span></td>
           <td style="text-align:right;white-space:nowrap">
+            ${this._rentalManagerSignBtn(a, 'btn-sm')}
             ${a.status==='awaiting_issue' && this.can('rentals_issue') ? `<button class="btn btn-sm btn-primary" onclick="App.showIssueRentalModal(${a.id})">Issue</button>` : ''}
             ${a.status==='active' ? `<button class="btn btn-sm btn-outline" onclick="App.printRentalDeliveryNote(${a.id})">🖨️ Delivery Note</button>` : ''}
           </td>
@@ -540,6 +541,7 @@ Object.assign(App, {
           <td>${a.operator_required ? (a.operator_name || notAssigned) : none}</td>
           <td><span class="badge-pill ${sc[a.display_status]||'badge-secondary'}">${a.display_status}</span></td>
           <td style="text-align:right;white-space:nowrap">
+            ${this._rentalManagerSignBtn(a, 'btn-sm')}
             ${a.status==='awaiting_issue' && this.can('rentals_issue') ? `<button class="btn btn-sm btn-primary" onclick="App.showIssueRentalModal(${a.id})">Issue</button>` : ''}
             ${a.status==='active' ? `<button class="btn btn-sm btn-outline" onclick="App.printRentalDeliveryNote(${a.id})">🖨️ Delivery Note</button>` : ''}
           </td>
@@ -1363,10 +1365,11 @@ Object.assign(App, {
           <td>${this._pickupDriverCell(a)}</td>
           <td>${a.operator_required ? (a.operator_name || notAssigned) : none}</td>
           <td>${this._rentalVerificationBadges(a)}</td>
-          <td><span class="badge-pill ${sc[a.display_status]||'badge-secondary'}">${a.display_status === 'returned_unpaid' ? 'returned – not paid' : a.display_status}</span>${a.display_status === 'returned_unpaid' ? `<div style="font-size:11px;color:var(--danger);font-weight:600">${this._docMoney(a.balance_due, a)} owed</div>` : ''}${a.return_checkin_at && a.status === 'active' ? `<div style="font-size:11px;color:#166534;font-weight:600" title="Checked in by ${this.escapeAttr(a.return_checkin_by_name || 'security')} ${this.fmtDateTime(a.return_checkin_at)}">✓ Back — checked in by security</div>` : ''}</td>
+          <td><span class="badge-pill ${sc[a.display_status]||'badge-secondary'}">${a.display_status === 'returned_unpaid' ? 'returned – not paid' : a.display_status}</span>${a.display_status === 'returned_unpaid' ? `<div style="font-size:11px;color:var(--danger);font-weight:600">${this._docMoney(a.balance_due, a)} owed</div>` : ''}${a.return_checkin_at && a.status === 'active' ? `<div style="font-size:11px;color:#166534;font-weight:600" title="Checked in by ${this.escapeAttr(a.return_checkin_by_name || 'security')} ${this.fmtDateTime(a.return_checkin_at)}">✓ Back — checked in by security</div>` : ''}${a.status === 'awaiting_issue' ? `<div style="font-size:11px;color:${a.issue_manager_confirmed_at ? '#166534' : 'var(--text-muted)'}">${a.issue_manager_confirmed_at ? '✓ Manager signed off' : 'Needs manager sign-off'}</div>` : ''}</td>
           <td style="text-align:right;white-space:nowrap">
             ${a.return_checkin_at && a.status === 'active' && !a.is_paused && this.can('rentals_returns') ? `<button class="btn btn-sm btn-primary" style="margin-right:4px" onclick="App.showRentalReturnModal(${a.id})">Process Return</button>` : ''}
             ${a.display_status === 'returned_unpaid' && this.can('pos') ? `<button class="btn btn-sm btn-primary" style="margin-right:4px" onclick="App.showRentalBalanceDueModal(${a.id})">Collect</button>` : ''}
+            ${this._rentalManagerSignBtn(a, 'btn-sm')}
             ${this.can('rentals_view_agreements') ? `<button class="btn btn-sm btn-outline" onclick="App.viewRentalAgreement(${a.id})">View</button>` : a.status === 'awaiting_issue' && this.can('rentals_issue') ? `<button class="btn btn-sm btn-primary" onclick="App.showIssueRentalModal(${a.id})">Issue</button>` : ''}
           </td>
         </tr>`).join('')}</tbody>
@@ -1766,6 +1769,7 @@ Object.assign(App, {
     const issueSignatures = [];
     if (a.issue_customer_signature) issueSignatures.push(['Customer', a.customer_name, a.issue_customer_signature, a.issued_at]);
     if (a.issue_security_signature) issueSignatures.push(['Security (Issue)', a.issue_security_employee_name, a.issue_security_signature, a.issue_security_confirmed_at]);
+    if (a.issue_manager_signature) issueSignatures.push(['Manager (Issue)', a.issue_manager_name, a.issue_manager_signature, a.issue_manager_confirmed_at]);
     if (a.return_security_signature) issueSignatures.push(['Security (Return)', a.return_security_employee_name, a.return_security_signature, a.return_security_confirmed_at]);
     if (a.return_driver_signature) issueSignatures.push(['Driver (Return)', a.return_driver_employee_name, a.return_driver_signature, a.return_driver_confirmed_at]);
 
@@ -1830,7 +1834,7 @@ Object.assign(App, {
         ${signedAt ? `<div style="font-size:9px;color:#888">${this.fmtDateTime(signedAt)}</div>` : ''}
       </div>`).join('')}
     </div>` : ''}
-    ${this._invoiceSignatureLinesHtml(!!a.issue_customer_signature)}
+    ${this._invoiceSignatureLinesHtml(!!a.issue_customer_signature, !!a.issue_manager_signature)}
     <div class="footer">${footer}</div>
     <script>window.onload=()=>{window.print()}<\/script>
     </body></html>`);
@@ -1963,6 +1967,7 @@ Object.assign(App, {
             <strong style="font-size:11px;color:var(--text-muted);text-transform:uppercase">Chain of Custody</strong>
             <div>Issue — ${a.issue_security_employee_name ? `Security: ${a.issue_security_employee_name} (${this.fmtDateTime(a.issue_security_confirmed_at)})` : '<span style="color:var(--text-muted)">no security record (issued before this check existed)</span>'}
               ${this._sigButton(a.issue_security_signature, 'View Guard Signature')}${this._sigButton(a.issue_customer_signature, 'View Customer Signature')}</div>
+            ${a.issue_manager_confirmed_at ? `<div>Issue — Manager: ${this.escapeAttr(a.issue_manager_name || '')} (${this.fmtDateTime(a.issue_manager_confirmed_at)}) ${this._sigButton(a.issue_manager_signature, 'View Manager Signature')}</div>` : ''}
             ${a.status==='returned' ? `<div>Return — ${a.return_security_employee_name ? `Security: ${a.return_security_employee_name} (${this.fmtDateTime(a.return_security_confirmed_at)})` : '<span style="color:var(--text-muted)">no security record</span>'}${a.return_driver_employee_name ? `, Collected by: ${a.return_driver_employee_name}` : ''}
               ${this._sigButton(a.return_security_signature, 'View Guard Signature')}</div>` : ''}
             ${this._rentalPhotoRecordHtml(a.photos || [])}
@@ -2000,6 +2005,7 @@ Object.assign(App, {
         </div>
         <div class="modal-footer footer-wrap">
           ${a.status==='pending' && this.can('pos') && !a.quotation_id ? `<button class="btn btn-primary" onclick="App.closeModal();App.showFinalizeRentalModal(${a.id})">Process Payment</button>` : ''}
+          ${this._rentalManagerSignBtn(a)}
           ${a.status==='awaiting_issue' && this.can('rentals_issue') ? `<button class="btn btn-primary" onclick="App.closeModal();App.showIssueRentalModal(${a.id})">Issue Rental</button>` : ''}
           ${a.checkout_transaction_id ? `<button class="btn btn-secondary" onclick="App.printRentalInvoice(${a.id})">🖨️ Rental Agreement</button>
           <button class="btn btn-secondary" onclick="App.emailRentalInvoice(${a.id},'${(a.customer_email||'').replace(/'/g,"\\'")}')">✉️ Email Agreement</button>
@@ -3968,6 +3974,50 @@ Object.assign(App, {
     }).join('');
   },
 
+  // ─── Manager sign-off on a rental going out ─────────────────────────────
+  // Signed ahead from the rental (needed for a delivery, before a driver can
+  // take it), or at the handover with the manager's PIN (_managerSignHtml in
+  // the Issue and Hand Over windows).
+  _rentalManagerSignBtn(a, size = '') {
+    if (a.status !== 'awaiting_issue' || a.issue_manager_confirmed_at || a.delivery_driver_confirmed_at || !this.can('rentals_issue_authorize')) return '';
+    return `<button class="btn ${size} btn-success" onclick="App.showManagerSignoff(${a.id},'${this.escapeAttr(a.agreement_number)}')">Manager Sign-Off</button>`;
+  },
+
+  showManagerSignoff(id, number) {
+    return this._showApprovalDialog({
+      title: `Manager Sign-Off — ${number}`,
+      intro: 'You approve this rental going out. Your signature goes on the rental agreement beside the customer\'s and security\'s.',
+      approveLabel: 'Sign Off',
+      approve: async signature => {
+        await this.api('PATCH', `/rentals/agreements/${id}/manager-signoff`, { signature });
+        this.closeModal();
+        this.alert(`${number} signed off`);
+        if (this.section === 'rental-dispatch') this.loadDispatchTab();
+        else if (this.section === 'rentals') this.renderRentals();
+      },
+    });
+  },
+
+  _managerSignHtml(a, prefix) {
+    if (a.issue_manager_confirmed_at) return `<div style="padding:8px 12px;background:rgba(22,163,74,0.08);border-left:3px solid #16a34a;border-radius:4px;font-size:12px;color:#166534;margin-bottom:12px">✓ ${this.escapeAttr(a.issue_manager_name || 'A manager')} signed off as manager on ${this.fmtDateTime(a.issue_manager_confirmed_at)}${a.issue_manager_signature ? this._sigButton(a.issue_manager_signature, 'View Manager Signature') : ''}</div>`;
+    // Already out with the driver from before managers signed.
+    if (a.delivery_driver_confirmed_at) return '';
+    return `<div style="border-top:1px solid var(--border);padding-top:12px">
+      <div class="form-group" style="margin-bottom:12px"><label>Manager Sign-Off <span style="font-weight:400;color:var(--text-muted)">(required — the manager enters their PIN)</span></label>
+        <input type="password" id="${prefix}-manager-pin" maxlength="8" placeholder="Manager PIN" autocomplete="off" style="letter-spacing:4px"></div>
+      ${this._sigPadHtml(`${prefix}-manager-sig`, 'Manager Signature', "leave blank to use the manager's saved signature")}
+    </div>`;
+  },
+
+  // The Manager Sign-Off fields for PATCH .../issue: {} when there are none to
+  // fill in, null (after saying why) when the PIN is missing.
+  _readManagerSign(prefix) {
+    const pin = document.getElementById(`${prefix}-manager-pin`);
+    if (!pin) return {};
+    if (!pin.value.trim()) { this.alert('A manager must sign off — enter the manager PIN', 'error'); pin.focus(); return null; }
+    return { manager_pin: pin.value.trim(), manager_signature: this._sigPadHasDrawn(`${prefix}-manager-sig`) ? this._sigPadDataUrl(`${prefix}-manager-sig`) : null };
+  },
+
   async showIssueRentalModal(id) {
     const [a, employees] = await Promise.all([
       this.api('GET', `/rentals/agreements/${id}`),
@@ -4043,6 +4093,7 @@ Object.assign(App, {
           </div>
           ${this._sigPadHtml('ri-guard-sig', 'Guard Signature', 'required — the security employee above signs to confirm')}`}
           </div>
+          ${this._managerSignHtml(a, 'ri')}
           <div id="ri-fleet-units"></div>
           ${this._rentalPhotoPickerHtml(id, 'issue')}
           ${this._sigPadHtml('ri-customer-sig', 'Customer Signature', 'required — confirms receipt')}
@@ -4053,6 +4104,7 @@ Object.assign(App, {
         </div>
       </div>`);
     this._sigPadInit('ri-guard-sig');
+    this._sigPadInit('ri-manager-sig');
     this._sigPadInit('ri-customer-sig');
     this._rentalPhotoLoad(id, 'issue');
     this._fleetIssuePickerLoad(id, 'ri-fleet-units');
@@ -4070,6 +4122,8 @@ Object.assign(App, {
     if (operatorEl && !operatorEl.value) { this.alert('Select an operator', 'error'); return; }
     if (securityEl && !securityEl.value) { this.alert('Select the security employee who verified this item leaving', 'error'); return; }
     if (hasSecuritySigPad && !this._sigPadHasDrawn('ri-guard-sig')) { this.alert("The security employee's signature is required to issue this rental", 'error'); return; }
+    const manager = this._readManagerSign('ri');
+    if (!manager) return;
     if (!this._rentalPhotoReady('issue')) return;
     if (!this._sigPadHasDrawn('ri-customer-sig')) { this.alert('Customer signature is required to issue this rental', 'error'); return; }
     const issuedAtRaw = document.getElementById('ri-issued-at')?.value;
@@ -4090,6 +4144,7 @@ Object.assign(App, {
         security_employee_id: securityEl ? parseInt(securityEl.value) : null,
         security_signature: hasSecuritySigPad ? this._sigPadDataUrl('ri-guard-sig') : null,
         customer_signature: this._sigPadDataUrl('ri-customer-sig'),
+        ...manager,
       });
       this.closeModal();
       this.alert(`Rental ${agreement.agreement_number} issued — clock started`);

@@ -306,7 +306,7 @@ test('a rental in USD: checkout, damage and refund at the rate it was taken at',
 
   await photo(page, a.id, 'issue');
   const driver = await api(page, 'POST', '/employees', { first_name: 'Usd', last_name: `Driver ${s}`, username: `ud${s}`, pin: `1${s.slice(-5)}`, password: 'pw-123456', must_change_password: 0, security_group_id: admins.id, active: 1, is_driver: 1 });
-  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, delivery_driver_id: driver.id, customer_signature: SIG, security_signature: SIG, driver_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, delivery_driver_id: driver.id, customer_signature: SIG, security_signature: SIG, driver_signature: SIG });
   await photo(page, a.id, 'return');
   await api(page, 'PATCH', `/rentals/agreements/${a.id}/return`, { items: [{ item_id: full.items[0].id, quantity_returned: 1, condition_in: 'ok', damage_fee: 310 }], duration_adjustment_override: 0, return_security_employee_id: guard.id, security_signature: SIG });
   full = await api(page, 'GET', `/rentals/agreements/${a.id}`);
@@ -349,7 +349,7 @@ test('a USD Special Project: its rentals and their charges are billed in USD', a
   await setRate(page, 170);
   const raId = (await api(page, 'GET', `/quotations/${project.id}`)).items.find(i => i.rental_agreement_id).rental_agreement_id;
   await photo(page, raId, 'issue');
-  await api(page, 'PATCH', `/rentals/agreements/${raId}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${raId}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
   await photo(page, raId, 'return');
   const ra = await api(page, 'GET', `/rentals/agreements/${raId}`);
   const back = await api(page, 'PATCH', `/rentals/agreements/${raId}/return`, { items: [{ item_id: ra.items[0].id, quantity_returned: 1, condition_in: 'ok', damage_fee: 1550 }], duration_adjustment_override: 310, return_security_employee_id: guard.id, security_signature: SIG });

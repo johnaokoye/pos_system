@@ -159,10 +159,10 @@ function wantsInvoiceSignatures(tx) {
   return receiptDocTitle(tx) === 'Retail Tax Invoice';
 }
 
-// Blank signature lines on an invoice: the customer's (unless they already
-// signed digitally) and the manager's.
-function blankSignatureLabels(customerSigned = false) {
-  return [customerSigned ? null : 'Customer Signature', 'Manager Signature'].filter(Boolean);
+// Blank signature lines on an invoice: the customer's and the manager's,
+// unless they already signed digitally.
+function blankSignatureLabels(customerSigned = false, managerSigned = false) {
+  return [customerSigned ? null : 'Customer Signature', managerSigned ? null : 'Manager Signature'].filter(Boolean);
 }
 
 // "Bill To" box (email layout): bold name, account #, address, then any
@@ -644,11 +644,12 @@ function buildRentalInvoiceHtml(agreement, tx, s, origin) {
   const issueSignatures = [];
   if (agreement.issue_customer_signature) issueSignatures.push(['Customer Signature', agreement.customer_name, agreement.issue_customer_signature, agreement.issued_at]);
   if (agreement.issue_security_signature) issueSignatures.push(['Security Signature', agreement.issue_security_employee_name, agreement.issue_security_signature, agreement.issue_security_confirmed_at]);
+  if (agreement.issue_manager_signature) issueSignatures.push(['Manager Signature', agreement.issue_manager_name, agreement.issue_manager_signature, agreement.issue_manager_confirmed_at]);
   const returnSignatures = [];
   if (agreement.return_security_signature) returnSignatures.push(['Security Signature', agreement.return_security_employee_name, agreement.return_security_signature, agreement.return_security_confirmed_at]);
   if (agreement.return_driver_signature) returnSignatures.push(['Driver Signature', agreement.return_driver_employee_name, agreement.return_driver_signature, agreement.return_driver_confirmed_at]);
 
-  // All Issue and Return signature checkpoints in one row (up to 4 columns)
+  // All Issue and Return signature checkpoints in one row (up to 5 columns)
   // instead of two stacked rows — each label carries which checkpoint it
   // belongs to, so the grouping stays clear while taking a fraction of the
   // vertical space.
@@ -660,7 +661,7 @@ function buildRentalInvoiceHtml(agreement, tx, s, origin) {
     if (!sigs.length) return '';
     return `<table width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px"><tr>
       ${sigs.map(([label, name, src, signedAt]) => `<td style="text-align:center;padding:4px 8px">
-        <img src="${absUrl(src)}" style="max-height:44px;max-width:120px;border-bottom:1px solid #333;padding-bottom:4px" />
+        <img src="${absUrl(src)}" style="max-height:44px;max-width:${sigs.length > 4 ? 92 : 120}px;border-bottom:1px solid #333;padding-bottom:4px" />
         <div style="font-size:10px;color:#555;margin-top:4px">${label}${name ? ` — ${name}` : ''}</div>
         ${signedAt ? `<div style="font-size:9px;color:#888">${fmtDateTime(signedAt)}</div>` : ''}
       </td>`).join('')}
@@ -709,7 +710,7 @@ function buildRentalInvoiceHtml(agreement, tx, s, origin) {
       </table>
       ${currencyNoteHtml(tx.total)}
       ${sigBlock(issueSignatures, returnSignatures)}
-      ${signatureLinesHtml(blankSignatureLabels(!!agreement.issue_customer_signature))}
+      ${signatureLinesHtml(blankSignatureLabels(!!agreement.issue_customer_signature, !!agreement.issue_manager_signature))}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footer}</div>
     </td></tr>
   </table>
@@ -794,6 +795,7 @@ function rentalSummaryFigures(agreement) {
   const signatures = [];
   if (agreement.issue_customer_signature) signatures.push(['Customer', agreement.customer_name, agreement.issue_customer_signature, agreement.issued_at]);
   if (agreement.issue_security_signature) signatures.push(['Security (Issue)', agreement.issue_security_employee_name, agreement.issue_security_signature, agreement.issue_security_confirmed_at]);
+  if (agreement.issue_manager_signature) signatures.push(['Manager (Issue)', agreement.issue_manager_name, agreement.issue_manager_signature, agreement.issue_manager_confirmed_at]);
   if (agreement.return_security_signature) signatures.push(['Security (Return)', agreement.return_security_employee_name, agreement.return_security_signature, agreement.return_security_confirmed_at]);
   if (agreement.return_driver_signature) signatures.push(['Driver (Return)', agreement.return_driver_employee_name, agreement.return_driver_signature, agreement.return_driver_confirmed_at]);
 
@@ -858,7 +860,7 @@ function buildRentalSummaryHtml(agreement, s) {
       ${dispositionLine ? `<div style="margin-top:8px;padding:8px 12px;background:#f5f5f5;border-left:3px solid #555;font-size:12px;border-radius:4px">${dispositionLine}</div>` : ''}` : ''}
       ${currencyNoteHtml()}
       ${sigRow}
-      ${signatureLinesHtml(blankSignatureLabels(!!agreement.issue_customer_signature))}
+      ${signatureLinesHtml(blankSignatureLabels(!!agreement.issue_customer_signature, !!agreement.issue_manager_signature))}
       <div style="text-align:center;margin-top:20px;font-size:13px;color:#666;font-style:italic">${footerHtml(s)}</div>
     </td></tr>
   </table>
@@ -1362,6 +1364,7 @@ router.post('/send-rental-summary/:id', requireAuth, async (req, res) => {
       se.total as settlement_total, se.payment_method as settlement_payment_method, se.amount_tendered as settlement_amount_tendered, se.change_amount as settlement_change_amount, se.created_at as settlement_created_at,
       (ra.damage_fee_total + ra.duration_adjustment_total - ra.deposit_total + ra.tax_adjustment_total + ra.service_adjustment_total) as balance_due,
       ise.first_name || ' ' || ise.last_name as issue_security_employee_name,
+      ime.first_name || ' ' || ime.last_name as issue_manager_name,
       rse.first_name || ' ' || rse.last_name as return_security_employee_name,
       rde.first_name || ' ' || rde.last_name as return_driver_employee_name,
       cne.first_name || ' ' || cne.last_name as credit_note_issued_by_name,
@@ -1372,6 +1375,7 @@ router.post('/send-rental-summary/:id', requireAuth, async (req, res) => {
       LEFT JOIN transactions co ON ra.checkout_transaction_id = co.id
       LEFT JOIN transactions se ON ra.settlement_transaction_id = se.id
       LEFT JOIN employees ise ON ra.issue_security_employee_id = ise.id
+      LEFT JOIN employees ime ON ra.issue_manager_id = ime.id
       LEFT JOIN employees rse ON ra.return_security_employee_id = rse.id
       LEFT JOIN employees rde ON ra.return_driver_employee_id = rde.id
       LEFT JOIN employees cne ON ra.credit_note_issued_by = cne.id
@@ -1413,12 +1417,14 @@ router.post('/send-rental-invoice/:id', requireAuth, async (req, res) => {
     const { rows: [agreement] } = await db.execute({ sql: `SELECT ra.*, c.first_name || ' ' || c.last_name as customer_name, c.email as customer_email, ${BILL_TO_COLS},
       b.name as branch_name,
       ise.first_name || ' ' || ise.last_name as issue_security_employee_name,
+      ime.first_name || ' ' || ime.last_name as issue_manager_name,
       rse.first_name || ' ' || rse.last_name as return_security_employee_name,
       rde.first_name || ' ' || rde.last_name as return_driver_employee_name
       FROM rental_agreements ra
       LEFT JOIN customers c ON ra.customer_id = c.id
       LEFT JOIN branches b ON ra.branch_id = b.id
       LEFT JOIN employees ise ON ra.issue_security_employee_id = ise.id
+      LEFT JOIN employees ime ON ra.issue_manager_id = ime.id
       LEFT JOIN employees rse ON ra.return_security_employee_id = rse.id
       LEFT JOIN employees rde ON ra.return_driver_employee_id = rde.id
       WHERE ra.id = ?`, args: [req.params.id] });
@@ -3532,9 +3538,10 @@ function rentalInvoicePdfModel(agreement, tx, s) {
     signatures: [
       sig('Issued - Customer', agreement.customer_name, agreement.issue_customer_signature, agreement.issued_at),
       sig('Issued - Security', agreement.issue_security_employee_name, agreement.issue_security_signature, agreement.issue_security_confirmed_at),
+      sig('Issued - Manager', agreement.issue_manager_name, agreement.issue_manager_signature, agreement.issue_manager_confirmed_at),
       sig('Returned - Security', agreement.return_security_employee_name, agreement.return_security_signature, agreement.return_security_confirmed_at),
       sig('Returned - Driver', agreement.return_driver_employee_name, agreement.return_driver_signature, agreement.return_driver_confirmed_at),
-      ...blankSignatureLabels(!!agreement.issue_customer_signature).map(label => ({ label })),
+      ...blankSignatureLabels(!!agreement.issue_customer_signature, !!agreement.issue_manager_signature).map(label => ({ label })),
     ].filter(Boolean),
     footer: s.receipt_footer || 'Thank you for your business!',
   };
@@ -3587,7 +3594,7 @@ function rentalSummaryPdfModel(agreement, s) {
       ...(f.settlementRows.length ? [{ label: 'Return Settlement', style: 'heading' }, ...f.settlementRows.map(([label, value]) => ({ label, value })), { label: f.balanceLabel, value: f.balanceDisplay, style: 'grand' }] : []),
     ],
     notes: [f.dispositionLine, currencyNote()],
-    signatures: [...f.signatures.map(([label, name, image, at]) => ({ label, name, image, signedAt: at ? pdfDateTime(at) : '' })), ...blankSignatureLabels(!!agreement.issue_customer_signature).map(label => ({ label }))],
+    signatures: [...f.signatures.map(([label, name, image, at]) => ({ label, name, image, signedAt: at ? pdfDateTime(at) : '' })), ...blankSignatureLabels(!!agreement.issue_customer_signature, !!agreement.issue_manager_signature).map(label => ({ label }))],
     footer: s.receipt_footer || 'Thank you for your business!',
   };
 }

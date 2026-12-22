@@ -46,7 +46,7 @@ test('Special Project rental items can be found and followed from Rentals, Speci
     fd.append('photo', new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type: 'image/png' }), 'out.png');
     await fetch(`/api/rentals/agreements/${id}/photos`, { method: 'POST', body: fd, headers: { 'X-Pos-User': String(App.currentUser.id) } });
   }, [mixerRa, PNG]);
-  await api(page, 'PATCH', `/rentals/agreements/${mixerRa}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${mixerRa}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
   await api(page, 'PATCH', `/rentals/agreements/${liftRa}/cancel`, { reason: 'Lift not needed after all', override_pin: '1234' });
 
   r = await report();

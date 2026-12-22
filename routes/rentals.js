@@ -120,6 +120,7 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       pd.first_name || ' ' || pd.last_name as pickup_driver_name,
       op.first_name || ' ' || op.last_name as operator_name,
       ise.first_name || ' ' || ise.last_name as issue_security_employee_name,
+      ime.first_name || ' ' || ime.last_name as issue_manager_name,
       rse.first_name || ' ' || rse.last_name as return_security_employee_name,
       rce.first_name || ' ' || rce.last_name as return_checkin_by_name,
       rde.first_name || ' ' || rde.last_name as return_driver_employee_name,
@@ -144,6 +145,7 @@ router.get('/agreements', requireRentalsManage, async (req, res) => {
       LEFT JOIN employees pd ON ra.pickup_driver_id = pd.id
       LEFT JOIN employees op ON ra.operator_id = op.id
       LEFT JOIN employees ise ON ra.issue_security_employee_id = ise.id
+      LEFT JOIN employees ime ON ra.issue_manager_id = ime.id
       LEFT JOIN employees rse ON ra.return_security_employee_id = rse.id
       LEFT JOIN employees rce ON ra.return_checkin_by = rce.id
       LEFT JOIN employees rde ON ra.return_driver_employee_id = rde.id
@@ -265,7 +267,7 @@ router.get('/agreements/guard-queue', requireAuth, async (req, res) => {
     if (!req.employee.is_security) return res.status(403).json({ error: 'Only security employees can view this' });
     const { rows } = await db.execute({ sql: `SELECT ra.id, ra.agreement_number, ra.status, ra.due_date, ra.returned_at, ra.checkout_datetime, ra.created_at, ra.branch_id, b.name as branch_name,
       ra.delivery_required, ra.delivery_driver_confirmed_at, ra.pickup_required,
-      ra.issue_security_employee_id, ra.issue_security_confirmed_at, ra.return_security_employee_id, ra.return_security_confirmed_at,
+      ra.issue_security_employee_id, ra.issue_security_confirmed_at, ra.issue_manager_confirmed_at, ime.first_name || ' ' || ime.last_name as issue_manager_name, ra.return_security_employee_id, ra.return_security_confirmed_at,
       ra.is_paused, ra.pickup_confirmed_at, ra.return_checkin_at, ra.return_checkin_by, ce.first_name || ' ' || ce.last_name as return_checkin_by_name,
       c.first_name || ' ' || c.last_name as customer_name,
       (SELECT GROUP_CONCAT(product_name || COALESCE(' [' || NULLIF(sku, '') || ']', '') || ' x' || quantity, ', ') FROM rental_agreement_items WHERE agreement_id = ra.id AND parent_item_id IS NULL) as item_summary,
@@ -277,6 +279,7 @@ router.get('/agreements/guard-queue', requireAuth, async (req, res) => {
            WHEN ra.status = 'active' AND ra.due_date < ${storeTodaySql()} THEN 'overdue' ELSE ra.status END as display_status
       FROM rental_agreements ra LEFT JOIN customers c ON ra.customer_id = c.id LEFT JOIN branches b ON b.id = ra.branch_id
       LEFT JOIN employees ce ON ce.id = ra.return_checkin_by
+      LEFT JOIN employees ime ON ime.id = ra.issue_manager_id
       WHERE ra.status IN ('awaiting_issue','active') OR (ra.status = 'returned' AND (ra.issue_security_employee_id = ? OR ra.return_security_employee_id = ?) AND ra.returned_at >= datetime('now', '-30 days'))
       ORDER BY ra.created_at DESC LIMIT 300`, args: [req.employee.id, req.employee.id] });
     for (const r of rows) { r.items = JSON.parse(r.items_json || '[]'); delete r.items_json; }
@@ -292,7 +295,7 @@ router.get('/agreements/driver-queue', requireAuth, async (req, res) => {
       ra.pickup_required, ra.pickup_driver_id, ra.pickup_confirmed_at, ra.pickup_customer_name, ra.pickup_address,
       ra.delivery_scheduled_start, ra.delivery_scheduled_end, ra.delivery_schedule_notes,
       ra.pickup_scheduled_start, ra.pickup_scheduled_end, ra.pickup_schedule_notes,
-      ra.issue_security_employee_id, ra.issue_security_confirmed_at,
+      ra.issue_security_employee_id, ra.issue_security_confirmed_at, ra.issue_manager_confirmed_at,
       ra.return_driver_employee_id,
       c.first_name || ' ' || c.last_name as customer_name, c.phone as customer_phone,
       c.address as customer_address, c.city as customer_city, c.state as customer_state, c.zip as customer_zip,
@@ -327,6 +330,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       pd.first_name || ' ' || pd.last_name as pickup_driver_name,
       op.first_name || ' ' || op.last_name as operator_name,
       ise.first_name || ' ' || ise.last_name as issue_security_employee_name,
+      ime.first_name || ' ' || ime.last_name as issue_manager_name,
       rse.first_name || ' ' || rse.last_name as return_security_employee_name,
       rce.first_name || ' ' || rce.last_name as return_checkin_by_name,
       rde.first_name || ' ' || rde.last_name as return_driver_employee_name,
@@ -351,6 +355,7 @@ router.get('/agreements/:id', requireRentalsManage, async (req, res) => {
       LEFT JOIN employees pd ON ra.pickup_driver_id = pd.id
       LEFT JOIN employees op ON ra.operator_id = op.id
       LEFT JOIN employees ise ON ra.issue_security_employee_id = ise.id
+      LEFT JOIN employees ime ON ra.issue_manager_id = ime.id
       LEFT JOIN employees rse ON ra.return_security_employee_id = rse.id
       LEFT JOIN employees rce ON ra.return_checkin_by = rce.id
       LEFT JOIN employees rde ON ra.return_driver_employee_id = rde.id
@@ -1064,6 +1069,7 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
     // assigns WHO does it, for whichever of those the agreement already flags
     // as required.
     let { employee_id, delivery_driver_id, operator_id, issued_at, security_employee_id, customer_name, customer_signature, security_signature } = req.body;
+    const { manager_pin, manager_signature } = req.body;
     const { rows: [agreement] } = await db.execute({ sql: 'SELECT * FROM rental_agreements WHERE id = ?', args: [req.params.id] });
     if (!agreement) return res.status(404).json({ error: 'Not found' });
     if (agreement.status !== 'awaiting_issue') return res.status(400).json({ error: `This agreement is ${agreement.status}, not awaiting issue` });
@@ -1116,6 +1122,16 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
     if (!customer_signature) return res.status(400).json({ error: 'Customer signature is required to issue this rental' });
     if (!securityAlreadyDone && !security_signature) return res.status(400).json({ error: "The security employee's signature is required to issue this rental" });
     if (!(await pendingPhotoCount(agreement.id, 'issue'))) return res.status(400).json({ error: photoRequiredError('issue'), code: 'photos_required' });
+    // The manager signs too — here with their PIN, or already on file (PATCH
+    // .../manager-signoff). A delivery the driver already signed out isn't
+    // held up for it: drivers can't take one until it's signed.
+    let manager = null;
+    if (!agreement.issue_manager_confirmed_at && !deliveringIt) {
+      if (!manager_pin) return res.status(400).json({ error: 'A manager must sign off before this rental is issued — enter the manager PIN', code: 'manager_signoff_required' });
+      const signer = await validateOverridePin(manager_pin, 'rentals_issue_authorize');
+      if (!signer) return res.status(403).json({ error: "That PIN isn't a manager who can sign off rentals", code: 'manager_pin_invalid' });
+      manager = { id: signer.id, signature: manager_signature || null };
+    }
 
     // Defaults to the moment this request is processed, but staff can back-date
     // it to when the item actually went out (e.g. it sat ready at the counter
@@ -1134,6 +1150,13 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
     if (!customerSigPath) return res.status(400).json({ error: 'Invalid customer signature image' });
     const guardSigPath = securityAlreadyDone ? agreement.issue_security_signature : await uploadSignature(security_signature, `rental-${req.params.id}-issue-guard`);
     if (!guardSigPath) return res.status(400).json({ error: 'Invalid security signature image' });
+    if (manager) {
+      try { manager.signature = await resolveApprovalSignature(db, manager.id, manager.signature); }
+      catch(e) {
+        const none = e.code === 'signature_required';
+        return res.status(e.status || 400).json({ error: none ? 'This manager has no saved signature — they need to sign in the Manager Signature box' : e.message, code: none ? 'manager_signature_required' : e.code });
+      }
+    }
     const securityConfirmedAt = securityAlreadyDone ? agreement.issue_security_confirmed_at : issuedAt.toISOString();
     const deliveryDriverId = agreement.delivery_required ? (delivery_driver_id || agreement.delivery_driver_id || null) : null;
 
@@ -1162,7 +1185,8 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
         checkout_date = ?, checkout_datetime = ?,
         issued_at = ?, issued_by = ?,
         delivery_driver_id = ?, operator_id = ?,
-        issue_security_employee_id = ?, issue_security_confirmed_at = ?, issue_customer_name = ?, issue_customer_signature = ?, issue_security_signature = ?
+        issue_security_employee_id = ?, issue_security_confirmed_at = ?, issue_customer_name = ?, issue_customer_signature = ?, issue_security_signature = ?,
+        issue_manager_id = COALESCE(?, issue_manager_id), issue_manager_signature = COALESCE(?, issue_manager_signature), issue_manager_confirmed_at = COALESCE(?, issue_manager_confirmed_at)
         WHERE id = ?`,
       args: [
         today, issuedAt.toISOString(),
@@ -1170,6 +1194,7 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
         deliveryDriverId,
         agreement.operator_required ? (operator_id || null) : null,
         securityEmployeeId, securityConfirmedAt, (customer_name || agreement.issue_customer_name || null), customerSigPath, guardSigPath,
+        manager ? manager.id : null, manager ? manager.signature : null, manager ? new Date().toISOString() : null,
         req.params.id,
       ],
     });
@@ -1200,6 +1225,26 @@ router.patch('/agreements/:id/issue', requireAnyPermission('rentals_issue', 'ren
 // `status` — a claimed-but-not-yet-signed-for delivery is still
 // 'awaiting_issue' underneath, just displayed as 'out_for_delivery' (see the
 // display_status CASE expressions below).
+// A manager signs a paid rental off to go out, ahead of the handover: as
+// themselves, with their saved signature or one drawn now (`signature`).
+// Deliveries need it before a driver takes them; a counter handover can take
+// it at the Issue screen instead (manager_pin).
+router.patch('/agreements/:id/manager-signoff', requirePermission('rentals_issue_authorize'), async (req, res) => {
+  try {
+    if (!req.employee) return res.status(403).json({ error: 'A signed-in manager has to sign' });
+    const { rows: [agreement] } = await db.execute({ sql: 'SELECT id, status, issue_manager_confirmed_at FROM rental_agreements WHERE id = ?', args: [req.params.id] });
+    if (!agreement) return res.status(404).json({ error: 'Not found' });
+    if (agreement.status !== 'awaiting_issue') return res.status(400).json({ error: `This agreement is ${agreement.status}, not awaiting issue` });
+    if (agreement.issue_manager_confirmed_at) return res.status(400).json({ error: 'A manager has already signed off on this rental' });
+    let signature;
+    try { signature = await resolveApprovalSignature(db, req.employee.id, req.body.signature); }
+    catch(e) { return res.status(e.status || 400).json({ error: e.message, code: e.code }); }
+    const at = new Date().toISOString();
+    await db.execute({ sql: 'UPDATE rental_agreements SET issue_manager_id = ?, issue_manager_signature = ?, issue_manager_confirmed_at = ? WHERE id = ? AND issue_manager_confirmed_at IS NULL', args: [req.employee.id, signature, at, agreement.id] });
+    res.json({ id: agreement.id, issue_manager_id: req.employee.id, issue_manager_confirmed_at: at });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
 router.patch('/agreements/:id/security-signoff', requirePermission('rentals_security_signoff'), async (req, res) => {
   try {
     if (!req.employee.is_security) return res.status(403).json({ error: 'Only security-flagged employees can sign off on a delivery' });
@@ -1244,6 +1289,7 @@ router.patch('/agreements/:id/claim-delivery', requirePermission('rentals_confir
     if (!agreement.delivery_required) return res.status(400).json({ error: 'This agreement does not require delivery' });
     if (agreement.status !== 'awaiting_issue') return res.status(400).json({ error: `This agreement is ${agreement.status}, not awaiting issue` });
     if (!agreement.issue_security_employee_id) return res.status(400).json({ error: 'Security must verify this item before it can go out for delivery' });
+    if (!agreement.issue_manager_confirmed_at) return res.status(400).json({ error: 'A manager must sign off on this rental before it can go out for delivery', code: 'manager_signoff_required' });
     if (agreement.delivery_driver_id && agreement.delivery_driver_id !== req.employee.id) return res.status(403).json({ error: 'This delivery has already been claimed by a different driver' });
     if (agreement.delivery_driver_confirmed_at) return res.status(400).json({ error: 'This delivery has already been claimed and signed for' });
     const sigPath = await uploadSignature(driver_signature, `rental-${req.params.id}-issue-delivery-driver`);

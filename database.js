@@ -3296,6 +3296,11 @@ async function _init() {
     'ALTER TABLE rental_pause_series ADD COLUMN customer_signature TEXT',
     'ALTER TABLE rental_pause_series ADD COLUMN customer_signed_name TEXT',
     'ALTER TABLE rental_pause_series ADD COLUMN manager_signature TEXT',
+    // Manager sign-off on issuing a rental, next to the guard's and the
+    // customer's (owner's request, 2026-12-22): rentals_issue_authorize.
+    'ALTER TABLE rental_agreements ADD COLUMN issue_manager_id INTEGER REFERENCES employees(id)',
+    'ALTER TABLE rental_agreements ADD COLUMN issue_manager_signature TEXT',
+    'ALTER TABLE rental_agreements ADD COLUMN issue_manager_confirmed_at DATETIME',
     // Dispatch schedule: when a rental's delivery / pickup is booked to
     // happen (start, optional end of the window), set from Rental Dispatch →
     // Schedule (PATCH /rentals/agreements/:id/schedule-dispatch). The driver
@@ -5077,6 +5082,9 @@ async function _init() {
       // Authorising (manager PIN) the cancellation of a paid rental, which
       // voids its checkout (2026-12-08): starts with whoever authorises pauses.
       if (!('rentals_cancel_authorize' in perms)) { perms.rentals_cancel_authorize = can(perms, 'rentals_pause'); changed = true; }
+      // Signing off a rental going out (2026-12-22): starts with whoever
+      // authorises pauses.
+      if (!('rentals_issue_authorize' in perms)) { perms.rentals_issue_authorize = can(perms, 'rentals_pause'); changed = true; }
       if (!('quotations_delete' in perms)) { perms.quotations_delete = can(perms, 'quotations_approve'); changed = true; }
       // Setting technician incentive targets (2026-11-23) starts with
       // whoever does supervisor sign-off on work orders.

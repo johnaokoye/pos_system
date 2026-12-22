@@ -277,7 +277,7 @@ Object.assign(App, {
     try { ({ approval_signature: sig, can_sign: canSign } = await this.api('GET', `/employees/${empId}/signature`)); } catch (e) { box.innerHTML = `<div style="font-size:12px;color:var(--text-muted)">${this.escapeAttr(e.message)}</div>`; return; }
     if (!document.getElementById('ef-sig-box')) return;
     if (!canSign) {
-      box.innerHTML = `<div style="font-size:12px;color:var(--text-muted)">Only employees with approval permissions (purchase orders, purchase requests, payment requests, Special Projects or commissions) keep a signature — this employee's security group has none.${sig ? ' A signature saved earlier is no longer used:' : ''}</div>
+      box.innerHTML = `<div style="font-size:12px;color:var(--text-muted)">Only employees with approval permissions (purchase orders, purchase requests, payment requests, Special Projects, commissions or rentals going out) keep a signature — this employee's security group has none.${sig ? ' A signature saved earlier is no longer used:' : ''}</div>
         ${sig ? `<div style="border:1px solid var(--border);border-radius:6px;background:#fff;padding:6px;text-align:center;margin-top:6px"><img src="${this.escapeAttr(sig)}" alt="Saved signature" style="max-height:70px;max-width:100%"></div>
         <div style="margin-top:6px"><button type="button" class="btn btn-sm btn-outline" onclick="App._removeEmployeeSignature(${empId})">Remove</button></div>` : ''}`;
       return;

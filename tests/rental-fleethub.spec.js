@@ -56,7 +56,7 @@ test('counter issue is gated by FleetHub; units come back one at a time with rea
   const a = await agreement();
   const line = a.items[0];
   await addPhoto(page, a.id, 'issue');
-  const issueBody = extra => ({ security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, ...extra });
+  const issueBody = extra => ({ manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, ...extra });
 
   // Units must be picked, and only ready ones.
   expect(await attempt(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, issueBody())).toMatch(/Pick 2 units/);
@@ -73,6 +73,7 @@ test('counter issue is gated by FleetHub; units come back one at a time with rea
   await expect(page.locator(`#ri-fleet-units select.fleet-pick >> nth=0 >> option[value="${u(4)}"]`)).toBeDisabled();
   await page.locator('#ri-security-employee').selectOption(String(guard.id));
   await drawSig(page, 'ri-guard-sig');
+  await page.fill('#ri-manager-pin', '1234');
   await drawSig(page, 'ri-customer-sig');
   await page.click('button:has-text("Issue Rental")');
   await expect(page.locator('.alert-error', { hasText: 'Pick a fleet unit' }).last()).toBeVisible();
@@ -160,7 +161,7 @@ test('delivery: security picks the units at sign-off; check-in ticks them back; 
 
   // The desk issues the delivery: the unit picked at sign-off goes out, nothing more to pick.
   await addPhoto(page, a.id, 'issue');
-  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { customer_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { manager_pin: '1234', customer_signature: SIG });
   let full = await api(page, 'GET', `/rentals/agreements/${a.id}`);
   expect(full.status).toBe('active');
   expect(full.fleet_units.map(f => [f.unit_number, f.status])).toEqual([[u(1), 'issued']]);
@@ -189,7 +190,7 @@ test('replacing a fleet unit returns the old one and checks out the new one', as
   const a = await agreement();
   const line = a.items[0].id;
   await addPhoto(page, a.id, 'issue');
-  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, fleet_units: { [line]: [u(1)] } });
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, fleet_units: { [line]: [u(1)] } });
   await api(page, 'POST', `/rentals/agreements/${a.id}/pause`, { reason: 'replacement', notes: 'Hydraulics leaking', override_pin: s.slice(-6), employee_id: guard.id });
 
   await page.evaluate(id => App.showReplaceRentalItemModal(id), a.id);
@@ -220,14 +221,14 @@ test('FleetHub down blocks only fleet equipment: a tool it never tracked still g
   await api(page, 'PATCH', `/rentals/agreements/${t.id}/checkout`, { payment_method: 'cash', amount_tendered: 1000000 });
   expect((await api(page, 'GET', `/rentals/agreements/${t.id}/fleet-units`)).issue).toEqual([]);
   await addPhoto(page, t.id, 'issue');
-  await api(page, 'PATCH', `/rentals/agreements/${t.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${t.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
   expect((await api(page, 'GET', `/rentals/agreements/${t.id}`)).status).toBe('active');
 
   // The lift stays blocked while FleetHub is down, and the message names it.
   const a = await agreement();
   await addPhoto(page, a.id, 'issue');
   expect(await attempt(page, 'GET', `/rentals/agreements/${a.id}/fleet-units`)).toMatch(new RegExp(`${sku}\\) is fleet equipment`));
-  expect(await attempt(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, fleet_units: { [a.items[0].id]: [u(1)] } })).toMatch(/fleet equipment/);
+  expect(await attempt(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG, fleet_units: { [a.items[0].id]: [u(1)] } })).toMatch(/fleet equipment/);
   await mock('/__mock/down', { down: false });
   expect((await api(page, 'GET', `/rentals/agreements/${a.id}`)).status).toBe('awaiting_issue');
 });

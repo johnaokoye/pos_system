@@ -3359,6 +3359,7 @@ Object.assign(App, {
         rentedItemsLabel = (agreement.items || []).filter(i => !i.parent_item_id).map(i => `${i.product_name} x${i.quantity}`).join(', ');
         if (agreement.issue_customer_signature) issueSignatures.push(['Customer Signature', agreement.customer_name, agreement.issue_customer_signature, agreement.issued_at]);
         if (agreement.issue_security_signature) issueSignatures.push(['Security Signature', agreement.issue_security_employee_name, agreement.issue_security_signature, agreement.issue_security_confirmed_at]);
+        if (agreement.issue_manager_signature) issueSignatures.push(['Manager Signature', agreement.issue_manager_name, agreement.issue_manager_signature, agreement.issue_manager_confirmed_at]);
         if (agreement.return_security_signature) returnSignatures.push(['Security Signature', agreement.return_security_employee_name, agreement.return_security_signature, agreement.return_security_confirmed_at]);
         if (agreement.return_driver_signature) returnSignatures.push(['Driver Signature', agreement.return_driver_employee_name, agreement.return_driver_signature, agreement.return_driver_confirmed_at]);
       } catch(e) {}
@@ -3504,7 +3505,7 @@ Object.assign(App, {
         </tr>`).join('')}</tbody>
       </table>
     </div>` : ''}
-    ${signatureBlocks.length ? this._signatureRowsHtml(issueSignatures, returnSignatures) + this._invoiceSignatureLinesHtml(issueSignatures.some(([l]) => l === 'Customer Signature')) : (tx.rental_agreement_number ? `
+    ${signatureBlocks.length ? this._signatureRowsHtml(issueSignatures, returnSignatures) + this._invoiceSignatureLinesHtml(issueSignatures.some(([l]) => l === 'Customer Signature'), issueSignatures.some(([l]) => l === 'Manager Signature')) : (tx.rental_agreement_number ? `
     <div style="display:flex;justify-content:space-between;margin-top:70px;gap:24px">
       <div style="flex:1;text-align:center"><div style="border-top:1px solid #333;padding-top:6px;font-size:11px;color:#555">Customer Signature</div></div>
       <div style="flex:1;text-align:center"><div style="border-top:1px solid #333;padding-top:6px;font-size:11px;color:#555">Rep Signature</div></div>

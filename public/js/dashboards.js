@@ -107,7 +107,7 @@ Object.assign(App, {
 
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>My Deliveries</h2></div>
-      ${this._rentalDashSection('Deliveries Ready to Claim', readyToClaim.map(a => this._rentalDashRow(a, booked(a, 'delivery'), this.can('rentals_confirm_delivery') ? `<button class="btn btn-sm btn-primary" onclick="App.showClaimDeliveryModal(${a.id})">Accept &amp; Sign for Delivery</button>` : '', this._rentalDeliveryContactHtml(a))), 'No deliveries waiting to go out.')}
+      ${this._rentalDashSection('Deliveries Ready to Claim', readyToClaim.map(a => this._rentalDashRow(a, booked(a, 'delivery'), !a.issue_manager_confirmed_at ? '<span style="font-size:12px;color:var(--text-muted)">Waiting for manager sign-off</span>' : this.can('rentals_confirm_delivery') ? `<button class="btn btn-sm btn-primary" onclick="App.showClaimDeliveryModal(${a.id})">Accept &amp; Sign for Delivery</button>` : '', this._rentalDeliveryContactHtml(a))), 'No deliveries waiting to go out.')}
       ${this._rentalDashSection('Out for Delivery — Awaiting Customer Signature', outForDelivery.map(a => this._rentalDashRow(a, booked(a, 'delivery'), this.can('rentals_confirm_delivery') ? `<button class="btn btn-sm btn-primary" onclick="App.showDeliveryCustomerSignatureModal(${a.id})">Get Customer Signature</button>` : '', this._rentalDeliveryContactHtml(a))), 'Nothing out for delivery right now.')}
       ${this._rentalDashSection('Pickups Needed', pickups.map(a => this._rentalDashRow(a, booked(a, 'pickup'), this.can('rentals_confirm_pickup') ? `<button class="btn btn-sm btn-primary" onclick="App.showConfirmPickupModal(${a.id})">Confirm Pickup</button>` : '', `<div style="font-size:12px;color:var(--text-muted)">📍 ${this._rentalPickupAddress(a) || 'No address on file'}</div>`)), 'No pickups assigned to you right now.')}
       ${this._rentalDashSection('My Recent Activity', history.map(a => this._rentalDashRow(a, `<div style="font-size:11px;color:var(--text-muted)">${a.display_status}</div>`, '', `<div style="font-size:12px;color:var(--text-muted)">📍 ${this._rentalPickupAddress(a) || 'No address on file'}</div>`, false)), 'No completed deliveries or pickups yet.')}
@@ -407,6 +407,7 @@ Object.assign(App, {
           <div id="gi-fleet-units"></div>
           ${this._rentalPhotoPickerHtml(id, 'issue')}
           ${this._sigPadHtml('gi-guard-sig', 'Guard Signature', 'required — you confirm the item(s) are clear to leave')}
+          ${this._managerSignHtml(a, 'gi')}
           <div class="form-group" style="margin-top:12px"><label>Collected By *</label><input id="gi-customer-name" placeholder="Full name" value="${this.escapeAttr(a.customer_name || '')}"></div>
           ${this._sigPadHtml('gi-customer-sig', 'Customer Signature', 'required — confirms receipt and starts the rental')}
         </div>
@@ -416,6 +417,7 @@ Object.assign(App, {
         </div>
       </div>`);
     this._sigPadInit('gi-guard-sig');
+    this._sigPadInit('gi-manager-sig');
     this._sigPadInit('gi-customer-sig');
     this._rentalPhotoLoad(id, 'issue');
     this._fleetIssuePickerLoad(id, 'gi-fleet-units');
@@ -487,6 +489,8 @@ Object.assign(App, {
   async submitGuardIssue(id) {
     if (!this._rentalPhotoReady('issue')) return;
     if (!this._sigPadHasDrawn('gi-guard-sig')) { this.alert('Your signature is required', 'error'); return; }
+    const manager = this._readManagerSign('gi');
+    if (!manager) return;
     const name = document.getElementById('gi-customer-name').value.trim();
     if (!name) { this.alert('Enter the name of the person collecting it', 'error'); return; }
     if (!this._sigPadHasDrawn('gi-customer-sig')) { this.alert('Customer signature is required', 'error'); return; }
@@ -498,6 +502,7 @@ Object.assign(App, {
         customer_name: name,
         security_signature: this._sigPadDataUrl('gi-guard-sig'),
         customer_signature: this._sigPadDataUrl('gi-customer-sig'),
+        ...manager,
       });
       this.closeModal();
       this.alert('Handed over — rental clock started');

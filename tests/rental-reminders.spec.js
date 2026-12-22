@@ -63,7 +63,7 @@ test('customers get reminder emails before and after a rental is due, once each,
       await fetch(`/api/rentals/agreements/${id}/photos`, { method: 'POST', body: fd, headers: { 'X-Pos-User': String(App.currentUser.id) } });
     }, [ag.id, PNG.toString('base64')]);
     const sig = 'data:image/png;base64,' + PNG.toString('base64');
-    await api(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { security_employee_id: guard.id, customer_signature: sig, security_signature: sig });
+    await api(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: sig, security_signature: sig });
     // Issuing today can't backdate the due date; set it after for the overdue case.
     return ag;
   }

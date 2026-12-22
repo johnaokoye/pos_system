@@ -42,7 +42,7 @@ async function setup(page) {
       fd.append('photo', new Blob([Uint8Array.from(atob(b64), c => c.charCodeAt(0))], { type: 'image/png' }), 'out.png');
       await fetch(`/api/rentals/agreements/${id}/photos`, { method: 'POST', body: fd, headers: { 'X-Pos-User': String(App.currentUser.id) } });
     }, [ag.id, PNG]);
-    await api(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+    await api(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
     return api(page, 'GET', `/rentals/agreements/${ag.id}`);
   }
   return { hold, active, me: await page.evaluate(() => App.currentUser.id) };

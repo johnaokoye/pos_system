@@ -32,7 +32,7 @@ test('rentals due back tomorrow, today and overdue raise a notice and a count; l
       await fetch(`/api/rentals/agreements/${id}/photos`, { method: 'POST', body: fd, headers: { 'X-Pos-User': String(App.currentUser.id) } });
     }, [ag.id, PNG]);
     const sig = 'data:image/png;base64,' + PNG;
-    await api(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { security_employee_id: guard.id, customer_signature: sig, security_signature: sig });
+    await api(page, 'PATCH', `/rentals/agreements/${ag.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: sig, security_signature: sig });
     return ag;
   }
   const dueTomorrow = await rental(tomorrow);

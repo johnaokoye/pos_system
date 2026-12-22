@@ -53,7 +53,7 @@ test('deposits stay out of sales; charges taken from them are sales; refunds com
     const a = await api(page, 'POST', '/rentals/agreements', { customer_id: customer.id, branch_id: branch.id, due_date: due, items: [{ product_id: item.id, quantity: 1 }] });
     const co = await api(page, 'PATCH', `/rentals/agreements/${a.id}/checkout`, { payment_method, amount_tendered: payment_method === 'cash' ? 1000000 : undefined, drawer_session_id: session.id });
     await addPhoto(page, a.id, 'issue');
-    await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+    await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
     const before = await sales();
     const full = await api(page, 'GET', `/rentals/agreements/${a.id}`);
     await addPhoto(page, a.id, 'return');
@@ -144,7 +144,7 @@ test('part store credit, the rest by bank transfer through Payables; the deposit
   const a = await api(page, 'POST', '/rentals/agreements', { customer_id: customer.id, branch_id: branch.id, due_date: due, items: [{ product_id: item.id, quantity: 1 }] });
   await api(page, 'PATCH', `/rentals/agreements/${a.id}/checkout`, { payment_method: 'credit_card' });
   await addPhoto(page, a.id, 'issue');
-  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
+  await api(page, 'PATCH', `/rentals/agreements/${a.id}/issue`, { manager_pin: '1234', security_employee_id: guard.id, customer_signature: SIG, security_signature: SIG });
   let held = await api(page, 'GET', '/transactions/rental-deposits-held');
   const out = held.deposits.find(d => d.agreement_id === a.id);
   expect(out).toMatchObject({ state: 'out', customer_id: customer.id, checkout_transaction_id: (await api(page, 'GET', `/rentals/agreements/${a.id}`)).checkout_transaction_id });
