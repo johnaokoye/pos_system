@@ -89,6 +89,8 @@ Object.assign(App, {
   // save the server also copies their branch/drawer access, commission plans
   // and sales targets. Name and login credentials are never copied.
   async showEmployeeForm(id, copyFromId) {
+    // Someone else's password needs Edit Employees (routes/employees.js canSetPassword).
+    const pwLocked = !!id && Number(id) !== Number(this.currentUser.id) && !this.can('employees_edit');
     const [empList, secGroups, branches, skills] = await Promise.all([
       this.api('GET', '/employees'),
       this.api('GET', '/security-groups'),
@@ -131,8 +133,8 @@ Object.assign(App, {
           <div style="border-top:1px solid var(--border);margin:8px 0 12px;padding-top:12px">
             <div style="font-size:12px;font-weight:600;color:var(--text-muted);text-transform:uppercase;letter-spacing:.5px;margin-bottom:8px">Login Credentials</div>
             <div class="input-row">
-              <div class="form-group"><label>Login Password</label><input type="password" id="ef-password" placeholder="${id ? 'Leave blank to keep' : 'Set login password'}"></div>
-              <div class="form-group"><label>Confirm Password</label><input type="password" id="ef-password2" placeholder="Confirm password"></div>
+              <div class="form-group"><label>Login Password</label><input type="password" id="ef-password" placeholder="${pwLocked ? 'Needs Edit Employees' : id ? 'Leave blank to keep' : 'Set login password'}" ${pwLocked ? 'disabled' : ''}></div>
+              <div class="form-group"><label>Confirm Password</label><input type="password" id="ef-password2" placeholder="Confirm password" ${pwLocked ? 'disabled' : ''}></div>
             </div>
             <div class="form-group" style="margin-top:4px">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:normal">

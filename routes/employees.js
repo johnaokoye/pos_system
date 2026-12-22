@@ -4,7 +4,7 @@ const bcrypt = require('bcryptjs');
 const { db } = require('../database');
 const { createSession, destroySession, setSessionCookie, clearSessionCookie, readCookie } = require('../lib/sessionAuth');
 const { logActivity, clientIp } = require('../lib/sessionActivity');
-const { requireAuth, requirePermission, requireAnyPermission, canSignApprovals } = require('../lib/permissions');
+const { can, requireAuth, requirePermission, requireAnyPermission, canSignApprovals } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 const { uploadSignature } = require('../lib/signatures');
 const { staffSettings, staffStatus, staffReport } = require('../lib/staffPurchases');
@@ -240,13 +240,13 @@ router.post('/', requirePermission('employees'), async (req, res) => {
   }
 });
 
-// Requires a valid session — closes the previous gap where this endpoint
-// accepted completely unauthenticated password resets for any employee id.
-// The frontend's change-password modal only collects a new password (no old
-// password field), so this doesn't re-verify the old one; a self-only /
-// employees_edit-gated restriction is folded into the broader per-route
-// permission rollout for this file rather than added ad hoc here.
+// Your own password, or anyone's with employees_edit (owner's rule,
+// 2026-12-22). The change-password window only collects a new password, so the
+// old one isn't re-verified. PUT /:id applies the same rule to its password.
+const canSetPassword = (req, id) => !!req.apiKey || Number(id) === Number(req.employee.id) || can(req.employee.permissions, 'employees_edit');
+const PASSWORD_REFUSED = 'You can only change your own password. Changing someone else\'s needs the Edit Employees permission.';
 router.put('/:id/change-password', requireAuth, async (req, res) => {
+  if (!canSetPassword(req, req.params.id)) return res.status(403).json({ error: PASSWORD_REFUSED });
   const { password } = req.body;
   if (!password) return res.status(400).json({ error: 'Password is required' });
   try {
@@ -261,6 +261,7 @@ router.put('/:id/change-password', requireAuth, async (req, res) => {
 // Same reasoning as POST / above — matches the "Edit" button's actual gate.
 router.put('/:id', requirePermission('employees'), async (req, res) => {
   const { first_name, last_name, username, pin, password, must_change_password, active, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids } = req.body;
+  if (password && !canSetPassword(req, req.params.id)) return res.status(403).json({ error: PASSWORD_REFUSED });
   if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
   try {
     // The edit form omits `password` entirely when left blank ("leave blank

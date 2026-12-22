@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures.js';
+import { request } from '@playwright/test';
 
 // Employees screen: search by name / username / employee #, and filter by
 // security group, default branch and status — together.
@@ -154,4 +155,41 @@ test('an employee with no security group gets the Home page and nothing else', a
   await expect(p.locator('#home-no-group')).toHaveCount(0);
   expect(await status('GET', '/products?limit=1')).toBe(200);
   await ctx.close();
+});
+
+// Owner's rule (2026-12-22): your own password, or anyone's with Edit Employees.
+test("only Edit Employees can change someone else's password", async ({ page }) => {
+  const s = `${Date.now()}`;
+  const baseURL = new URL(page.url()).origin;
+  const mk = async (tag, permissions) => {
+    const g = await api(page, 'POST', '/security-groups', { name: `${tag} ${s}`, permissions });
+    const body = { first_name: tag, last_name: `Pw ${s}`, username: `${tag}${s}`.toLowerCase(), active: 1, must_change_password: 0, default_branch_id: 1, security_group_id: g.id };
+    return { ...body, id: (await api(page, 'POST', '/employees', { ...body, pin: s.slice(-6), password: 'pw-123456' })).id };
+  };
+  const signIn = async (who, password) => {
+    const ctx = await request.newContext({ baseURL });
+    return { ctx, ok: (await ctx.post('/api/employees/login', { data: { username: who.username, password } })).ok() };
+  };
+  const target = await mk('Target', { pos: true });
+  const cashier = await mk('Till', { pos: true });
+  const payroll = await mk('Payroll', { employees: true, employees_edit: false, employees_salaries: true });
+  const editor = await mk('Editor', { employees: true, employees_edit: true });
+  const put = async (ctx, url, data) => (await ctx.put(`/api/employees/${url}`, { data })).status();
+  const row = ({ id, ...body }) => body;
+
+  const c = (await signIn(cashier, 'pw-123456')).ctx;
+  expect(await put(c, `${target.id}/change-password`, { password: 'stolen-1' })).toBe(403);
+  expect(await put(c, '1/change-password', { password: 'stolen-1' })).toBe(403);
+  const pr = (await signIn(payroll, 'pw-123456')).ctx;
+  expect(await put(pr, `${target.id}/change-password`, { password: 'stolen-1' })).toBe(403);
+  expect(await put(pr, `${target.id}`, { ...row(target), password: 'stolen-1' })).toBe(403);
+  expect((await signIn(target, 'pw-123456')).ok).toBe(true); // unchanged
+
+  expect(await put(c, `${cashier.id}/change-password`, { password: 'my-own-2' })).toBe(200);
+  expect((await signIn(cashier, 'my-own-2')).ok).toBe(true);
+  const e = (await signIn(editor, 'pw-123456')).ctx;
+  expect(await put(e, `${target.id}/change-password`, { password: 'reset-3' })).toBe(200);
+  expect((await signIn(target, 'reset-3')).ok).toBe(true);
+  expect(await put(e, `${target.id}`, { ...row(target), password: 'reset-4' })).toBe(200);
+  expect((await signIn(target, 'reset-4')).ok).toBe(true);
 });
