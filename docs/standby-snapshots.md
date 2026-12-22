@@ -28,27 +28,48 @@ stack folder: Portainer → Stacks → the POS stack. Or, on the host, run
 `docker inspect <app container> | grep -A1 '"Source"'` and look for the folder that
 holds `data` and `uploads`.
 
-## 2. Production: a user the standby can log in as
-
-On the production host:
-
-```sh
-sudo adduser --disabled-password --gecos '' backupuser
-# backupuser needs read access to the stack's data/backups and uploads folders:
-sudo setfacl -R -m u:backupuser:rX  /path/to/prod/stack/data/backups /path/to/prod/stack/uploads
-sudo setfacl -R -d -m u:backupuser:rX /path/to/prod/stack/data/backups /path/to/prod/stack/uploads
-```
-
-(`setfacl` comes from the `acl` package: `sudo apt install acl`.)
-
-## 3. Standby: SSH key
+## 2. Standby: SSH key
 
 On the standby, as the user that will run cron:
 
 ```sh
+sudo apt install -y rsync sqlite3
 ssh-keygen -t ed25519 -f ~/.ssh/pos_pull -N ''
-ssh-copy-id -i ~/.ssh/pos_pull.pub backupuser@PROD_HOST
-ssh -i ~/.ssh/pos_pull backupuser@PROD_HOST ls /path/to/prod/stack/data/backups   # should list pos-*.db
+cat ~/.ssh/pos_pull.pub       # copy this line for step 3
+```
+
+## 3. Production: a user the standby can log in as
+
+On the production host. `backupuser` has no password, so `ssh-copy-id` can't be used:
+its key is put in place here instead. Fill in the first two lines:
+
+```sh
+STACK=/path/to/prod/stack        # the folder holding data/ and uploads/
+KEY='paste the ssh-ed25519 line from step 2'
+
+sudo apt install -y acl rsync
+sudo adduser --disabled-password --gecos '' backupuser
+sudo install -d -m 700 -o backupuser -g backupuser /home/backupuser/.ssh
+echo "$KEY" | sudo tee /home/backupuser/.ssh/authorized_keys >/dev/null
+sudo chown backupuser: /home/backupuser/.ssh/authorized_keys
+sudo chmod 600 /home/backupuser/.ssh/authorized_keys
+
+# Read access to the backups and uploads (and files added later), plus
+# permission to pass through the folders above them
+for d in "$STACK/data/backups" "$STACK/uploads"; do
+  sudo setfacl -R -m u:backupuser:rX "$d"
+  sudo setfacl -R -d -m u:backupuser:rX "$d"
+  p=$(dirname "$d")
+  while [ "$p" != / ]; do sudo setfacl -m u:backupuser:x "$p"; p=$(dirname "$p"); done
+done
+```
+
+`data/backups` only exists once the first backup has been made (**Back up now**).
+
+Then test it from the standby. It should list the `pos-*.db` files:
+
+```sh
+ssh -i ~/.ssh/pos_pull backupuser@PROD_HOST ls /path/to/prod/stack/data/backups
 ```
 
 ## 4. Standby: the pull script
@@ -82,10 +103,12 @@ sudo mkdir -p /srv/pos-snapshots && sudo chown "$USER" /srv/pos-snapshots
 
 ## 5. Standby: run it from cron
 
-`crontab -e`, then run it 10 minutes after each backup slot:
+"Every few hours" backups run that long after the previous one, not at fixed clock times,
+so pull every 30 minutes. A run with nothing new is quick, and `flock` skips a run while
+the last one is still going. `crontab -e`, then add:
 
 ```
-10 */2 * * * /usr/local/bin/pos-pull.sh >> $HOME/pos-pull.log 2>&1
+*/30 * * * * flock -n /tmp/pos-pull.lock /usr/local/bin/pos-pull.sh >> $HOME/pos-pull.log 2>&1
 ```
 
 Check `~/pos-pull.log` from time to time. Every run should end with `ok: latest …`
