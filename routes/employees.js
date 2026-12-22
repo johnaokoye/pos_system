@@ -205,6 +205,14 @@ function employeeEmailError(body) {
 async function saveEmployeeEmail(id, value) {
   await db.execute({ sql: 'UPDATE employees SET email = ? WHERE id = ?', args: [String(value || '').trim() || null, id] });
 }
+// A username already in use (active or not) says whose it is: the employee is
+// often there but inactive, so hidden by the list's Active filter.
+async function saveEmployeeError(e, username) {
+  if (!/UNIQUE constraint failed: employees\.username/.test(e.message)) return e.message;
+  const { rows: [x] } = await db.execute({ sql: 'SELECT employee_number, first_name, last_name, active FROM employees WHERE username = ?', args: [username] });
+  if (!x) return `The username "${username}" is already in use — choose another`;
+  return `The username "${username}" already belongs to ${x.first_name} ${x.last_name} (${x.employee_number}${Number(x.active) ? '' : ', inactive'}). ${Number(x.active) ? 'Edit that employee, or choose another username.' : 'Set the status filter to Inactive to find and reactivate them, or choose another username.'}`;
+}
 
 router.post('/', requirePermission('employees'), async (req, res) => {
   const { first_name, last_name, username, pin, password, must_change_password, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids, copy_from_id, copy_options } = req.body;
@@ -228,7 +236,7 @@ router.post('/', requirePermission('employees'), async (req, res) => {
     const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [newId] });
     res.status(201).json(emp);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(400).json({ error: await saveEmployeeError(e, username) });
   }
 });
 
@@ -284,7 +292,7 @@ router.put('/:id', requirePermission('employees'), async (req, res) => {
     const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [req.params.id] });
     res.json(emp);
   } catch (e) {
-    res.status(400).json({ error: e.message });
+    res.status(400).json({ error: await saveEmployeeError(e, username) });
   }
 });
 

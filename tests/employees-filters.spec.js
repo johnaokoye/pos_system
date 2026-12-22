@@ -97,3 +97,13 @@ test('Staff Purchases is a tile under Accounts with a searchable, filterable lis
   await expect(rows).toHaveCount(2);
   await expect(rows.first()).toContainText(branches[0].name);
 });
+
+test('a username already in use names the employee who has it', async ({ page }) => {
+  const s = `${Date.now()}`;
+  const body = { first_name: 'Taken', last_name: `Name ${s}`, username: `taken${s}`, pin: s.slice(-6) };
+  const save = (m, u, d) => page.evaluate(([m, u, d]) => App.api(m, u, d).then(r => r, e => ({ error: e.message })), [m, u, d]);
+  const emp = await save('POST', '/employees', body);
+  expect((await save('POST', '/employees', body)).error).toContain(`already belongs to Taken Name ${s} (${emp.employee_number})`);
+  await save('PUT', `/employees/${emp.id}`, { ...body, active: 0 });
+  expect((await save('POST', '/employees', body)).error).toMatch(/inactive\)\. Set the status filter to Inactive/);
+});
