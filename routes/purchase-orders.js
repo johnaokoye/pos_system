@@ -8,7 +8,7 @@ const { syncToBranch } = require('../lib/stockLots');
 const { addOwnedLot } = require('../lib/stockLots');
 const { checkConsignmentReceive, logOwnedReceipt, ownedReceiptsFor } = require('../lib/consignmentOwnedReceipts');
 const { upload, saveAttachment, sendAttachment, removeFile } = require('../lib/poAttachments');
-const { FORWARD_STATUSES, refreshForwardStatus, forwardingDetail, forwardingRoutes, inTx, log: logForwarding } = require('../lib/poForwarding');
+const { FORWARD_STATUSES, refreshForwardStatus, forwardingDetail, forwardingRoutes, forwarderUpdates, inTx, log: logForwarding } = require('../lib/poForwarding');
 const { requirePermission, can } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 const { autoBills, createBill, dueDateFor, today, PAID_SQL, round2 } = require('../lib/payables');
@@ -73,6 +73,10 @@ async function supplierPricedProblems(poId) {
   return problems;
 }
 const supplierPricedError = (problems, action) => `Before this fuel/supplier-priced PO can be ${action}: ${problems.join(' and ')}`;
+
+router.get('/forwarder-updates', async (req, res) => {
+  try { res.json(await forwarderUpdates()); } catch(e) { res.status(500).json({ error: e.message }); }
+});
 
 // Who a PO can be assigned to for buying / shipping: suppliers with a login.
 router.get('/forwarders', async (req, res) => {

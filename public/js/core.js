@@ -323,6 +323,7 @@ const App = {
     this._startPayablesInbox();
     this._startRentalReturnsInbox();
     this._startCrmInbox();
+    this._startForwarderInbox();
     this._resumeDownloadAfterLogin();
   },
 
@@ -855,6 +856,7 @@ const App = {
     this._paintShopUseBadges();
     this._paintRentalReturnBadges();
     this._paintCrmBadges();
+    this._paintForwarderBadges();
 
     if (showReports) this.loadWarehouseHubReports();
   },
@@ -945,6 +947,7 @@ const App = {
     this._stopPayablesInbox();
     this._stopRentalReturnsInbox();
     this._stopCrmInbox();
+    this._stopForwarderInbox();
     if (this._loggingOut) return;
     this._loggingOut = true;
     try { await this.api('POST', '/employees/logout'); } catch (e) {} finally { this._loggingOut = false; }
@@ -1030,6 +1033,7 @@ const App = {
         this._stopPayablesInbox();
         this._stopRentalReturnsInbox();
         this._stopCrmInbox();
+        this._stopForwarderInbox();
         this.currentUser = null;
         this.showLoginScreen();
         if (json.code === 'session_user_mismatch') {

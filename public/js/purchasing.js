@@ -266,7 +266,7 @@ Object.assign(App, {
                 <td>${po.expected_date ? this.fmtDate(po.expected_date) : '-'}</td>
                 <td class="fw-600">${this._fmtPO(po.total, po)}</td>
                 <td><span class="badge-pill ${statusColor[po.status]||'badge-info'}">${po.status}</span></td>
-                <td>${po.freight_status !== 'pending' || po.forwarder_id ? `${this._fwdBadge(po.freight_status)}${po.forwarder_name ? `<div style="font-size:11px;color:var(--text-muted)">${this.escapeAttr(po.forwarder_name)}</div>` : ''}` : '<span style="color:var(--text-muted)">-</span>'}</td>
+                <td>${this._fwdUnopened(po.id) ? '<span class="badge-pill badge-warning" data-fwd-new title="The freight forwarder changed this since you last opened it">New update</span> ' : ''}${po.freight_status !== 'pending' || po.forwarder_id ? `${this._fwdBadge(po.freight_status)}${po.forwarder_name ? `<div style="font-size:11px;color:var(--text-muted)">${this.escapeAttr(po.forwarder_name)}</div>` : ''}` : '<span style="color:var(--text-muted)">-</span>'}</td>
                 <td style="color:var(--text-muted)">${this.fmtDate(po.created_at)}</td>
                 <td>
                   <button class="btn btn-sm btn-secondary" onclick="App.viewPO(${po.id})">View</button>
@@ -1932,6 +1932,7 @@ Object.assign(App, {
       </div>`);
     this._viewingPOId = po.id;
     this._viewingPO = po;
+    this._fwdMarkOpened(po.id, fwd);
   },
 
   // A received PO line with no product_id never touched stock (see

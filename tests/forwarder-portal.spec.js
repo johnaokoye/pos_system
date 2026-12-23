@@ -192,3 +192,52 @@ test('staff can mark a PO themselves; a line closed short settles its status', a
   // A supplier login can't also be the one signed in here.
   expect(await err(page, 'PUT', '/employees/1', { first_name: 'System', last_name: 'Admin', username: 'admin', portal_supplier_id: store.id })).toContain('your own login');
 });
+
+test('purchasing is told when the forwarder updates a PO, once they have finished', async ({ page, browser }) => {
+  const s = `${Date.now()}`;
+  const { agent, mkPo } = await setup(page, s);
+  const po = await mkPo(agent.id);
+  const mk = (u, extra) => api(page, 'POST', '/employees', { first_name: u, last_name: s, username: `${u}${s}`, pin: s.slice(-6), password: 'pw-123456', ...extra });
+  await mk('gil', { portal_supplier_id: agent.id });
+  // Earlier tests' updates count as opened; only this PO's are looked at.
+  const settle = () => page.evaluate(async () => {
+    const all = await App.api('GET', '/purchase-orders/forwarder-updates'), ids = Object.fromEntries(all.map(u => [u.po_id, u.last_id]));
+    App._fwdSaveSeen({ n: ids, o: { ...ids } }); await App._pollForwarderUpdates(); document.getElementById('notify-stack')?.remove();
+  });
+  await settle();
+  const badge = page.locator('.nav-item[data-section="purchasing-hub"] .fwd-inbox'), card = page.locator('.notify-card', { hasText: po.po_number });
+  await expect(badge).toHaveCount(0);
+
+  // Staff's own change: nothing.
+  await api(page, 'POST', `/purchase-orders/${po.id}/forwarding/status`, { status: 'outstanding' });
+  await page.evaluate(() => { App._fwdQuietMs = 0; return App._pollForwarderUpdates(); });
+  await expect(badge).toHaveCount(0);
+
+  const { ctx, p } = await signIn(browser, page, `gil${s}`);
+  expect(await p.evaluate(async () => (await fetch('/api/purchase-orders/forwarder-updates')).status)).toBe(403);
+  await api(p, 'POST', `/forwarder/orders/${po.id}/status`, { status: 'purchased' });
+  await api(p, 'POST', `/forwarder/orders/${po.id}/entries`, { kind: 'freight', amount: 12.5, payee: '<img src=x onerror=window.__xss=1>' });
+  // Still busy on it: counted, not announced.
+  await page.evaluate(() => { App._fwdQuietMs = 120000; return App._pollForwarderUpdates(); });
+  await expect(badge).toHaveText('1');
+  await expect(card).toHaveCount(0);
+  // Finished: one notice with both changes, and only once.
+  await page.evaluate(() => { App._fwdQuietMs = 0; return App._pollForwarderUpdates(); });
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('Purchased');
+  await expect(card).toContainText('freight charge, USD 12.50');
+  expect(await page.evaluate(() => window.__xss)).toBeUndefined();
+  await page.evaluate(() => App._pollForwarderUpdates());
+  await expect(card).toHaveCount(1);
+  // Marked in the list; opening the PO clears it.
+  await page.evaluate(() => App.showSection('purchasing'));
+  await expect(page.locator('#po-list tr', { hasText: po.po_number }).locator('[data-fwd-new]')).toBeVisible();
+  await card.getByRole('button', { name: 'Open PO' }).click();
+  await expect(page.locator('.modal-title').first()).toContainText(po.po_number);
+  await expect(badge).toHaveCount(0);
+  await ctx.close();
+
+  // Someone without Purchasing isn't told.
+  const cashier = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Cashier');
+  expect(await page.evaluate(perms => { const was = App.currentUser.permissions; App.currentUser.permissions = typeof perms === 'string' ? JSON.parse(perms) : perms; App._startForwarderInbox(); const on = !!App._fwdInboxTimer && App.can('purchasing'); App.currentUser.permissions = was; return on; }, cashier.permissions)).toBe(false);
+});

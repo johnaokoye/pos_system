@@ -315,6 +315,91 @@ Object.assign(App, {
     await this._fwdKeepTyped(() => this._fwdDo('DELETE', `/attachments/${id}`, undefined, 'Document removed'));
   },
 
+  // ── Staff: told when the forwarder updates a PO ─────────────
+  // Everyone with Purchasing (owner, 2026-12-24). Polled each minute; a PO is
+  // announced once the forwarder has left it alone for a bit, so a run of saves
+  // is one notice. Per user in this browser: the last change announced (n) and
+  // the last one there when they opened the PO (o), which clears the count.
+  _fwdQuietMs: 2 * 60 * 1000,
+
+  _startForwarderInbox() {
+    clearInterval(this._fwdInboxTimer);
+    this._fwdUpdates = [];
+    if (this._isPortalUser() || !this.can('purchasing')) return this._paintForwarderBadges();
+    this._pollForwarderUpdates();
+    this._fwdInboxTimer = setInterval(() => this._pollForwarderUpdates(), 60000);
+  },
+  _stopForwarderInbox() {
+    clearInterval(this._fwdInboxTimer);
+    this._fwdInboxTimer = null;
+    this._fwdUpdates = [];
+    this._paintForwarderBadges();
+  },
+
+  _fwdSeen() {
+    try { const s = JSON.parse(localStorage.getItem(`fwdUpdatesSeen:${this.currentUser?.id}`)); if (s?.n && s?.o) return s; } catch {}
+    return { n: {}, o: {} };
+  },
+  _fwdSaveSeen(s) { try { localStorage.setItem(`fwdUpdatesSeen:${this.currentUser.id}`, JSON.stringify(s)); } catch {} },
+  _fwdUnopened(poId) {
+    const u = (this._fwdUpdates || []).find(x => x.po_id === poId);
+    return !!u && u.last_id > (this._fwdSeen().o[poId] || 0);
+  },
+  _fwdMarkOpened(poId, d) {
+    const last = d?.history?.[0]?.id;
+    if (!last) return;
+    const s = this._fwdSeen();
+    s.n[poId] = s.o[poId] = last;
+    this._fwdSaveSeen(s);
+    this._paintForwarderBadges();
+  },
+
+  async _pollForwarderUpdates() {
+    if (!this.currentUser || !this.can('purchasing')) return;
+    const me = this.currentUser.id;
+    let updates;
+    try { updates = await this.api('GET', '/purchase-orders/forwarder-updates'); } catch { return; }
+    if (this.currentUser?.id !== me) return;
+    this._fwdUpdates = updates;
+    const seen = this._fwdSeen(), esc = v => this.escapeAttr(v);
+    const fresh = updates.filter(u => u.last_id > (seen.n[u.po_id] || 0) && Date.now() - this._toDate(u.last_at) >= this._fwdQuietMs);
+    if (fresh.length > 2) {
+      this._notify({
+        title: `🚚 ${fresh.length} POs updated by the freight forwarder`,
+        body: fresh.slice(0, 6).map(u => `<strong>${esc(u.po_number)}</strong> · ${esc(this._fwdStatusLabel[u.freight_status])} · ${esc(u.forwarder_name)}`).join('<br>') + (fresh.length > 6 ? `<br>and ${fresh.length - 6} more` : ''),
+        actions: [{ label: 'Open Purchase Orders', primary: true, run: () => { this._purchasingTab = 'orders'; this.showSection('purchasing'); } }],
+      });
+    } else {
+      for (const u of fresh) {
+        const news = u.changes.filter(c => c.id > (seen.n[u.po_id] || 0));
+        this._notify({
+          title: `🚚 ${esc(u.po_number)} updated by ${esc(u.forwarder_name)}`,
+          body: `Now <strong>${esc(this._fwdStatusLabel[u.freight_status])}</strong><div style="margin-top:4px;font-size:12px;overflow-wrap:anywhere">${news.slice(0, 4).map(c => esc(c.detail.length > 140 ? `${c.detail.slice(0, 140)}…` : c.detail)).join('<br>')}${news.length > 4 ? `<br>and ${news.length - 4} more changes` : ''}</div>`,
+          actions: [{ label: 'Open PO', primary: true, run: () => this.viewPO(u.po_id) }],
+        });
+      }
+    }
+    // Forget POs with nothing recent, so this doesn't grow.
+    const keep = m => Object.fromEntries(updates.filter(u => m[u.po_id]).map(u => [u.po_id, m[u.po_id]]));
+    const next = { n: keep(seen.n), o: keep(seen.o) };
+    for (const u of fresh) next.n[u.po_id] = u.last_id;
+    this._fwdSaveSeen(next);
+    this._paintForwarderBadges();
+  },
+
+  // POs with an update not opened yet, on the Purchasing menu item and tile.
+  _paintForwarderBadges() {
+    const n = this.currentUser ? (this._fwdUpdates || []).filter(u => this._fwdUnopened(u.po_id)).length : 0;
+    for (const el of [document.querySelector('.nav-item[data-section="purchasing-hub"]'), document.querySelector('.hub-tile[data-section="purchasing"]')]) {
+      if (!el) continue;
+      let pill = el.querySelector('.count-pill.fwd-inbox');
+      if (!n) { pill?.remove(); continue; }
+      if (!pill) { pill = document.createElement('span'); pill.className = 'count-pill fwd-inbox'; el.appendChild(pill); }
+      pill.textContent = n > 99 ? '99+' : n;
+      pill.title = `${n} PO${n === 1 ? '' : 's'} updated by the freight forwarder`;
+    }
+  },
+
   // ── Staff: the panel on the PO view ─────────────────────────
   _fwdPanelHtml(po, d, forwarders) {
     if (!d) return '';
