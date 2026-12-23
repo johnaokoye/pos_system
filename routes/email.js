@@ -3862,6 +3862,39 @@ async function sendRentalReminderEmail({ agreement: a, items, kind, daysOverdue 
   });
 }
 
+// To Payables: rental deposit refunds to request by bank transfer
+// (lib/refundDueEmails.js). Amounts are in the base currency.
+async function sendRefundsDueEmail({ to, refunds }) {
+  const s = await getSettings();
+  await refreshStoreTz();
+  const transporter = createTransporter(s);
+  const store = s.store_name || 'Our Store';
+  const one = refunds.length === 1 ? refunds[0] : null;
+  const total = refunds.reduce((t, d) => t + d.remaining, 0);
+  const th = (t, right) => `<th style="text-align:${right ? 'right' : 'left'};padding:6px 8px;border-bottom:2px solid #ddd">${t}</th>`;
+  const td = (t, right) => `<td style="text-align:${right ? 'right' : 'left'};padding:6px 8px;border-bottom:1px solid #eee;vertical-align:top">${t}</td>`;
+  const rows = refunds.map(d => `<tr>
+    ${td(`<strong>${esc(d.agreement_number)}</strong>${d.branch_name ? `<br><span style="color:#777;font-size:12px">${esc(d.branch_name)}</span>` : ''}`)}
+    ${td(`${esc(d.customer_name || '—')}${[d.customer_number, d.customer_phone].filter(Boolean).length ? `<br><span style="color:#777;font-size:12px">${[d.customer_number, d.customer_phone].filter(Boolean).map(esc).join(' · ')}</span>` : ''}${d.last_request_number ? `<br><span style="color:#b91c1c;font-size:12px">Request ${esc(d.last_request_number)} was ${esc(d.last_request_status)} — a new one is needed</span>` : ''}`)}
+    ${td(d.returned_at ? esc(fmtDate(d.returned_at)) : '—')}
+    ${td(`<strong>${fmtBase(d.remaining)}</strong>${d.store_credit > 0 ? `<br><span style="color:#777;font-size:12px">after ${fmtBase(d.store_credit)} store credit</span>` : ''}`, true)}</tr>`).join('');
+  await transporter.sendMail({
+    from: `"${s.email_from_name || store}" <${s.email_smtp_user || s.store_email || ''}>`,
+    to,
+    subject: one ? `Rental deposit refund to request: ${one.agreement_number} ${one.customer_name || ''} ${fmtBase(one.remaining)}`.replace(/\s+/g, ' ')
+      : `${refunds.length} rental deposit refunds to request`,
+    html: `<div style="font-family:Arial,sans-serif;max-width:640px;margin:0 auto;color:#1a1a1a;font-size:14px;line-height:1.5">
+      <div style="background:${BRAND.green};border-bottom:5px solid ${BRAND.yellow};color:#fff;padding:16px 20px;font-weight:900;font-size:16px">${esc(store)} — Payables</div>
+      <div style="padding:20px">
+        <p>${one ? 'A returned rental\'s deposit has' : 'These returned rentals\' deposits have'} to be refunded by bank transfer, and no refund request has been raised yet.</p>
+        <table style="border-collapse:collapse;width:100%;margin:12px 0;font-size:14px"><thead><tr>${th('Rental')}${th('Customer')}${th('Returned')}${th('To transfer', true)}</tr></thead><tbody>${rows}</tbody>
+          ${one ? '' : `<tfoot><tr><td colspan="3" style="padding:8px;font-weight:700">Total</td><td style="padding:8px;text-align:right;font-weight:700">${fmtBase(total)}</td></tr></tfoot>`}</table>
+        <p>Confirm with the customer that they don't want store credit instead, get their bank details, then raise the request in the POS: <strong>Accounts Payable → Customer Refunds → Raise Request</strong>.</p>
+      </div>
+    </div>`,
+  });
+}
+
 // CRM: a lead was assigned to a salesperson (lib/crmFollowUps.js). `lead`
 // carries the salesperson's sp_first/sp_email and assigned_by_name.
 async function sendLeadAssignedEmail(lead) {
@@ -3914,3 +3947,4 @@ module.exports = router;
 module.exports.sendRentalApplicationEmail = sendRentalApplicationEmail;
 module.exports.sendRentalReminderEmail = sendRentalReminderEmail;
 module.exports.sendLeadAssignedEmail = sendLeadAssignedEmail;
+module.exports.sendRefundsDueEmail = sendRefundsDueEmail;

@@ -180,6 +180,9 @@ Object.assign(App, {
                 <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:500"><input type="checkbox" id="s-smtp-secure" ${s.email_smtp_secure==='true'?'checked':''} style="width:auto">Use TLS (port 465)</label>
               </div>
             </div>
+            <div class="form-group"><label>Email Payables about deposit refunds to request</label>
+              <div style="display:flex;gap:8px"><input id="s-refund-email" type="text" value="${this.escapeAttr(s.payables_refund_email||'')}" placeholder="e.g. payables@yourstore.com — several can be separated by commas" style="flex:1">${this.can('settings') ? '<button type="button" class="btn btn-secondary" onclick="App._emailRefundsDueNow()">Send now</button>' : ''}</div>
+              <small style="color:var(--text-muted)">Emailed within 5 minutes when a returned rental's deposit has to be refunded by bank transfer. The first email lists everything outstanding. Blank turns it off — leave it blank on a test copy.</small></div>
             <div style="display:flex;gap:8px">
               <button class="btn btn-primary" onclick="App.saveSettings()">Save Settings</button>
               <button class="btn btn-secondary" onclick="App.testSmtp()">Test Connection</button>
@@ -770,7 +773,7 @@ Object.assign(App, {
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
-  _SETTINGS_FORM_IDS: ['s-name', 's-addr', 's-phone', 's-email', 's-drawer-email', 's-footer', 's-tax', 's-currency', 's-loyalty', 's-lowstock', 's-max-discount', 's-layaway-deposit', 's-layaway-markup', 's-closed-return-by', 's-store-tz', 's-public-holidays', 's-layaway-fee-type', 's-layaway-fee-value', 's-smtp-host', 's-smtp-port', 's-smtp-user', 's-smtp-pass', 's-smtp-name', 's-smtp-secure'],
+  _SETTINGS_FORM_IDS: ['s-name', 's-addr', 's-phone', 's-email', 's-drawer-email', 's-refund-email', 's-footer', 's-tax', 's-currency', 's-loyalty', 's-lowstock', 's-max-discount', 's-layaway-deposit', 's-layaway-markup', 's-closed-return-by', 's-store-tz', 's-public-holidays', 's-layaway-fee-type', 's-layaway-fee-value', 's-smtp-host', 's-smtp-port', 's-smtp-user', 's-smtp-pass', 's-smtp-name', 's-smtp-secure'],
 
   // Runs the rental reminder pass now (same rules as the half-hourly one,
   // without the 8am / switched-on checks).
@@ -804,6 +807,7 @@ Object.assign(App, {
       store_address: document.getElementById('s-addr').value,
       store_phone: document.getElementById('s-phone').value,
       store_email: document.getElementById('s-email').value,
+      ...(document.getElementById('s-refund-email') ? { payables_refund_email: document.getElementById('s-refund-email').value.trim() } : {}),
       ...(document.getElementById('s-drawer-email') ? { drawer_report_email: document.getElementById('s-drawer-email').value.trim() } : {}),
       receipt_footer: document.getElementById('s-footer').value,
       tax_rate: document.getElementById('s-tax').value,
@@ -841,12 +845,23 @@ Object.assign(App, {
       alt_currencies: JSON.stringify(this.altCurrencies || []),
     };
     const badHoliday = data.public_holidays.split('\n').find(l => !/^\d{4}-\d{2}-\d{2}\b/.test(l));
+    const badRefundEmail = (data.payables_refund_email || '').split(/[,;]/).map(e => e.trim()).find(e => e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+    if (badRefundEmail) { this.alert(`"${badRefundEmail}" isn't a valid email address for deposit refunds`, 'error'); return; }
     if (badHoliday) { this.alert(`Public holiday line "${badHoliday}" needs to start with a date like 2026-12-25`, 'error'); return; }
     try {
       await this.api('PUT', '/settings', data);
       this._settingsDirty = false;
       await this.loadSettings();
       this.alert('Settings saved');
+    } catch (e) { this.alert(e.message, 'error'); }
+  },
+
+  // Uses the saved address and SMTP login, so save first.
+  async _emailRefundsDueNow() {
+    if (this._settingsDirty) return this.alert('Save the settings first', 'warning');
+    try {
+      const r = await this.api('POST', '/payables/customer-refunds/email-due');
+      this.alert(r.skipped === 'disabled' ? 'Enter an address and save first' : r.sent ? `${r.sent} refund${r.sent === 1 ? '' : 's'} emailed to ${r.to}` : 'Nothing new to email', r.sent ? 'success' : 'warning');
     } catch (e) { this.alert(e.message, 'error'); }
   },
 

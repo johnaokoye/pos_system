@@ -234,6 +234,17 @@ setInterval(async () => {
   } catch (e) { console.error('[rental-reminders]', e.message); }
 }, 30 * 60000);
 
+// Rental deposit refunds Payables has to request by bank transfer, emailed to
+// settings.payables_refund_email (blank = off); lib/refundDueEmails.js.
+setInterval(async () => {
+  try {
+    await ensureReady();
+    const r = await require('./lib/refundDueEmails').runRefundDueEmails(db);
+    if (r.sent) console.log(`[refund-due] emailed ${r.sent} refund(s)`);
+    if (r.error) console.error(`[refund-due] email failed: ${r.error}`);
+  } catch (e) { console.error('[refund-due]', e.message); }
+}, 5 * 60000);
+
 // Rental overdue detection — "overdue" is only ever computed live at read
 // time (see rental_agreements' display_status in routes/rentals.js), so
 // this is the one place that turns "due_date has passed" into a one-time

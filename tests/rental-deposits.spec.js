@@ -1,5 +1,6 @@
 import { test, expect, refundsDueRoute } from './fixtures.js';
 import { request } from '@playwright/test';
+import { fakeSmtp } from './support/fake-smtp.js';
 
 // Rental deposits aren't sales (lib/rentalDeposits.js, owner's rule
 // 2026-12-01): the checkout counts only the rental fees, charges taken from the
@@ -177,6 +178,24 @@ test('part store credit, the rest by bank transfer through Payables; the deposit
   expect(owed).toMatchObject({ remaining: rest, store_credit: credit, checkout_transaction_id: back.checkout_transaction_id });
   expect(await attempt(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: 'Bank Renter' })).toMatch(/bank/);
 
+  // Emailed to the Payables address once (off while it's blank).
+  const smtp = await fakeSmtp();
+  const oldSettings = await api(page, 'GET', '/settings');
+  const mailed = () => smtp.mails.filter(m => m.body.includes(a.agreement_number));
+  expect(await api(page, 'POST', '/payables/customer-refunds/email-due')).toMatchObject({ skipped: 'disabled' });
+  await page.evaluate(() => App.showSection('settings'));
+  await expect(page.locator('#s-refund-email')).toBeAttached();
+  await api(page, 'PUT', '/settings', { payables_refund_email: `pay${s}@example.com, second${s}@example.com`, email_smtp_host: '', email_smtp_user: '' });
+  expect(await attempt(page, 'POST', '/payables/customer-refunds/email-due')).toMatch(/SMTP not configured/);
+  await api(page, 'PUT', '/settings', { email_smtp_host: '127.0.0.1', email_smtp_port: String(smtp.port), email_smtp_secure: 'false' });
+  expect((await api(page, 'POST', '/payables/customer-refunds/email-due')).sent).toBeGreaterThan(0);
+  expect(mailed()).toHaveLength(1);
+  expect(mailed()[0].to).toEqual([`pay${s}@example.com`, `second${s}@example.com`]);
+  expect(mailed()[0].body).toContain(`Bank Renter ${s}`);
+  expect(mailed()[0].body).toContain(rest.toLocaleString('en-US', { minimumFractionDigits: 2 }));
+  await api(page, 'POST', '/payables/customer-refunds/email-due');
+  expect(mailed()).toHaveLength(1);
+
   // Whoever raises requests is told once, with the form a click away; the
   // badge counts it. A cancelled request announces it again.
   const card = page.locator('#notify-stack .notify-card', { hasText: a.agreement_number });
@@ -206,6 +225,11 @@ test('part store credit, the rest by bank transfer through Payables; the deposit
   await api(page, 'POST', `/payables/customer-refunds/${first.id}/cancel`, { reason: 'Wrong account' });
   await poll();
   await expect(card).toContainText(`${first.request_number} was cancelled`);
+  await api(page, 'POST', '/payables/customer-refunds/email-due');
+  expect(mailed()).toHaveLength(2);
+  expect(mailed()[1].body).toContain(`${first.request_number} was cancelled`);
+  await api(page, 'PUT', '/settings', { payables_refund_email: '', email_smtp_host: oldSettings.email_smtp_host || '', email_smtp_port: oldSettings.email_smtp_port || '', email_smtp_user: oldSettings.email_smtp_user || '', email_smtp_secure: oldSettings.email_smtp_secure || '' });
+  smtp.close();
   // Someone who can't raise requests isn't told.
   await page.evaluate(() => {
     document.getElementById('notify-stack')?.remove();

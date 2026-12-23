@@ -347,6 +347,18 @@ async function _init() {
       sent_day TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )` },
+    // Deposit refunds Payables was emailed about (lib/refundDueEmails.js):
+    // after_request_id = the request that fell through before it, 0 = none.
+    { sql: `CREATE TABLE IF NOT EXISTS refund_due_emails (
+      agreement_id INTEGER NOT NULL REFERENCES rental_agreements(id),
+      after_request_id INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL,
+      sent_to TEXT,
+      error TEXT,
+      attempts INTEGER NOT NULL DEFAULT 1,
+      last_attempt_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (agreement_id, after_request_id)
+    )` },
     // FleetHub units (lib/fleethub.js): which physical unit went out on each
     // rental line. status out (checked out in FleetHub at a delivery's
     // security sign-off, not yet issued) → issued → returned, or cancelled

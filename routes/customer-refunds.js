@@ -18,7 +18,8 @@ const { requirePermission, requireAnyPermission, can } = require('../lib/permiss
 const { nextNumber } = require('../lib/nextNumber');
 const { resolveApprovalSignature } = require('../lib/signatures');
 const { storeToday } = require('../lib/storeTime');
-const { depositRefundState, refundMethodFor, checkoutCashOnlySql } = require('../lib/rentalDeposits');
+const { depositRefundState } = require('../lib/rentalDeposits');
+const { dueRefunds, runRefundDueEmails } = require('../lib/refundDueEmails');
 
 const canView = requireAnyPermission('payables', 'payables_approve');
 const LIVE = "('submitted', 'approved')";
@@ -63,37 +64,18 @@ function refundProblem(st, { requestId } = {}) {
 }
 
 // Refunds owed by bank transfer that have no live request yet. Also polled
-// every minute for whoever raises requests (App._notifyRefundsDue):
-// last_request_* is the latest rejected / cancelled request, so a refund that
-// comes back needing a new one is announced again.
+// every minute for whoever raises requests (App._notifyRefundsDue).
 router.get('/due', canView, async (req, res) => {
+  try { res.json(await dueRefunds(db)); }
+  catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Emails Payables the refunds not emailed yet, now (Settings → Email).
+router.post('/email-due', requirePermission('settings'), async (req, res) => {
   try {
-    const { rows } = await db.execute({ sql: `SELECT ra.id AS agreement_id, ra.agreement_number, ra.customer_id, ra.deposit_total, ra.returned_at,
-        COALESCE(ra.credit_note_amount, 0) AS store_credit, se.total AS settlement_total,
-        TRIM(COALESCE(NULLIF(c.business_name, ''), COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))) AS customer_name,
-        c.customer_number, c.phone AS customer_phone, b.name AS branch_name,
-        ra.checkout_transaction_id, co.transaction_number AS checkout_transaction_number, co.payment_method AS checkout_payment_method,
-        ${checkoutCashOnlySql('co')} AS cash_only,
-        lr.id AS last_request_id, lr.request_number AS last_request_number, lr.status AS last_request_status
-      FROM rental_agreements ra
-      JOIN transactions se ON se.id = ra.settlement_transaction_id
-      LEFT JOIN transactions co ON co.id = ra.checkout_transaction_id
-      LEFT JOIN customers c ON c.id = ra.customer_id
-      LEFT JOIN branches b ON b.id = ra.branch_id
-      LEFT JOIN customer_refund_requests lr ON lr.id = (SELECT MAX(x.id) FROM customer_refund_requests x WHERE x.rental_agreement_id = ra.id)
-      WHERE ra.status = 'returned' AND se.total < 0 AND COALESCE(co.payment_method, '') != 'credit'
-        AND (ra.deposit_return_method IS NULL OR ra.deposit_return_method = 'not_applicable')
-        AND NOT EXISTS (SELECT 1 FROM customer_refund_requests x WHERE x.rental_agreement_id = ra.id AND x.status IN ${LIVE})
-      ORDER BY ra.returned_at, ra.id`, args: [] });
-    const out = [];
-    for (const a of rows) {
-      const remaining = Math.max(0, r2(-a.settlement_total - a.store_credit));
-      if (!(remaining > 0)) continue;
-      const rule = refundMethodFor({ cashOnly: !!a.cash_only, amount: remaining });
-      if (rule.method !== 'bank_transfer') continue;
-      out.push({ ...a, refund_due: r2(-a.settlement_total), remaining, reason: rule.reason });
-    }
-    res.json(out);
+    const r = await runRefundDueEmails(db, { force: true });
+    if (r.error) return res.status(502).json({ error: `The email wasn't sent: ${r.error}` });
+    res.json(r);
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 

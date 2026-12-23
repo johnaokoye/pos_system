@@ -126,7 +126,7 @@ Cloudinary. Save it as `standby-cleanup.sql`:
 UPDATE settings SET value = '' WHERE key IN (
   'woo_url', 'woo_consumer_key', 'woo_consumer_secret',
   'email_smtp_host', 'email_smtp_user', 'email_smtp_pass',
-  'backup_copy_dir',
+  'backup_copy_dir', 'payables_refund_email',
   'cloudinary_cloud_name', 'cloudinary_api_key', 'cloudinary_api_secret');
 UPDATE settings SET value = '0' WHERE key IN ('woo_sync_interval', 'rental_reminders_enabled');
 ```

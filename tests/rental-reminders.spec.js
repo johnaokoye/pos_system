@@ -1,5 +1,5 @@
 import { test, expect } from './fixtures.js';
-import net from 'net';
+import { fakeSmtp } from './support/fake-smtp.js';
 
 // Rental reminder emails (lib/rentalReminders.js): day before, due day,
 // overdue — once each per due date, only for rentals due since they were
@@ -7,39 +7,6 @@ import net from 'net';
 // catches the mail.
 const api = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d), [method, url, data]);
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
-
-function fakeSmtp() {
-  const mails = [];
-  const server = net.createServer(sock => {
-    let data = false, buf = '', cur = null;
-    sock.write('220 test ESMTP\r\n');
-    sock.on('data', chunk => {
-      buf += chunk.toString('utf8');
-      let i;
-      while (true) {
-        if (data) {
-          i = buf.indexOf('\r\n.\r\n');
-          if (i < 0) return;
-          // Quoted-printable decoded, so phrases aren't split by soft line breaks.
-          cur.body = Buffer.from(buf.slice(0, i).replace(/=\r\n/g, '').replace(/=([0-9A-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString('utf8'); buf = buf.slice(i + 5); data = false;
-          mails.push(cur); sock.write('250 OK\r\n');
-          continue;
-        }
-        i = buf.indexOf('\r\n');
-        if (i < 0) return;
-        const line = buf.slice(0, i); buf = buf.slice(i + 2);
-        const cmd = line.slice(0, 4).toUpperCase();
-        if (cmd === 'EHLO' || cmd === 'HELO') sock.write('250 test\r\n');
-        else if (cmd === 'MAIL') { cur = { to: [] }; sock.write('250 OK\r\n'); }
-        else if (cmd === 'RCPT') { cur.to.push(line.replace(/.*<|>.*/g, '')); sock.write('250 OK\r\n'); }
-        else if (cmd === 'DATA') { data = true; sock.write('354 go\r\n'); }
-        else if (cmd === 'QUIT') { sock.end('221 bye\r\n'); return; }
-        else sock.write('250 OK\r\n');
-      }
-    });
-  });
-  return new Promise(r => server.listen(0, '127.0.0.1', () => r({ mails, port: server.address().port, close: () => server.close() })));
-}
 
 test('customers get reminder emails before and after a rental is due, once each, with a tracking link', async ({ page }) => {
   const smtp = await fakeSmtp();
