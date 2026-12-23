@@ -403,7 +403,10 @@ const App = {
   // (GET /payables/payment-requests/bills-due: next 7 days or overdue, not
   // already covered by a request) go to whoever raises requests or pays —
   // a notice per bill per stage (due soon → due today → overdue), several at
-  // once as one summary; overdue + due today add to the count.
+  // once as one summary; overdue + due today add to the count. Rental deposit
+  // refunds owed by bank transfer with no request yet (GET
+  // /payables/customer-refunds/due) go to whoever raises requests
+  // (_notifyRefundsDue in customer-refunds.js) and add to the count.
   _apWatches() { return this.can('payables_approve') || this.can('payables_payments') || this.can('payables_requests'); },
 
   _startPayablesInbox() {
@@ -421,6 +424,7 @@ const App = {
     this._apInboxTimer = null;
     this._apInboxCount = 0;
     this._apBillsDue = 0;
+    this._apRefundsDue = 0;
     this._paintPayablesBadges();
   },
 
@@ -445,9 +449,11 @@ const App = {
     const refunds = reqs ? await this.api('GET', '/payables/customer-refunds/inbox').catch(() => ({ count: 0, requests: [] })) : { count: 0, requests: [] };
     const billsDue = this.can('payables_requests') || this.can('payables_payments')
       ? await this.api('GET', '/payables/payment-requests/bills-due').catch(() => null) : null;
+    const refundsDue = this.can('payables_requests') ? await this.api('GET', '/payables/customer-refunds/due').catch(() => null) : [];
     if (!this.currentUser) return;
+    if (refundsDue) { this._apRefundsDue = refundsDue.length; this._notifyRefundsDue(refundsDue); }
     this._apBillsDue = billsDue ? billsDue.overdue + billsDue.today : 0;
-    this._apInboxCount = inbox.count + (refunds.count || 0) + this._apBillsDue;
+    this._apInboxCount = inbox.count + (refunds.count || 0) + this._apBillsDue + (this._apRefundsDue || 0);
     if (billsDue) this._notifyBillsDue(billsDue);
     for (const r of refunds.requests || []) {
       const seenKey = `crr:${r.id}:${r.stage}`;
@@ -549,8 +555,8 @@ const App = {
       if (!n) { pill?.remove(); continue; }
       if (!pill) { pill = document.createElement('span'); pill.className = 'count-pill ap-inbox'; el.appendChild(pill); }
       pill.textContent = n > 99 ? '99+' : n;
-      const bills = this._apBillsDue || 0, reqs = n - bills;
-      pill.title = [reqs ? `${reqs} payment request${reqs === 1 ? '' : 's'} waiting on you (to approve or pay)` : '', bills ? `${bills} vendor bill${bills === 1 ? '' : 's'} overdue or due today` : ''].filter(Boolean).join(' · ');
+      const bills = this._apBillsDue || 0, owed = this._apRefundsDue || 0, reqs = n - bills - owed;
+      pill.title = [reqs ? `${reqs} payment request${reqs === 1 ? '' : 's'} waiting on you (to approve or pay)` : '', bills ? `${bills} vendor bill${bills === 1 ? '' : 's'} overdue or due today` : '', owed ? `${owed} rental deposit refund${owed === 1 ? '' : 's'} to request` : ''].filter(Boolean).join(' · ');
     }
   },
 

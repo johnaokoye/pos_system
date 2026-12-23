@@ -1,4 +1,4 @@
-import { test, expect } from './fixtures.js';
+import { test, expect, refundsDueRoute } from './fixtures.js';
 import { request } from '@playwright/test';
 
 // Rental deposits aren't sales (lib/rentalDeposits.js, owner's rule
@@ -10,6 +10,9 @@ import { request } from '@playwright/test';
 // expected cash — only on a cash / debit card deposit, J$10,000 or less;
 // everything else by bank transfer through a Payables customer refund
 // request.
+// The shared login answers the refunds-to-request list empty; this file reads the real one.
+test.beforeEach(async ({ page }) => { await page.unroute(refundsDueRoute); });
+
 const api = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d), [method, url, data]);
 const attempt = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d).then(() => 'accepted', e => e.message), [method, url, data]);
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -173,6 +176,46 @@ test('part store credit, the rest by bank transfer through Payables; the deposit
   const owed = (await api(page, 'GET', '/payables/customer-refunds/due')).find(d => d.agreement_id === a.id);
   expect(owed).toMatchObject({ remaining: rest, store_credit: credit, checkout_transaction_id: back.checkout_transaction_id });
   expect(await attempt(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: 'Bank Renter' })).toMatch(/bank/);
+
+  // Whoever raises requests is told once, with the form a click away; the
+  // badge counts it. A cancelled request announces it again.
+  const card = page.locator('#notify-stack .notify-card', { hasText: a.agreement_number });
+  const poll = () => page.evaluate(() => App._pollPayablesInbox());
+  await page.evaluate(async id => {
+    const others = (await App.api('GET', '/payables/customer-refunds/due')).filter(d => d.agreement_id !== id);
+    localStorage.setItem(`apRefundsSeen:${App.currentUser.id}`, JSON.stringify(others.map(d => `${d.agreement_id}:${d.last_request_id || 0}`)));
+    document.getElementById('notify-stack')?.remove();
+  }, a.id);
+  await poll();
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText(`Bank Renter ${s}`);
+  await expect(card).toContainText(await page.evaluate(n => App.fmt(n), rest));
+  const counted = await page.evaluate(() => App._apRefundsDue);
+  expect(counted).toBeGreaterThan(0);
+  await expect(page.locator('.nav-item[data-section="accounts-hub"] .ap-inbox')).toHaveAttribute('title', /rental deposit refunds? to request/);
+  await poll();
+  await expect(card).toHaveCount(1);
+  await card.getByRole('button', { name: 'Raise Request' }).click();
+  await expect(page.locator('#crr-payee')).toHaveValue(`Bank Renter ${s}`);
+  await expect(card).toHaveCount(0);
+  await page.fill('#crr-bank', 'JN');
+  await page.fill('#crr-account', '555');
+  await page.click('#crr-save');
+  await expect.poll(() => page.evaluate(() => App._apRefundsDue)).toBe(counted - 1);
+  const first = (await api(page, 'GET', '/payables/customer-refunds?status=submitted')).find(r => r.rental_agreement_id === a.id);
+  await api(page, 'POST', `/payables/customer-refunds/${first.id}/cancel`, { reason: 'Wrong account' });
+  await poll();
+  await expect(card).toContainText(`${first.request_number} was cancelled`);
+  // Someone who can't raise requests isn't told.
+  await page.evaluate(() => {
+    document.getElementById('notify-stack')?.remove();
+    localStorage.removeItem(`apRefundsSeen:${App.currentUser.id}`);
+    window._can = App.can; App.can = k => k !== 'payables_requests' && window._can.call(App, k);
+  });
+  await poll();
+  await expect(card).toHaveCount(0);
+  await page.evaluate(() => { App.can = window._can; });
+
   const req = await api(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: `Bank Renter ${s}`, bank_name: 'NCB', account_number: '123456789', account_type: 'savings' });
   expect(req).toMatchObject({ status: 'submitted', amount: rest, customer_id: customer.id, agreement_number: a.agreement_number });
   expect(await attempt(page, 'POST', '/payables/customer-refunds', { rental_agreement_id: a.id, payee_name: 'x', bank_name: 'x', account_number: '1' })).toMatch(/already open/);

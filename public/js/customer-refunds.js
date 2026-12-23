@@ -55,6 +55,48 @@ Object.assign(App, {
         </tr>`).join('')}</tbody></table></div>` : '<div class="empty-state"><p>No requests.</p></div>'}`;
   },
 
+  // A returned rental's deposit has to be refunded by bank transfer and no
+  // request is open for it: one notice per refund (again if its request is
+  // rejected or cancelled), several at once as one summary. Announced ones are
+  // remembered per user in this browser, only while they're still owed.
+  _notifyRefundsDue(due) {
+    const seenKey = `apRefundsSeen:${this.currentUser.id}`;
+    let seen;
+    try { seen = new Set(JSON.parse(localStorage.getItem(seenKey) || '[]')); } catch { seen = new Set(); }
+    const key = d => `${d.agreement_id}:${d.last_request_id || 0}`;
+    const fresh = due.filter(d => !seen.has(key(d)));
+    if (fresh.length > 2) {
+      this._notify({
+        title: `💵 ${fresh.length} rental deposit refunds to request`,
+        body: `${this.fmt(fresh.reduce((t, d) => t + d.remaining, 0))} owed to customers by bank transfer, no request yet`
+          + `<div style="margin-top:6px;font-size:12px">${fresh.slice(0, 6).map(d => `<strong>${this.escapeAttr(d.customer_name || '—')}</strong> · ${this.escapeAttr(d.agreement_number)} · ${this.fmt(d.remaining)}`).join('<br>')}${fresh.length > 6 ? `<br>…and ${fresh.length - 6} more` : ''}</div>`,
+        actions: [{ label: 'Open Customer Refunds', primary: true, run: () => this._openCustRefunds() }],
+      });
+    } else {
+      for (const d of fresh) {
+        this._notify({
+          title: `💵 Rental deposit refund to request — ${this.escapeAttr(d.agreement_number)}`,
+          body: `<strong>${this.escapeAttr(d.customer_name || '—')}</strong> · ${this.fmt(d.remaining)} by bank transfer`
+            + `<div style="color:var(--text-muted)">${d.returned_at ? `Returned ${this.fmtDate(d.returned_at)}` : 'Returned'}${d.branch_name ? ` · ${this.escapeAttr(d.branch_name)}` : ''}</div>`
+            + (d.last_request_number ? `<div>Request ${this.escapeAttr(d.last_request_number)} was ${this.escapeAttr(d.last_request_status)} — a new one is needed</div>` : ''),
+          actions: [{ label: 'Raise Request', primary: true, run: () => this._openCustRefunds(d.agreement_id) }],
+        });
+      }
+    }
+    try { localStorage.setItem(seenKey, JSON.stringify(due.map(key))); } catch {}
+  },
+
+  // The Customer Refunds tab, with the request form open for one rental.
+  async _openCustRefunds(agreementId) {
+    this._apTab = 'cust-refunds';
+    await this.showSection('payables');
+    if (!agreementId) return;
+    try { this._crrDue = await this.api('GET', '/payables/customer-refunds/due'); } catch (e) { return this.alert(e.message, 'error'); }
+    const i = this._crrDue.findIndex(d => d.agreement_id === agreementId);
+    if (i < 0) return this.alert('This refund no longer needs a request — one was raised, or it was taken as store credit', 'warning');
+    this.showCustRefundForm(i);
+  },
+
   showCustRefundForm(i) {
     const d = (this._crrDue || [])[i];
     if (!d) return;
@@ -94,6 +136,7 @@ Object.assign(App, {
       this.closeModal();
       this.alert(`Request ${r.request_number} submitted for approval`, 'success');
       this._renderApCustRefunds();
+      this._pollPayablesInbox(); // the waiting count
     } catch (e) { if (btn) btn.disabled = false; this.alert(e.message, 'error'); }
   },
 
