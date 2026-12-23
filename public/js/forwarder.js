@@ -316,7 +316,7 @@ Object.assign(App, {
   },
 
   // ── Staff: told when the forwarder updates a PO ─────────────
-  // Everyone with Purchasing (owner, 2026-12-24). Polled each minute; a PO is
+  // Everyone with Purchasing (owner, 2026-12-23). Polled each minute; a PO is
   // announced once the forwarder has left it alone for a bit, so a run of saves
   // is one notice. Per user in this browser: the last change announced (n) and
   // the last one there when they opened the PO (o), which clears the count.
