@@ -216,7 +216,7 @@ const App = {
     const u = this.currentUser;
     if (!u) return;
     let sig = null, canSign = false;
-    try { ({ approval_signature: sig, can_sign: canSign } = await this.api('GET', '/employees/me/signature')); } catch (e) {}
+    if (!this._isPortalUser()) try { ({ approval_signature: sig, can_sign: canSign } = await this.api('GET', '/employees/me/signature')); } catch (e) {}
     const branches = (u.branches || []).map(b => this.escapeAttr(b.name)).join(', ');
     // Only approvers keep a signature; anyone who lost approval rights can still remove an old one.
     const sigSection = canSign ? `
@@ -309,7 +309,8 @@ const App = {
     // Everyone starts on Home; drivers/guards on their own purpose-built
     // view — neither role needs more than their rental checkpoint queue.
     let firstSection;
-    if (!this._hasSecurityGroup()) firstSection = 'home';
+    if (this._isPortalUser()) firstSection = 'forwarder-orders';
+    else if (!this._hasSecurityGroup()) firstSection = 'home';
     else if (this.currentUser.is_driver) firstSection = 'driver-dashboard';
     else if (this.currentUser.is_security) firstSection = 'guard-dashboard';
     else firstSection = 'home';
@@ -777,7 +778,7 @@ const App = {
   buildBreadcrumb(name, currentTitle) {
     const homeIcon = `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>`;
     const homeLink = `<a href="#" class="breadcrumb-link" onclick="event.preventDefault();App.showSection('home')">${homeIcon}Home</a>`;
-    if (name === 'dashboard' || name === 'home') return `<span class="breadcrumb-current">${currentTitle}</span>`;
+    if (name === 'dashboard' || name === 'home' || name === 'forwarder-orders') return `<span class="breadcrumb-current">${currentTitle}</span>`;
     const sep = `<span class="breadcrumb-sep">›</span>`;
     const parts = [homeLink];
     if (this._hubGroups[name]) {
@@ -904,14 +905,15 @@ const App = {
 
   // No security group = the Home page only (the server refuses the rest:
   // homeOnlyWithoutGroup in lib/permissions.js).
-  _hasSecurityGroup() { return !!this.currentUser?.security_group_name; },
+  _hasSecurityGroup() { return !!this.currentUser?.security_group_name && !this._isPortalUser(); },
 
   applyNavPermissions() {
     // Flag-based, not permission-based — these two are shown purely off the
     // employee's is_driver/is_security attribute (Employees → edit), same
     // idea as those flags filtering the delivery/security dropdowns
     // elsewhere. Someone with no security group gets Home only.
-    const grouped = this._hasSecurityGroup();
+    const grouped = this._hasSecurityGroup(), portal = this._isPortalUser();
+    document.getElementById('nav-manual').style.display = portal ? 'none' : '';
     const driverEl = document.querySelector('.nav-item[data-section="driver-dashboard"]');
     if (driverEl) driverEl.style.display = this.currentUser.is_driver && grouped ? '' : 'none';
     const guardEl = document.querySelector('.nav-item[data-section="guard-dashboard"]');
@@ -920,6 +922,8 @@ const App = {
     document.querySelectorAll('.nav-item[data-section]').forEach(el => {
       const s = el.dataset.section;
       if (s === 'driver-dashboard' || s === 'guard-dashboard') return;
+      // A supplier / freight forwarder login has its own page only.
+      if (portal || s === 'forwarder-orders') { el.style.display = portal && s === 'forwarder-orders' ? '' : 'none'; return; }
       // Home is open to everyone (it's also where users without the
       // Dashboard land); the Dashboard item follows its permission below.
       if (s === 'home') { el.style.display = ''; return; }
@@ -956,6 +960,8 @@ const App = {
   },
 
   async showSection(name) {
+    if (this._isPortalUser()) name = 'forwarder-orders';
+    else if (name === 'forwarder-orders') return;
     // Users without the Dashboard get the Home page wherever the app would
     // send them to it (POS Exit, the Home breadcrumb, the sidebar item).
     if (name === 'dashboard' && this.currentUser && !this.can('dashboard')) name = 'home';
@@ -963,7 +969,7 @@ const App = {
       if (!confirm('You have unsaved changes in Settings. Leave without saving them?')) return;
       this._settingsDirty = false;
     }
-    const sectionAllowed = name === 'home' ? true : (name === 'staff-purchases' || name === 'gift-me') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver && this._hasSecurityGroup() : name === 'guard-dashboard' ? !!this.currentUser?.is_security && this._hasSecurityGroup() : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
+    const sectionAllowed = name === 'home' || name === 'forwarder-orders' ? true : (name === 'staff-purchases' || name === 'gift-me') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver && this._hasSecurityGroup() : name === 'guard-dashboard' ? !!this.currentUser?.is_security && this._hasSecurityGroup() : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
     if (this.currentUser && !sectionAllowed) return;
     this.section = name;
     this._reportSection(name);
@@ -975,7 +981,7 @@ const App = {
       const hub = this._hubGroups[ds];
       el.classList.toggle('active', ds === name || !!(hub && hub.children.some(c => c.section === name)));
     });
-    const titles = { home: 'Home', dashboard: 'Dashboard', 'driver-dashboard': 'My Deliveries', 'guard-dashboard': 'My Verifications', pos: 'Point of Sale', inventory: 'Retail Inventory Management', services: 'Services & Non-Inventory Items', rentals: 'Rentals', 'rental-items': 'Rental Items', 'work-orders': 'Work Orders', 'wo-schedule': 'Technician Schedule', dispatch: 'Dispatch', 'rental-dispatch': 'Rental Dispatch', 'transfer-dispatch': 'Branch Transfer Dispatch', 'rental-deposits': 'Rental Deposits & Credit Notes', 'purchase-requests': 'Purchase Requests', layaway: 'Layaway', customers: 'Customers', transactions: 'Transactions', 'online-orders': 'Online Orders', reports: 'Reports & Analytics', employees: 'Employees', settings: 'Settings', suppliers: 'Suppliers', purchasing: 'Purchasing', quotations: 'Quotations', 'special-projects': 'Special Projects', 'special-orders': 'Special Orders', accounts: 'Accounts Receivable', 'staff-purchases': 'Staff Purchases', 'gift-me': 'Gift Me', payables: 'Accounts Payable', 'shop-use': 'Shop Use', consignment: 'Consignment', branches: 'Branch Management', security: 'Security Groups', 'user-sessions': 'Active Sessions', assessment: 'Training Assessment', transfers: 'Branch Transfers', crm: 'CRM & Sales', commissions: 'Commission Tracking', warehouse: 'Warehouse Management', shipping: 'Shipping', 'cycle-counts': 'Cycle Counts', drawers: 'Cash Drawers', promotions: 'Promotions', 'discount-cards': 'Discount Cards', 'cash-back-cards': 'Cash Back Cards', 'purchasing-hub': 'Purchasing', 'sales-hub': 'Sales', 'accounts-hub': 'Accounts', 'warehouse-hub': 'Warehouse', 'admin-hub': 'Admin', 'reports-hub': 'Reports', 'reports-marketing': 'Marketing Reports', 'reports-sales': 'Sales Reports', 'reports-accounts': 'Accounts Reports', 'reports-purchasing': 'Purchasing Reports', 'reports-inventory': 'Inventory Reports' };
+    const titles = { home: 'Home', 'forwarder-orders': 'Purchase Orders', dashboard: 'Dashboard', 'driver-dashboard': 'My Deliveries', 'guard-dashboard': 'My Verifications', pos: 'Point of Sale', inventory: 'Retail Inventory Management', services: 'Services & Non-Inventory Items', rentals: 'Rentals', 'rental-items': 'Rental Items', 'work-orders': 'Work Orders', 'wo-schedule': 'Technician Schedule', dispatch: 'Dispatch', 'rental-dispatch': 'Rental Dispatch', 'transfer-dispatch': 'Branch Transfer Dispatch', 'rental-deposits': 'Rental Deposits & Credit Notes', 'purchase-requests': 'Purchase Requests', layaway: 'Layaway', customers: 'Customers', transactions: 'Transactions', 'online-orders': 'Online Orders', reports: 'Reports & Analytics', employees: 'Employees', settings: 'Settings', suppliers: 'Suppliers', purchasing: 'Purchasing', quotations: 'Quotations', 'special-projects': 'Special Projects', 'special-orders': 'Special Orders', accounts: 'Accounts Receivable', 'staff-purchases': 'Staff Purchases', 'gift-me': 'Gift Me', payables: 'Accounts Payable', 'shop-use': 'Shop Use', consignment: 'Consignment', branches: 'Branch Management', security: 'Security Groups', 'user-sessions': 'Active Sessions', assessment: 'Training Assessment', transfers: 'Branch Transfers', crm: 'CRM & Sales', commissions: 'Commission Tracking', warehouse: 'Warehouse Management', shipping: 'Shipping', 'cycle-counts': 'Cycle Counts', drawers: 'Cash Drawers', promotions: 'Promotions', 'discount-cards': 'Discount Cards', 'cash-back-cards': 'Cash Back Cards', 'purchasing-hub': 'Purchasing', 'sales-hub': 'Sales', 'accounts-hub': 'Accounts', 'warehouse-hub': 'Warehouse', 'admin-hub': 'Admin', 'reports-hub': 'Reports', 'reports-marketing': 'Marketing Reports', 'reports-sales': 'Sales Reports', 'reports-accounts': 'Accounts Reports', 'reports-purchasing': 'Purchasing Reports', 'reports-inventory': 'Inventory Reports' };
     document.getElementById('topbar-title').innerHTML = this.buildBreadcrumb(name, titles[name] || name);
     const content = document.getElementById('content');
     content.style.padding = name === 'pos' ? '0' : '20px';
@@ -985,7 +991,7 @@ const App = {
     // `body.pos-kiosk` CSS) — removed so staff can navigate away without
     // using the in-page Exit button first. The content-area sizing above
     // still gives POS its own full-height layout within the remaining space.
-    const renders = { home: () => this.renderHome(), dashboard: () => this.renderDashboard(), 'driver-dashboard': () => this.renderDriverDashboard(), 'guard-dashboard': () => this.renderGuardDashboard(), pos: () => this.renderPOS(), inventory: () => this.renderInventory(), services: () => this.renderServices(), rentals: () => this.renderRentals(), 'rental-items': () => this.renderRentalItems(), 'work-orders': () => this.renderWorkOrders(), 'wo-schedule': () => this.renderWOSchedule(), dispatch: () => this.renderHub('dispatch'), 'rental-dispatch': () => this.renderRentalDispatch(), 'transfer-dispatch': () => this.renderTransferDispatch(), 'rental-deposits': () => this.renderRentalDeposits(), 'purchase-requests': () => this.renderPurchasing('requests'), layaway: () => this.renderLayaway(), customers: () => this.renderCustomers(), transactions: () => this.renderTransactions(), 'online-orders': () => this.renderOnlineOrders(), reports: () => this.renderReports(), employees: () => this.renderEmployees(), settings: () => this.renderSettings(), suppliers: () => this.renderSuppliers(), purchasing: () => this.renderPurchasing(), quotations: () => this.renderQuotations(), 'special-projects': () => this.renderSpecialProjects(), 'special-orders': () => this.renderSpecialOrders(), accounts: () => this.renderAccounts(), 'staff-purchases': () => this.renderStaffPurchases(), 'gift-me': () => this.renderGiftMe(), payables: () => this.renderPayables(), 'shop-use': () => this.renderShopUse(), consignment: () => this.renderConsignment(), branches: () => this.renderBranches(), security: () => this.renderSecurity(), 'user-sessions': () => this.renderUserSessions(), assessment: () => this.renderAssessment(), transfers: () => this.renderTransfers(), crm: () => this.renderCRM(), commissions: () => this.renderCommissions(), warehouse: () => this.renderWarehouse(), shipping: () => this.renderShipping(), 'cycle-counts': () => this.renderCycleCounts(), drawers: () => this.renderDrawers(), promotions: () => this.renderPromotions(), 'discount-cards': () => this.renderDiscountCards(), 'cash-back-cards': () => this.renderCashBackCards(), 'purchasing-hub': () => this.renderHub('purchasing-hub'), 'sales-hub': () => this.renderHub('sales-hub'), 'accounts-hub': () => this.renderHub('accounts-hub'), 'warehouse-hub': () => this.renderHub('warehouse-hub'), 'admin-hub': () => this.renderHub('admin-hub'), 'reports-hub': () => this.renderHub('reports-hub'), 'reports-marketing': () => this.renderReportsMarketing(), 'reports-sales': () => this.renderReportsSales(), 'reports-accounts': () => this.renderReportsAccounts(), 'reports-purchasing': () => this.renderReportsPurchasing(), 'reports-inventory': () => this.renderReportsInventory() };
+    const renders = { home: () => this.renderHome(), 'forwarder-orders': () => this.renderForwarderOrders(), dashboard: () => this.renderDashboard(), 'driver-dashboard': () => this.renderDriverDashboard(), 'guard-dashboard': () => this.renderGuardDashboard(), pos: () => this.renderPOS(), inventory: () => this.renderInventory(), services: () => this.renderServices(), rentals: () => this.renderRentals(), 'rental-items': () => this.renderRentalItems(), 'work-orders': () => this.renderWorkOrders(), 'wo-schedule': () => this.renderWOSchedule(), dispatch: () => this.renderHub('dispatch'), 'rental-dispatch': () => this.renderRentalDispatch(), 'transfer-dispatch': () => this.renderTransferDispatch(), 'rental-deposits': () => this.renderRentalDeposits(), 'purchase-requests': () => this.renderPurchasing('requests'), layaway: () => this.renderLayaway(), customers: () => this.renderCustomers(), transactions: () => this.renderTransactions(), 'online-orders': () => this.renderOnlineOrders(), reports: () => this.renderReports(), employees: () => this.renderEmployees(), settings: () => this.renderSettings(), suppliers: () => this.renderSuppliers(), purchasing: () => this.renderPurchasing(), quotations: () => this.renderQuotations(), 'special-projects': () => this.renderSpecialProjects(), 'special-orders': () => this.renderSpecialOrders(), accounts: () => this.renderAccounts(), 'staff-purchases': () => this.renderStaffPurchases(), 'gift-me': () => this.renderGiftMe(), payables: () => this.renderPayables(), 'shop-use': () => this.renderShopUse(), consignment: () => this.renderConsignment(), branches: () => this.renderBranches(), security: () => this.renderSecurity(), 'user-sessions': () => this.renderUserSessions(), assessment: () => this.renderAssessment(), transfers: () => this.renderTransfers(), crm: () => this.renderCRM(), commissions: () => this.renderCommissions(), warehouse: () => this.renderWarehouse(), shipping: () => this.renderShipping(), 'cycle-counts': () => this.renderCycleCounts(), drawers: () => this.renderDrawers(), promotions: () => this.renderPromotions(), 'discount-cards': () => this.renderDiscountCards(), 'cash-back-cards': () => this.renderCashBackCards(), 'purchasing-hub': () => this.renderHub('purchasing-hub'), 'sales-hub': () => this.renderHub('sales-hub'), 'accounts-hub': () => this.renderHub('accounts-hub'), 'warehouse-hub': () => this.renderHub('warehouse-hub'), 'admin-hub': () => this.renderHub('admin-hub'), 'reports-hub': () => this.renderHub('reports-hub'), 'reports-marketing': () => this.renderReportsMarketing(), 'reports-sales': () => this.renderReportsSales(), 'reports-accounts': () => this.renderReportsAccounts(), 'reports-purchasing': () => this.renderReportsPurchasing(), 'reports-inventory': () => this.renderReportsInventory() };
     if (renders[name]) await renders[name]();
   },
 
@@ -1040,7 +1046,7 @@ const App = {
 
   // ─── Settings ─────────────────────────────────────────────
   async loadSettings() {
-    this.settings = await this.api('GET', '/settings');
+    this.settings = await this.api('GET', this._isPortalUser() ? '/settings/public' : '/settings');
     if (this.settings.store_name) document.title = this.settings.store_name + ' - POS';
     this.applyBranding(this.settings.company_logo_url, this.settings.store_name);
     try { this.altCurrencies = this.settings.alt_currencies ? JSON.parse(this.settings.alt_currencies) : []; } catch(e) { this.altCurrencies = []; }

@@ -44,6 +44,9 @@ Object.assign(App, {
             <select id="pof-status" style="width:150px" onchange="App._poFilterChanged()">
               ${opt('', 'All statuses', f.status)}${opt('draft', 'Draft', f.status)}${opt('sent', 'Awaiting approval', f.status)}${opt('approved', 'Approved', f.status)}${opt('partial', 'Partially received', f.status)}${opt('received', 'Received', f.status)}${opt('cancelled', 'Cancelled', f.status)}
             </select>
+            <select id="pof-freight" style="width:160px" title="Freight forwarding status" onchange="App._poFilterChanged()">
+              ${opt('', 'Any freight status', f.freight_status)}${Object.entries(this._fwdStatusLabel).map(([v, l]) => opt(v, l, f.freight_status)).join('')}
+            </select>
             <select id="pof-supplier" data-searchable style="width:200px" onchange="App._poFilterChanged()">
               <option value="">All suppliers</option>${suppliers.map(sp => opt(sp.id, this.escapeAttr(sp.name), f.supplier_id)).join('')}
             </select>
@@ -232,7 +235,7 @@ Object.assign(App, {
   // just the list — typing in the search box waits a moment first.
   _poFilterChanged(typing) {
     const v = id => document.getElementById(id)?.value || '';
-    this._poFilters = { q: v('pof-q').trim(), status: v('pof-status'), supplier_id: v('pof-supplier'), branch_id: v('pof-branch'), start: v('pof-start'), end: v('pof-end') };
+    this._poFilters = { q: v('pof-q').trim(), status: v('pof-status'), freight_status: v('pof-freight'), supplier_id: v('pof-supplier'), branch_id: v('pof-branch'), start: v('pof-start'), end: v('pof-end') };
     clearTimeout(this._poFilterTimer);
     this._poFilterTimer = setTimeout(() => this._loadPOList(), typing ? 300 : 0);
   },
@@ -240,7 +243,7 @@ Object.assign(App, {
   async _loadPOList() {
     const f = this._poFilters || {};
     const params = new URLSearchParams({ limit: 200 });
-    for (const k of ['q', 'status', 'supplier_id', 'branch_id', 'start', 'end']) if (f[k]) params.set(k, f[k]);
+    for (const k of ['q', 'status', 'freight_status', 'supplier_id', 'branch_id', 'start', 'end']) if (f[k]) params.set(k, f[k]);
     const seq = (this._poListSeq = (this._poListSeq || 0) + 1);
     let orders;
     try { orders = await this.api('GET', `/purchase-orders?${params}`); }
@@ -252,7 +255,7 @@ Object.assign(App, {
     el.innerHTML = `
       <div class="table-wrap">
         <table>
-          <thead><tr><th>PO #</th><th>Supplier</th><th>Supplier Invoice #</th><th>Branch</th><th>Expected</th><th>Total</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+          <thead><tr><th>PO #</th><th>Supplier</th><th>Supplier Invoice #</th><th>Branch</th><th>Expected</th><th>Total</th><th>Status</th><th>Freight</th><th>Created</th><th>Actions</th></tr></thead>
           <tbody>
             ${orders.length ? orders.map(po => `
               <tr>
@@ -263,13 +266,14 @@ Object.assign(App, {
                 <td>${po.expected_date ? this.fmtDate(po.expected_date) : '-'}</td>
                 <td class="fw-600">${this._fmtPO(po.total, po)}</td>
                 <td><span class="badge-pill ${statusColor[po.status]||'badge-info'}">${po.status}</span></td>
+                <td>${po.freight_status !== 'pending' || po.forwarder_id ? `${this._fwdBadge(po.freight_status)}${po.forwarder_name ? `<div style="font-size:11px;color:var(--text-muted)">${this.escapeAttr(po.forwarder_name)}</div>` : ''}` : '<span style="color:var(--text-muted)">-</span>'}</td>
                 <td style="color:var(--text-muted)">${this.fmtDate(po.created_at)}</td>
                 <td>
                   <button class="btn btn-sm btn-secondary" onclick="App.viewPO(${po.id})">View</button>
                   ${po.status==='sent' && this.can('purchasing_approve') ? `<button class="btn btn-sm btn-primary" onclick="App.showApprovePOModal(${po.id})">Approve</button>` : ''}
                   ${(po.status==='approved'||po.status==='partial') && this.can('purchasing_receive') ? `<button class="btn btn-sm btn-success" onclick="App.showReceivePO(${po.id})">Receive</button>` : ''}
                 </td>
-              </tr>`).join('') : `<tr><td colspan="9" class="empty-state">${filtered ? 'No purchase orders match these filters' : 'No purchase orders yet'}</td></tr>`}
+              </tr>`).join('') : `<tr><td colspan="10" class="empty-state">${filtered ? 'No purchase orders match these filters' : 'No purchase orders yet'}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -1720,11 +1724,13 @@ Object.assign(App, {
   },
 
   async viewPO(id) {
-    const [po, attachments, billing, payReqs] = await Promise.all([
+    const [po, attachments, billing, payReqs, fwd, forwarders] = await Promise.all([
       this.api('GET', `/purchase-orders/${id}`),
       this.api('GET', `/purchase-orders/${id}/attachments`),
       this.can('payables') ? this.api('GET', `/payables/po/${id}`).catch(() => null) : null,
       this.api('GET', `/payables/payment-requests/for-po/${id}`).catch(() => null),
+      this.api('GET', `/purchase-orders/${id}/forwarding`).catch(() => null),
+      this.api('GET', '/purchase-orders/forwarders').catch(() => []),
     ]);
     // Items still to come that are on the supplier's consignment agreement.
     const consLines = ['approved', 'partial'].includes(po.status) && !po.reinstated_from_status && this.can('consignment_agreements')
@@ -1741,8 +1747,6 @@ Object.assign(App, {
       return '📎';
     };
     const fmtBytes = b => b < 1024 ? `${b} B` : b < 1048576 ? `${(b/1024).toFixed(1)} KB` : `${(b/1048576).toFixed(1)} MB`;
-    const freightStatusColor = { pending:'badge-warning', received_by_forwarder:'badge-info', forwarded:'badge-teal' };
-    const freightStatusLabel = { pending:'Pending', received_by_forwarder:'Received by Forwarder', forwarded:'Forwarded to Us' };
     const itemLinkBadges = i => {
       const badges = [];
       if (i.quotation_id) badges.push(`<a href="#" style="font-size:10px;color:var(--primary);text-decoration:none" onclick="event.preventDefault();App.closeModal();App.viewQuote(${i.quotation_id})">Quote ${i.quote_number}</a>`);
@@ -1836,23 +1840,7 @@ Object.assign(App, {
             ${this._approvalSigImg(po.approval_signature)}
           </div>` : ''}
 
-          <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-              <span style="font-weight:700;font-size:14px">Freight Forwarding</span>
-              <button class="btn btn-sm btn-outline" onclick="App.showFreightForm(${po.id})">Edit</button>
-            </div>
-            <div style="font-size:13px;display:flex;flex-direction:column;gap:4px;margin-bottom:10px">
-              <div><strong>Status:</strong> <span class="badge-pill ${freightStatusColor[po.freight_status]||'badge-warning'}">${freightStatusLabel[po.freight_status]||po.freight_status}</span></div>
-              ${po.freight_forwarder_received_at ? `<div><strong>Received by Forwarder:</strong> ${this.fmtDate(po.freight_forwarder_received_at)}</div>` : ''}
-              ${po.freight_forwarded_at ? `<div><strong>Forwarded to Us:</strong> ${this.fmtDate(po.freight_forwarded_at)}</div>` : ''}
-              ${po.freight_tracking_number ? `<div><strong>Tracking #:</strong> ${po.freight_tracking_number}</div>` : ''}
-              ${po.freight_notes ? `<div><strong>Notes:</strong> ${po.freight_notes}</div>` : ''}
-            </div>
-            <div style="display:flex;gap:8px">
-              ${po.freight_status==='pending' ? `<button class="btn btn-sm btn-secondary" onclick="App.updateFreightStatus(${po.id},'received_by_forwarder')">Mark Received by Forwarder</button>` : ''}
-              ${po.freight_status==='received_by_forwarder' ? `<button class="btn btn-sm btn-primary" onclick="App.updateFreightStatus(${po.id},'forwarded')">Mark Forwarded</button>` : ''}
-            </div>
-          </div>
+          ${this._fwdPanelHtml(po, fwd, forwarders || [])}
 
           ${(po.linked_receipts || []).length || (['approved', 'partial'].includes(po.status) && this.can('purchasing_receive_direct')) ? `
           <div style="margin-top:20px;border-top:1px solid var(--border);padding-top:14px">
@@ -1914,8 +1902,8 @@ Object.assign(App, {
                 <div style="display:flex;align-items:center;gap:10px;padding:8px 10px;background:var(--bg-secondary,#f8f9fa);border:1px solid var(--border);border-radius:6px;margin-bottom:6px" id="po-att-${a.id}">
                   <span style="font-size:18px">${fileIcon(a.mime_type)}</span>
                   <div style="flex:1;min-width:0">
-                    <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${a.original_name}</div>
-                    <div style="font-size:11px;color:var(--text-muted)">${docTypeLabel[a.document_type]||'Other'} &bull; ${fmtBytes(a.file_size||0)} &bull; ${this.fmtDate(a.uploaded_at)}</div>
+                    <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${this.escapeAttr(a.original_name)}</div>
+                    <div style="font-size:11px;color:var(--text-muted)">${docTypeLabel[a.document_type]||'Other'} &bull; ${fmtBytes(a.file_size||0)} &bull; ${this.fmtDate(a.uploaded_at)}${a.forwarder_supplier_id ? ' &bull; from the freight forwarder' : ''}</div>
                   </div>
                   <a href="/api/purchase-orders/${po.id}/attachments/${a.id}/download" target="_blank" class="btn btn-sm btn-secondary" style="white-space:nowrap">Download</a>
                   <button class="btn btn-sm btn-danger" onclick="App.deletePOAttachment(${po.id},${a.id})">✕</button>
@@ -1944,41 +1932,6 @@ Object.assign(App, {
       </div>`);
     this._viewingPOId = po.id;
     this._viewingPO = po;
-  },
-
-  async showFreightForm(poId) {
-    const po = await this.api('GET', `/purchase-orders/${poId}`);
-    this.showSecondaryModal(`
-      <div class="modal">
-        <div class="modal-header"><span class="modal-title">Freight Forwarding Details</span><button class="modal-close">✕</button></div>
-        <div class="modal-body">
-          <div class="form-group"><label>Vendor Order/Quote #</label><input id="ff-vendor-order" value="${this.escapeAttr(po.vendor_order_number || '')}" placeholder="e.g. Amazon order #"></div>
-          <div class="form-group"><label>Freight Tracking #</label><input id="ff-tracking" value="${this.escapeAttr(po.freight_tracking_number || '')}"></div>
-          <div class="form-group"><label>Notes</label><textarea id="ff-notes" rows="3">${po.freight_notes || ''}</textarea></div>
-        </div>
-        <div class="modal-footer">
-          <button class="btn btn-secondary" onclick="App.closeSecondaryModal()">Cancel</button>
-          <button class="btn btn-primary" onclick="App.saveFreightForm(${poId})">Save</button>
-        </div>
-      </div>`);
-  },
-
-  async saveFreightForm(poId) {
-    const vendor_order_number = document.getElementById('ff-vendor-order').value.trim() || null;
-    const freight_tracking_number = document.getElementById('ff-tracking').value.trim() || null;
-    const freight_notes = document.getElementById('ff-notes').value.trim() || null;
-    try {
-      await this.api('PATCH', `/purchase-orders/${poId}/freight`, { vendor_order_number, freight_tracking_number, freight_notes });
-      this.closeSecondaryModal();
-      this.viewPO(poId);
-    } catch(e) { this.alert(e.message, 'error'); }
-  },
-
-  async updateFreightStatus(poId, freight_status) {
-    try {
-      await this.api('PATCH', `/purchase-orders/${poId}/freight`, { freight_status });
-      this.viewPO(poId);
-    } catch(e) { this.alert(e.message, 'error'); }
   },
 
   // A received PO line with no product_id never touched stock (see
@@ -2080,7 +2033,7 @@ Object.assign(App, {
     } catch(e) { this.alert(e.message, 'error'); }
   },
 
-  _poDocTypeLabels: { purchase_request: 'Purchase Request', supplier_quotation: 'Supplier Quotation', supplier_invoice: 'Supplier Invoice', other: 'Other' },
+  _poDocTypeLabels: { purchase_request: 'Purchase Request', supplier_quotation: 'Supplier Quotation', supplier_invoice: 'Supplier Invoice', receipt: 'Receipt', freight_invoice: 'Freight Invoice', agent_invoice: 'Agent Fee Invoice', shipping_document: 'Shipping Document', other: 'Other' },
 
   _poSupplierPricedCheck(po, attachments) {
     const costed = (po.items || []).every(i => Number(i.unit_cost) > 0);
@@ -2143,7 +2096,7 @@ Object.assign(App, {
         div.innerHTML = `
           <span style="font-size:18px">${fileIcon(att.mime_type)}</span>
           <div style="flex:1;min-width:0">
-            <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${att.original_name}</div>
+            <div style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${this.escapeAttr(att.original_name)}</div>
             <div style="font-size:11px;color:var(--text-muted)">${docTypeLabel[att.document_type]||'Other'} &bull; ${fmtBytes(att.file_size||0)} &bull; ${this.fmtDate(att.uploaded_at)}</div>
           </div>
           <a href="/api/purchase-orders/${poId}/attachments/${att.id}/download" target="_blank" class="btn btn-sm btn-secondary" style="white-space:nowrap">Download</a>

@@ -183,7 +183,7 @@ router.get('/meta', inModule, async (req, res) => {
     const [{ rows: branches }, { rows: departments }, { rows: employees }] = await Promise.all([
       db.execute('SELECT id, name, is_warehouse FROM branches WHERE active = 1 ORDER BY name'),
       db.execute('SELECT name FROM pr_departments ORDER BY name COLLATE NOCASE'),
-      db.execute("SELECT id, first_name || ' ' || last_name AS name FROM employees WHERE active = 1 ORDER BY first_name, last_name"),
+      db.execute("SELECT id, first_name || ' ' || last_name AS name FROM employees WHERE active = 1 AND portal_supplier_id IS NULL ORDER BY first_name, last_name"),
     ]);
     const { rows: settings } = await db.execute("SELECT key, value FROM settings WHERE key IN ('shop_use_approval_hours', 'shop_use_inventory_account')");
     const s = Object.fromEntries(settings.map(r => [r.key, r.value]));

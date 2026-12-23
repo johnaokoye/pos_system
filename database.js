@@ -3418,8 +3418,8 @@ async function _init() {
     // supplier's quote #) — distinct from our own po_number. Freight fields
     // track the leg between placing the order and the goods physically
     // landing at a branch, which is handled by many suppliers via a freight
-    // forwarder: 'pending' -> 'received_by_forwarder' (forwarder has the
-    // goods) -> 'forwarded' (forwarder shipped them on to us). Orthogonal to
+    // forwarder: freight_status is worked out from the lines (lib/poForwarding.js),
+    // 'pending' … 'purchased' … 'forwarded' (shipped to us). Orthogonal to
     // purchase_orders.status, which tracks internal approval/receiving.
     'ALTER TABLE purchase_orders ADD COLUMN vendor_order_number TEXT',
     "ALTER TABLE purchase_orders ADD COLUMN freight_status TEXT NOT NULL DEFAULT 'pending'",
@@ -4321,6 +4321,44 @@ async function _init() {
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_purchase_limit_manager', '150000')",
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_purchase_period', 'month')",
     "INSERT OR IGNORE INTO settings (key, value) VALUES ('staff_discount_min', '0')",
+    // Supplier / freight forwarder logins (routes/forwarder.js) and what they
+    // record on a PO (lib/poForwarding.js), all in USD. forwarder_id = who buys
+    // and ships it, when that isn't the supplier it's made out to.
+    'ALTER TABLE employees ADD COLUMN portal_supplier_id INTEGER REFERENCES suppliers(id)',
+    'ALTER TABLE purchase_orders ADD COLUMN forwarder_id INTEGER REFERENCES suppliers(id)',
+    'ALTER TABLE purchase_order_items ADD COLUMN fwd_qty_purchased REAL DEFAULT 0',
+    'ALTER TABLE purchase_order_items ADD COLUMN fwd_qty_shipped REAL DEFAULT 0',
+    "ALTER TABLE purchase_order_items ADD COLUMN fwd_rest_status TEXT DEFAULT 'pending'",
+    'ALTER TABLE purchase_order_items ADD COLUMN fwd_unit_cost REAL',
+    'ALTER TABLE purchase_order_items ADD COLUMN fwd_note TEXT',
+    'ALTER TABLE po_attachments ADD COLUMN uploaded_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE po_attachments ADD COLUMN forwarder_supplier_id INTEGER REFERENCES suppliers(id)',
+    `CREATE TABLE IF NOT EXISTS po_forwarder_entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      po_id INTEGER NOT NULL REFERENCES purchase_orders(id),
+      supplier_id INTEGER REFERENCES suppliers(id),
+      kind TEXT NOT NULL,
+      entry_date TEXT NOT NULL,
+      amount REAL NOT NULL,
+      payee TEXT,
+      method TEXT,
+      reference TEXT,
+      note TEXT,
+      created_by INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      voided_by INTEGER REFERENCES employees(id),
+      voided_at DATETIME
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_po_forwarder_entries_po ON po_forwarder_entries(po_id)',
+    `CREATE TABLE IF NOT EXISTS po_forwarder_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      po_id INTEGER NOT NULL REFERENCES purchase_orders(id),
+      employee_id INTEGER REFERENCES employees(id),
+      detail TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_po_forwarder_log_po ON po_forwarder_log(po_id)',
+    'CREATE INDEX IF NOT EXISTS idx_purchase_orders_forwarder ON purchase_orders(forwarder_id)',
   ];
   for (const sql of migrations) {
     try { await db.execute({ sql, args: [] }); } catch(e) {}
@@ -4518,6 +4556,19 @@ async function _init() {
   for (const sql of migrations.filter(m => /^ALTER TABLE (purchase_order_items|purchase_request_items) ADD COLUMN/.test(m))) {
     try { await db.execute({ sql, args: [] }); } catch(e) {}
   }
+
+  // POs under the old Pending / Received by Forwarder / Forwarded steps get
+  // the matching line quantities. Only ever finds them once: a PO marked
+  // forwarded since then has shipped lines.
+  try {
+    const old = "SELECT po.id FROM purchase_orders po WHERE po.freight_status = 'received_by_forwarder' OR (po.freight_status = 'forwarded' AND NOT EXISTS (SELECT 1 FROM purchase_order_items i WHERE i.po_id = po.id AND i.fwd_qty_shipped > 0))";
+    const { rows } = await db.execute({ sql: old, args: [] });
+    for (const { id } of rows) {
+      await db.execute({ sql: `UPDATE purchase_order_items SET fwd_qty_purchased = quantity_ordered,
+        fwd_qty_shipped = CASE WHEN (SELECT freight_status FROM purchase_orders WHERE id = ?) = 'forwarded' THEN quantity_ordered ELSE 0 END WHERE po_id = ? AND substitute_for_item_id IS NULL`, args: [id, id] });
+      await db.execute({ sql: "UPDATE purchase_orders SET freight_status = 'purchased' WHERE id = ? AND freight_status = 'received_by_forwarder'", args: [id] });
+    }
+  } catch(e) { console.error('[purchase-orders] freight status conversion failed:', e.message); }
 
   // Units of measure: starter list on first run, then fold any product
   // still set up the old way (products.case_*) into a "Case" product unit.

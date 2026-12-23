@@ -2,7 +2,7 @@
 Object.assign(App, {
   // ─── Employees ────────────────────────────────────────────
   async renderEmployees() {
-    const employees = await this.api('GET', '/employees');
+    const employees = await this.api('GET', '/employees?external=1');
     if (this.section !== 'employees') return;
     this._empList = employees;
     const f = this._empFilters || (this._empFilters = { q: '', group: '', branch: '', status: 'active' }) // opens on active employees;
@@ -74,7 +74,7 @@ Object.assign(App, {
               <td style="font-family:monospace;font-size:12px">${esc(e.employee_number)}</td>
               <td class="fw-600">${esc(e.first_name)} ${esc(e.last_name)}</td>
               <td style="color:var(--text-muted)">${esc(e.username)}</td>
-              <td>${e.security_group_name ? `<span class="badge-pill badge-purple">${esc(e.security_group_name)}</span>` : '<span style="color:var(--text-muted)">None</span>'}</td>
+              <td>${e.portal_supplier_id ? `<span class="badge-pill badge-info">Supplier login</span><div style="font-size:11px;color:var(--text-muted)">${esc(e.portal_supplier_name)}</div>` : e.security_group_name ? `<span class="badge-pill badge-purple">${esc(e.security_group_name)}</span>` : '<span style="color:var(--text-muted)">None</span>'}</td>
               <td>${e.default_branch_name ? esc(e.default_branch_name) : '<span style="color:var(--text-muted)">None</span>'}</td>
               <td>${(e.branches||[]).map(b => `<span class="badge-pill badge-teal" style="margin-right:2px">${esc(b.name)}</span>`).join('')||'-'}</td>
               <td><span class="badge-pill ${e.active?'badge-success':'badge-danger'}">${e.active?'Active':'Inactive'}</span></td>
@@ -92,11 +92,12 @@ Object.assign(App, {
     // Without Edit Employees the form only shows the employee (the Staff
     // Purchases box keeps its own permission).
     const viewOnly = !!id && !this.can('employees_edit');
-    const [empList, secGroups, branches, skills] = await Promise.all([
-      this.api('GET', '/employees'),
+    const [empList, secGroups, branches, skills, suppliers] = await Promise.all([
+      this.api('GET', '/employees?external=1'),
       this.api('GET', '/security-groups'),
       this.api('GET', '/branches'),
       this.api('GET', '/work-orders/skills').catch(() => []),
+      this.api('GET', '/suppliers').catch(() => []),
     ]);
     const emp = (id ? empList.find(x => x.id === id) : null) || {};
     const empSkillIds = (emp.skills || []).map(s => s.id);
@@ -109,7 +110,7 @@ Object.assign(App, {
             <div class="form-group" style="margin-bottom:0"><label>Copy From Existing Employee</label>
               <select id="ef-copy-from" onchange="App.applyEmployeeCopySource(this.value)">
                 <option value="">-- Start blank --</option>
-                ${empList.map(x => `<option value="${x.id}">${x.first_name} ${x.last_name} (${x.employee_number})${x.security_group_name ? ' — ' + x.security_group_name : ''}${x.active ? '' : ' [inactive]'}</option>`).join('')}
+                ${empList.filter(x => !x.portal_supplier_id).map(x => `<option value="${x.id}">${x.first_name} ${x.last_name} (${x.employee_number})${x.security_group_name ? ' — ' + x.security_group_name : ''}${x.active ? '' : ' [inactive]'}</option>`).join('')}
               </select>
             </div>
             <div id="ef-copy-opts" style="display:none;margin-top:8px;font-size:13px">
@@ -143,6 +144,13 @@ Object.assign(App, {
                 Require password change on next login
               </label>
             </div>
+          </div>
+          <div class="form-group"><label>Supplier / Freight Forwarder Login</label>
+            <select id="ef-portal" data-searchable onchange="App._efPortalChanged()">
+              <option value="">-- No, this is a member of staff --</option>
+              ${(emp.portal_supplier_id && !suppliers.some(s => s.id === emp.portal_supplier_id) ? [{ id: emp.portal_supplier_id, name: emp.portal_supplier_name }, ...suppliers] : suppliers).map(s => `<option value="${s.id}" ${emp.portal_supplier_id === s.id ? 'selected' : ''}>${this.escapeAttr(s.name)}</option>`).join('')}
+            </select>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:3px">For someone outside the company: they see only the purchase orders made out or assigned to this supplier, and sign in with a password, not a PIN.</div>
           </div>
           <div class="input-row">
             <div class="form-group"><label>Security Group</label>
@@ -217,12 +225,20 @@ Object.assign(App, {
       </div>`);
     // Before the Staff Purchases box loads, so its own controls stay usable.
     if (viewOnly) document.getElementById('ef-first').closest('.modal-body').querySelectorAll('input,select,textarea').forEach(el => { el.disabled = true; });
+    if (!viewOnly) this._efPortalChanged();
     if (id && this.can('employees_edit')) this._loadEmployeeSignature(id);
     if (id) this._loadStaffAccount(id);
     if (!id && copyFromId) {
       document.getElementById('ef-copy-from').value = String(copyFromId);
       this.applyEmployeeCopySource(copyFromId);
     }
+  },
+
+  // A supplier login has no group, branch, PIN or staff roles (the server clears them).
+  _efPortalChanged() {
+    const on = !!document.getElementById('ef-portal').value;
+    for (const id of ['ef-sg', 'ef-branch', 'ef-pin', 'ef-driver', 'ef-operator', 'ef-security', 'ef-salesperson']) document.getElementById(id).disabled = on;
+    document.querySelectorAll('.ef-skill').forEach(el => { el.disabled = on; });
   },
 
   // Fills the Add Employee form's non-personal fields from an existing
@@ -254,6 +270,7 @@ Object.assign(App, {
       password: password || undefined,
       must_change_password: document.getElementById('ef-must-change').checked ? 1 : 0,
       active: parseInt(document.getElementById('ef-active').value),
+      portal_supplier_id: parseInt(document.getElementById('ef-portal').value) || null,
       security_group_id: parseInt(document.getElementById('ef-sg').value) || null,
       default_branch_id: parseInt(document.getElementById('ef-branch').value) || null,
       is_driver: document.getElementById('ef-driver').checked ? 1 : 0,

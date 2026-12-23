@@ -7,10 +7,8 @@ const { syncBinQty } = require('../lib/binSync');
 const { syncToBranch } = require('../lib/stockLots');
 const { addOwnedLot } = require('../lib/stockLots');
 const { checkConsignmentReceive, logOwnedReceipt, ownedReceiptsFor } = require('../lib/consignmentOwnedReceipts');
-const multer = require('multer');
-const path = require('path');
-const fs = require('fs');
-const { cloudUpload, cloudDestroy } = require('../lib/cloudinary');
+const { upload, saveAttachment, sendAttachment, removeFile } = require('../lib/poAttachments');
+const { FORWARD_STATUSES, refreshForwardStatus, forwardingDetail, forwardingRoutes, inTx, log: logForwarding } = require('../lib/poForwarding');
 const { requirePermission, can } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 const { autoBills, createBill, dueDateFor, today, PAID_SQL, round2 } = require('../lib/payables');
@@ -76,26 +74,20 @@ async function supplierPricedProblems(poId) {
 }
 const supplierPricedError = (problems, action) => `Before this fuel/supplier-priced PO can be ${action}: ${problems.join(' and ')}`;
 
-const localUploadDir = path.join(__dirname, '../uploads/po-attachments');
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: 20 * 1024 * 1024 },
-  fileFilter: (req, file, cb) => {
-    const allowed = ['application/pdf','image/jpeg','image/png','image/gif','image/webp',
-      'application/msword','application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'application/vnd.ms-excel','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'text/plain'];
-    cb(null, allowed.includes(file.mimetype));
-  },
+// Who a PO can be assigned to for buying / shipping: suppliers with a login.
+router.get('/forwarders', async (req, res) => {
+  try {
+    const { rows } = await db.execute({ sql: 'SELECT s.id, s.name FROM suppliers s WHERE EXISTS (SELECT 1 FROM employees e WHERE e.portal_supplier_id = s.id AND e.active = 1) ORDER BY s.name', args: [] });
+    res.json(rows);
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
 router.get('/', async (req, res) => {
   try {
-    const { status, supplier_id, branch_id, start, end, q, limit = 100 } = req.query;
+    const { status, supplier_id, branch_id, start, end, q, freight_status, limit = 100 } = req.query;
     // The supplier's invoice #s against the PO: from its live receipts and any
     // A/P bills entered for it.
-    let sql = `SELECT po.*, s.name as supplier_name, b.name as branch_name, e.first_name || ' ' || e.last_name as employee_name,
+    let sql = `SELECT po.*, s.name as supplier_name, (SELECT name FROM suppliers WHERE id = po.forwarder_id) as forwarder_name, b.name as branch_name, e.first_name || ' ' || e.last_name as employee_name,
         (SELECT GROUP_CONCAT(inv, ', ') FROM (
           SELECT r.vendor_invoice_number AS inv, MIN(r.id) AS ord FROM po_receipts r WHERE r.po_id = po.id AND r.status = 'received' AND r.vendor_invoice_number IS NOT NULL AND r.vendor_invoice_number != '' GROUP BY r.vendor_invoice_number
           UNION SELECT ab.vendor_invoice_number, 1000000000 + MIN(ab.id) FROM ap_bills ab WHERE ab.po_id = po.id AND ab.status != 'void' AND ab.vendor_invoice_number IS NOT NULL AND ab.vendor_invoice_number != ''
@@ -106,7 +98,8 @@ router.get('/', async (req, res) => {
       FROM purchase_orders po LEFT JOIN suppliers s ON po.supplier_id = s.id LEFT JOIN branches b ON po.branch_id = b.id LEFT JOIN employees e ON po.employee_id = e.id WHERE 1=1`;
     const params = [];
     if (status) { sql += ' AND po.status = ?'; params.push(status); }
-    if (supplier_id) { sql += ' AND po.supplier_id = ?'; params.push(supplier_id); }
+    if (FORWARD_STATUSES.includes(freight_status)) { sql += ' AND po.freight_status = ?'; params.push(freight_status); }
+    if (supplier_id) { sql += ' AND (po.supplier_id = ? OR po.forwarder_id = ?)'; params.push(supplier_id, supplier_id); }
     if (branch_id) { sql += ' AND po.branch_id = ?'; params.push(branch_id); }
     if (start) { sql += ' AND date(po.created_at, ?) >= ?'; params.push(storeOffsetModifier(), start); }
     if (end) { sql += ' AND date(po.created_at, ?) <= ?'; params.push(storeOffsetModifier(), end); }
@@ -389,40 +382,31 @@ router.put('/:id', async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Freight forwarding tracking — the vendor's own order/quote number (e.g. an
-// Amazon order #) plus the freight forwarder's receipt/forwarding status for
-// POs that ship through a forwarder before reaching a branch. Orthogonal to
-// the PO's own status/receiving workflow above.
-router.patch('/:id/freight', async (req, res) => {
+// Freight forwarding (lib/poForwarding.js): the same record the forwarder keeps
+// from their own login, for staff to see or fill in. forwarder_id = who buys
+// and ships the PO when that isn't its supplier; null = the supplier.
+forwardingRoutes(router, '/:id/forwarding', {
+  party: () => null,
+  load: async req => {
+    const { rows: [po] } = await db.execute({ sql: 'SELECT * FROM purchase_orders WHERE id = ?', args: [req.params.id] });
+    if (!po) throw Object.assign(new Error('Not found'), { status: 404 });
+    return po;
+  },
+});
+router.put('/:id/forwarder', async (req, res) => {
   try {
     const { rows: [po] } = await db.execute({ sql: 'SELECT * FROM purchase_orders WHERE id = ?', args: [req.params.id] });
     if (!po) return res.status(404).json({ error: 'Not found' });
-
-    const { vendor_order_number, freight_status, freight_tracking_number, freight_notes } = req.body;
-    if (freight_status !== undefined && !['pending', 'received_by_forwarder', 'forwarded'].includes(freight_status)) {
-      return res.status(400).json({ error: 'Invalid freight status' });
+    const id = Number(req.body.forwarder_id) || null;
+    const { rows: [f] } = id ? await db.execute({ sql: 'SELECT id, name FROM suppliers WHERE id = ?', args: [id] }) : { rows: [] };
+    if (id && !f) return res.status(400).json({ error: 'Choose a freight forwarder from the list' });
+    if (id !== (po.forwarder_id || null)) {
+      await inTx(async tx => {
+        await tx.execute({ sql: 'UPDATE purchase_orders SET forwarder_id = ? WHERE id = ?', args: [id, po.id] });
+        await logForwarding(tx, po, req.employee?.id, f ? `Assigned to ${f.name}` : 'Freight forwarder removed');
+      });
     }
-
-    const fields = [];
-    const args = [];
-    if (vendor_order_number !== undefined) { fields.push('vendor_order_number = ?'); args.push(vendor_order_number || null); }
-    if (freight_tracking_number !== undefined) { fields.push('freight_tracking_number = ?'); args.push(freight_tracking_number || null); }
-    if (freight_notes !== undefined) { fields.push('freight_notes = ?'); args.push(freight_notes || null); }
-    if (freight_status !== undefined) {
-      fields.push('freight_status = ?'); args.push(freight_status);
-      if (freight_status === 'received_by_forwarder' && !po.freight_forwarder_received_at) {
-        fields.push('freight_forwarder_received_at = ?'); args.push(new Date().toISOString());
-      }
-      if (freight_status === 'forwarded' && !po.freight_forwarded_at) {
-        fields.push('freight_forwarded_at = ?'); args.push(new Date().toISOString());
-      }
-    }
-    if (!fields.length) return res.status(400).json({ error: 'No fields to update' });
-    args.push(req.params.id);
-    await db.execute({ sql: `UPDATE purchase_orders SET ${fields.join(', ')} WHERE id = ?`, args });
-
-    const { rows: [updated] } = await db.execute({ sql: `SELECT po.*, s.name as supplier_name, b.name as branch_name FROM purchase_orders po LEFT JOIN suppliers s ON po.supplier_id = s.id LEFT JOIN branches b ON po.branch_id = b.id WHERE po.id = ?`, args: [req.params.id] });
-    res.json(updated);
+    res.json(await forwardingDetail(po.id));
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -883,6 +867,7 @@ router.post('/:id/items/:itemId/close-short', requirePermission('purchasing_rece
       if (!Number(live.n)) throw new Error('Nothing would be left on this PO — cancel the PO instead');
       await retotalPo(tx, po.id);
       const status = await refreshPoStatus(tx, po);
+      await refreshForwardStatus(tx, po.id);
       result = { closed: left, status };
       await tx.commit();
     } catch (e) {
@@ -915,6 +900,7 @@ router.delete('/:id/items/:itemId/close-short', requirePermission('purchasing_re
       });
       await retotalPo(tx, po.id);
       status = await refreshPoStatus(tx, po);
+      await refreshForwardStatus(tx, po.id);
       await tx.commit();
     } catch (e) {
       await tx.rollback();
@@ -1327,28 +1313,7 @@ router.post('/:id/attachments', upload.single('file'), async (req, res) => {
     const { rows: [po] } = await db.execute({ sql: 'SELECT id FROM purchase_orders WHERE id = ?', args: [req.params.id] });
     if (!po) return res.status(404).json({ error: 'Not found' });
     if (!req.file) return res.status(400).json({ error: 'No file uploaded or file type not allowed' });
-    const { document_type = 'other' } = req.body;
-    const allowed_types = ['purchase_request', 'supplier_quotation', 'supplier_invoice', 'other'];
-    const docType = allowed_types.includes(document_type) ? document_type : 'other';
-
-    const cloudResult = await cloudUpload(req.file.buffer, {
-      folder: 'pos-system/po-attachments',
-      public_id: `${Date.now()}-${Math.round(Math.random() * 1e6)}`,
-      resource_type: 'auto',
-    });
-
-    let storedName;
-    if (cloudResult) {
-      storedName = cloudResult.secure_url;
-    } else {
-      fs.mkdirSync(localUploadDir, { recursive: true });
-      const unique = `${Date.now()}-${Math.round(Math.random() * 1e6)}`;
-      storedName = `${unique}${path.extname(req.file.originalname)}`;
-      fs.writeFileSync(path.join(localUploadDir, storedName), req.file.buffer);
-    }
-
-    const result = await db.execute({ sql: 'INSERT INTO po_attachments (po_id, document_type, original_name, stored_name, mime_type, file_size) VALUES (?,?,?,?,?,?)', args: [po.id, docType, req.file.originalname, storedName, req.file.mimetype, req.file.size] });
-    const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM po_attachments WHERE id = ?', args: [Number(result.lastInsertRowid)] });
+    const row = await saveAttachment(po.id, req.file, req.body.document_type, { employeeId: req.employee?.id });
     res.status(201).json(row);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
@@ -1357,16 +1322,7 @@ router.get('/:id/attachments/:aid/download', async (req, res) => {
   try {
     const { rows: [att] } = await db.execute({ sql: 'SELECT * FROM po_attachments WHERE id = ? AND po_id = ?', args: [req.params.aid, req.params.id] });
     if (!att) return res.status(404).json({ error: 'Not found' });
-    if (att.stored_name.startsWith('https://')) {
-      // Cloud file — redirect with fl_attachment to force browser download
-      const downloadUrl = att.stored_name.replace('/upload/', '/upload/fl_attachment/');
-      return res.redirect(downloadUrl);
-    }
-    const filePath = path.join(localUploadDir, att.stored_name);
-    if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'File missing on server' });
-    res.setHeader('Content-Disposition', `attachment; filename="${att.original_name}"`);
-    res.setHeader('Content-Type', att.mime_type || 'application/octet-stream');
-    res.sendFile(filePath);
+    sendAttachment(res, att);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -1379,11 +1335,7 @@ router.delete('/:id/attachments/:aid', async (req, res) => {
     if (po && po.supplier_priced && att.document_type === 'supplier_invoice' && !['draft', 'cancelled'].includes(po.status)) {
       return res.status(400).json({ error: 'The supplier invoice can only be removed while the PO is a draft' });
     }
-    if (att.stored_name.startsWith('https://')) {
-      await cloudDestroy(att.stored_name, 'raw');
-    } else {
-      try { if (fs.existsSync(path.join(localUploadDir, att.stored_name))) fs.unlinkSync(path.join(localUploadDir, att.stored_name)); } catch(e) {}
-    }
+    try { await removeFile(att.stored_name); } catch(e) {}
     await db.execute({ sql: 'DELETE FROM po_attachments WHERE id = ?', args: [att.id] });
     res.json({ success: true });
   } catch(e) { res.status(500).json({ error: e.message }); }
@@ -1407,14 +1359,16 @@ router.delete('/:id', requirePermission('purchasing_delete'), async (req, res) =
         (SELECT COUNT(*) FROM purchase_order_items WHERE po_id = ? AND COALESCE(quantity_received, 0) > 0) AS received_lines,
         (SELECT COUNT(*) FROM ap_bills WHERE po_id = ?) AS bills,
         (SELECT COUNT(*) FROM ap_payments WHERE po_id = ?) AS payments,
-        (SELECT COUNT(*) FROM payment_requests WHERE po_id = ?) AS payment_requests`,
-      args: [po.id, po.id, po.id, po.id, po.id],
+        (SELECT COUNT(*) FROM payment_requests WHERE po_id = ?) AS payment_requests,
+        (SELECT COUNT(*) FROM po_forwarder_entries WHERE po_id = ?) + (SELECT COUNT(*) FROM purchase_order_items WHERE po_id = ? AND fwd_qty_purchased > 0) AS forwarding`,
+      args: [po.id, po.id, po.id, po.id, po.id, po.id, po.id],
     });
     const blockers = [];
     if (use.receipts || use.received_lines) blockers.push('goods were received on it');
     if (use.bills) blockers.push('it has an A/P bill');
     if (use.payments) blockers.push('a vendor payment was made against it');
     if (use.payment_requests) blockers.push('a payment request was raised against it');
+    if (use.forwarding) blockers.push('the freight forwarder recorded purchases or costs on it');
     if (blockers.length) return res.status(400).json({ error: `${po.po_number} can't be deleted — ${blockers.join(', ')}` });
 
     const { rows: atts } = await db.execute({ sql: 'SELECT stored_name FROM po_attachments WHERE po_id = ?', args: [po.id] });
@@ -1429,6 +1383,7 @@ router.delete('/:id', requirePermission('purchasing_delete'), async (req, res) =
       await tx.execute({ sql: `UPDATE purchase_requests SET status = 'approved', converted_to_po_id = NULL WHERE converted_to_po_id = ? AND status = 'converted'`, args: [po.id] });
       await tx.execute({ sql: 'UPDATE purchase_requests SET converted_to_po_id = NULL WHERE converted_to_po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM po_attachments WHERE po_id = ?', args: [po.id] });
+      await tx.execute({ sql: 'DELETE FROM po_forwarder_log WHERE po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM purchase_order_items WHERE po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM purchase_orders WHERE id = ?', args: [po.id] });
       await tx.commit();
@@ -1440,8 +1395,7 @@ router.delete('/:id', requirePermission('purchasing_delete'), async (req, res) =
     // Files go only once the rows are gone — a failed delete leaves them intact.
     for (const a of atts) {
       try {
-        if (a.stored_name.startsWith('https://')) await cloudDestroy(a.stored_name, 'raw');
-        else if (fs.existsSync(path.join(localUploadDir, a.stored_name))) fs.unlinkSync(path.join(localUploadDir, a.stored_name));
+        await removeFile(a.stored_name);
       } catch (e) { /* orphaned file is harmless */ }
     }
     console.log(`[purchase-orders] ${po.po_number} deleted by employee ${req.employee?.id ?? 'api'}`);

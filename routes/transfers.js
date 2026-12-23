@@ -106,7 +106,7 @@ router.get('/not-received', requireAnyPermission('transfers_receive', 'transfers
 router.get('/people', requireAnyPermission('transfers_pickup', 'transfers_dropoff', 'transfers_receive'), async (req, res) => {
   try {
     const { rows } = await db.execute({ sql: `SELECT id, first_name || ' ' || last_name AS name, is_driver FROM employees
-      WHERE active = 1 ORDER BY is_driver DESC, first_name, last_name`, args: [] });
+      WHERE active = 1 AND portal_supplier_id IS NULL ORDER BY is_driver DESC, first_name, last_name`, args: [] });
     res.json(rows);
   } catch(e) { res.status(500).json({ error: e.message }); }
 });

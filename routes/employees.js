@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
 const { db } = require('../database');
 const { createSession, destroySession, setSessionCookie, clearSessionCookie, readCookie } = require('../lib/sessionAuth');
 const { logActivity, clientIp } = require('../lib/sessionActivity');
@@ -20,6 +21,7 @@ function isBcryptHash(value) {
 // frontend's branch picker expects. `emp.permissions` must already be the
 // parsed object (not the raw JSON string) by the time this runs.
 async function attachBranches(emp) {
+  if (emp.portal_supplier_id) { emp.branches = []; emp.weather_branch = null; return; }
   if (emp.permissions && emp.permissions.multi_branch_access) {
     // multi_branch_access on the security group is the whole gate — every
     // active branch is available, not just whatever happens to be in
@@ -45,12 +47,16 @@ async function attachBranches(emp) {
 // commissions, security groups, etc.), not just the Employees management
 // screen itself. Restricting it to the `employees` permission would break
 // every one of those pickers for roles that don't manage employees.
+// Supplier / freight forwarder logins aren't staff, so they're left out unless
+// asked for (?external=1: the Employees and Active Sessions screens).
 router.get('/', requireAuth, async (req, res) => {
   try {
-    const { rows: employees } = await db.execute({ sql: `SELECT e.id, e.employee_number, e.first_name, e.last_name, e.username, e.role, e.active, e.created_at, e.security_group_id, e.default_branch_id, e.must_change_password, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, e.email, sg.name as security_group_name, b.name as default_branch_name
+    const { rows: employees } = await db.execute({ sql: `SELECT e.id, e.employee_number, e.first_name, e.last_name, e.username, e.role, e.active, e.created_at, e.security_group_id, e.default_branch_id, e.must_change_password, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, e.email, e.portal_supplier_id, ps.name as portal_supplier_name, sg.name as security_group_name, b.name as default_branch_name
       FROM employees e
+      LEFT JOIN suppliers ps ON e.portal_supplier_id = ps.id
       LEFT JOIN security_groups sg ON e.security_group_id = sg.id
       LEFT JOIN branches b ON e.default_branch_id = b.id
+      ${req.query.external ? '' : 'WHERE e.portal_supplier_id IS NULL'}
       ORDER BY e.first_name`, args: [] });
     // One batched query for every employee's branches instead of one query
     // per employee — this list is a lookup used across ~13 unrelated
@@ -209,11 +215,26 @@ async function saveEmployeeError(e, username) {
   return `The username "${username}" already belongs to ${x.first_name} ${x.last_name} (${x.employee_number}${Number(x.active) ? '' : ', inactive'}). ${Number(x.active) ? 'Edit that employee, or choose another username.' : 'Set the status filter to Inactive to find and reactivate them, or choose another username.'}`;
 }
 
+// A supplier / freight forwarder's login (portal_supplier_id): signs in with a
+// password and sees only their own POs (routes/forwarder.js). It holds no
+// security group, branch or staff role, and its PIN is random so it can't sign
+// in with one or be matched by a PIN approval. Returns the fields to save.
+async function portalAccount(body, existing) {
+  const id = 'portal_supplier_id' in body ? Number(body.portal_supplier_id) || null : existing?.portal_supplier_id || null;
+  if (!id) return { portal_supplier_id: null };
+  const { rows: [s] } = await db.execute({ sql: 'SELECT id FROM suppliers WHERE id = ?', args: [id] });
+  if (!s) throw new Error('Choose the supplier this login is for');
+  if (!body.password && !existing?.password) throw new Error('Set a login password for the supplier');
+  return { portal_supplier_id: id, security_group_id: null, default_branch_id: null, is_driver: 0, is_operator: 0, is_security: 0, is_salesperson: 0, skill_ids: [], copy_from_id: null, pin: crypto.randomBytes(16).toString('hex') };
+}
+
 // Adding needs employees_add and changing an existing employee employees_edit
 // (owner's rule, 2026-12-22): the form sets the PIN and security group, so any
 // other Employees permission must not reach it.
 router.post('/', requirePermission('employees_add'), async (req, res) => {
-  const { first_name, last_name, username, pin, password, must_change_password, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids, copy_from_id, copy_options } = req.body;
+  let portal;
+  try { portal = await portalAccount(req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const { first_name, last_name, username, pin, password, must_change_password, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids, copy_from_id, copy_options } = { ...req.body, ...portal };
   if (!first_name || !last_name || !username || !pin) return res.status(400).json({ error: 'Required fields missing' });
   if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
   try {
@@ -221,6 +242,7 @@ router.post('/', requirePermission('employees_add'), async (req, res) => {
     const passwordHash = password ? await bcrypt.hash(password, 10) : null;
     const result = await db.execute({ sql: 'INSERT INTO employees (employee_number,first_name,last_name,username,pin,password,must_change_password,security_group_id,default_branch_id,is_driver,is_operator,is_security,is_salesperson) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', args: [employee_number, first_name, last_name, username, pin, passwordHash, must_change_password ? 1 : 0, security_group_id || null, default_branch_id || null, is_driver ? 1 : 0, is_operator ? 1 : 0, is_security ? 1 : 0, is_salesperson ? 1 : 0] });
     const newId = Number(result.lastInsertRowid);
+    if (portal.portal_supplier_id) await db.execute({ sql: 'UPDATE employees SET portal_supplier_id = ? WHERE id = ?', args: [portal.portal_supplier_id, newId] });
     if ('email' in req.body) await saveEmployeeEmail(newId, req.body.email);
     if (default_branch_id) {
       await db.execute({ sql: 'INSERT OR IGNORE INTO employee_branches (employee_id, branch_id, is_default) VALUES (?,?,1)', args: [newId, default_branch_id] });
@@ -231,7 +253,7 @@ router.post('/', requirePermission('employees_add'), async (req, res) => {
       }
     }
     if (copy_from_id) await copyEmployeeAssociations(Number(copy_from_id), newId, copy_options || {});
-    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [newId] });
+    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,e.portal_supplier_id,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [newId] });
     res.status(201).json(emp);
   } catch (e) {
     res.status(400).json({ error: await saveEmployeeError(e, username) });
@@ -257,7 +279,13 @@ router.put('/:id/change-password', requireAuth, async (req, res) => {
 });
 
 router.put('/:id', requirePermission('employees_edit'), async (req, res) => {
-  const { first_name, last_name, username, pin, password, must_change_password, active, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids } = req.body;
+  let portal;
+  try {
+    const { rows: [was] } = await db.execute({ sql: 'SELECT password, portal_supplier_id FROM employees WHERE id = ?', args: [req.params.id] });
+    if (Number(req.params.id) === Number(req.employee?.id) && Number(req.body.portal_supplier_id)) throw new Error("You can't turn your own login into a supplier login");
+    portal = await portalAccount(req.body, was);
+  } catch (e) { return res.status(400).json({ error: e.message }); }
+  const { first_name, last_name, username, pin, password, must_change_password, active, security_group_id, default_branch_id, is_driver, is_operator, is_security, is_salesperson, skill_ids } = { ...req.body, ...portal };
   if (employeeEmailError(req.body)) return res.status(400).json({ error: employeeEmailError(req.body) });
   try {
     // The edit form omits `password` entirely when left blank ("leave blank
@@ -275,6 +303,8 @@ router.put('/:id', requirePermission('employees_edit'), async (req, res) => {
     } else {
       await db.execute({ sql: 'UPDATE employees SET first_name=?,last_name=?,username=?,password=?,must_change_password=?,active=?,security_group_id=?,default_branch_id=?,is_driver=?,is_operator=?,is_security=?,is_salesperson=? WHERE id=?', args: [first_name, last_name, username, passwordToStore, must_change_password?1:0, active??1, security_group_id||null, default_branch_id||null, is_driver?1:0, is_operator?1:0, is_security?1:0, is_salesperson?1:0, req.params.id] });
     }
+    await db.execute({ sql: 'UPDATE employees SET portal_supplier_id = ? WHERE id = ?', args: [portal.portal_supplier_id, req.params.id] });
+    if (portal.portal_supplier_id) await db.execute({ sql: 'DELETE FROM employee_branches WHERE employee_id = ?', args: [req.params.id] });
     if ('email' in req.body) await saveEmployeeEmail(req.params.id, req.body.email);
     if (default_branch_id) {
       await db.execute({ sql: 'INSERT OR IGNORE INTO employee_branches (employee_id, branch_id, is_default) VALUES (?,?,1)', args: [req.params.id, default_branch_id] });
@@ -286,7 +316,7 @@ router.put('/:id', requirePermission('employees_edit'), async (req, res) => {
         await db.execute({ sql: 'INSERT OR IGNORE INTO employee_skills (employee_id, skill_id) VALUES (?,?)', args: [req.params.id, skillId] });
       }
     }
-    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [req.params.id] });
+    const { rows: [emp] } = await db.execute({ sql: `SELECT e.id,e.employee_number,e.first_name,e.last_name,e.username,e.role,e.active,e.security_group_id,e.default_branch_id,e.is_driver,e.is_operator,e.is_security,e.is_salesperson,e.email,e.portal_supplier_id,sg.name as security_group_name,b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id=sg.id LEFT JOIN branches b ON e.default_branch_id=b.id WHERE e.id=?`, args: [req.params.id] });
     res.json(emp);
   } catch (e) {
     res.status(400).json({ error: await saveEmployeeError(e, username) });
@@ -316,7 +346,7 @@ router.post('/login', async (req, res) => {
     const { username, pin, password } = req.body;
     let emp = null;
     if (password) {
-      const { rows: [row] } = await db.execute({ sql: `SELECT e.id, e.first_name, e.last_name, e.username, e.password, e.role, e.must_change_password, e.security_group_id, e.default_branch_id, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, sg.name as security_group_name, sg.permissions, b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id = sg.id LEFT JOIN branches b ON e.default_branch_id = b.id WHERE e.username=? AND e.active=1`, args: [username] });
+      const { rows: [row] } = await db.execute({ sql: `SELECT e.id, e.first_name, e.last_name, e.username, e.password, e.role, e.must_change_password, e.security_group_id, e.default_branch_id, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, e.portal_supplier_id, sg.name as security_group_name, sg.permissions, b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id = sg.id LEFT JOIN branches b ON e.default_branch_id = b.id WHERE e.username=? AND e.active=1`, args: [username] });
       if (row) {
         // Lazy bcrypt migration: legacy plaintext passwords are compared
         // directly once, then immediately rehashed on success so every
@@ -335,7 +365,7 @@ router.post('/login', async (req, res) => {
         if (ok) { delete row.password; emp = row; }
       }
     } else if (pin) {
-      const { rows: [row] } = await db.execute({ sql: `SELECT e.id, e.first_name, e.last_name, e.username, e.role, e.must_change_password, e.security_group_id, e.default_branch_id, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, sg.name as security_group_name, sg.permissions, b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id = sg.id LEFT JOIN branches b ON e.default_branch_id = b.id WHERE e.username=? AND e.pin=? AND e.active=1`, args: [username, pin] });
+      const { rows: [row] } = await db.execute({ sql: `SELECT e.id, e.first_name, e.last_name, e.username, e.role, e.must_change_password, e.security_group_id, e.default_branch_id, e.is_driver, e.is_operator, e.is_security, e.is_salesperson, e.portal_supplier_id, sg.name as security_group_name, sg.permissions, b.name as default_branch_name FROM employees e LEFT JOIN security_groups sg ON e.security_group_id = sg.id LEFT JOIN branches b ON e.default_branch_id = b.id WHERE e.username=? AND e.pin=? AND e.active=1`, args: [username, pin] });
       emp = row || null;
     }
     if (!emp) {
@@ -343,7 +373,7 @@ router.post('/login', async (req, res) => {
       logActivity({ kind: 'login_failed', detail: String(username || '').slice(0, 100), ip: clientIp(req) });
       return res.status(401).json({ error: 'Invalid credentials' });
     }
-    emp.permissions = emp.permissions ? JSON.parse(emp.permissions) : {};
+    emp.permissions = emp.permissions && !emp.portal_supplier_id ? JSON.parse(emp.permissions) : {};
     await attachBranches(emp);
     const { token, sessionId } = await createSession(emp.id, req, emp.default_branch_id || null);
     logActivity({ sessionId, employeeId: emp.id, kind: 'login', detail: password ? 'password' : 'pin', ip: clientIp(req) });
