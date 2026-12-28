@@ -192,6 +192,20 @@ router.get('/assignments', requireAuth, async (req, res) => {
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// One line of the bin history (bin_moves; actions explained in database.js).
+// Names and codes are copied from the records as they are now, so run it
+// before anything it refers to is deleted from products or storage_bins.
+function binLogStmt(req, action, { product_id, from = null, to = null, branch_id, quantity, left = 0 }) {
+  const empId = req.employee?.id || null;
+  return {
+    sql: `INSERT INTO bin_moves (action, product_id, product_name, sku, from_bin_id, from_bin_code, to_bin_id, to_bin_code, branch_id, quantity, left_in_bin, employee_id, employee_name)
+      VALUES (?, ?, (SELECT name FROM products WHERE id = ?), (SELECT sku FROM products WHERE id = ?), ?, (SELECT bin_code FROM storage_bins WHERE id = ?), ?, (SELECT bin_code FROM storage_bins WHERE id = ?),
+        COALESCE(?, (SELECT COALESCE(sb.branch_id, z.branch_id) FROM storage_bins sb LEFT JOIN warehouse_zones z ON z.id = sb.zone_id WHERE sb.id = ?)),
+        ?, ?, ?, (SELECT TRIM(first_name || ' ' || last_name) FROM employees WHERE id = ?))`,
+    args: [action, product_id, product_id, product_id, from, from, to, to, branch_id || null, to || from, quantity, left, empId, empId],
+  };
+}
+
 // Warehouse → Bins → Items / Move: { bin_id, items: [{ id, quantity? }] } moves
 // product_bin_assignments to another bin at the same location, all or nothing.
 // No quantity = everything in the bin at that moment; an item the bin already
@@ -212,14 +226,13 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
     if (!bin.active) fail(`Bin ${bin.bin_code} is inactive`);
     const rows = [];
     for (const part of chunks([...wanted.keys()])) {
-      const r = await tx.execute({ sql: `SELECT a.*, p.name AS product_name, p.sku, sb.bin_code, COALESCE(a.branch_id, sb.branch_id, z.branch_id) AS location_id
+      const r = await tx.execute({ sql: `SELECT a.*, p.name AS product_name, sb.bin_code, COALESCE(a.branch_id, sb.branch_id, z.branch_id) AS location_id
         FROM product_bin_assignments a LEFT JOIN products p ON p.id = a.product_id
         LEFT JOIN storage_bins sb ON sb.id = a.bin_id LEFT JOIN warehouse_zones z ON z.id = sb.zone_id
         WHERE a.id IN (${part.map(() => '?').join(',')})`, args: part });
       rows.push(...r.rows);
     }
     if (rows.length !== wanted.size) fail('Some of these items are no longer in their bin — refresh the list and try again');
-    const { rows: [me] } = await tx.execute({ sql: "SELECT TRIM(first_name || ' ' || last_name) AS name FROM employees WHERE id = ?", args: [req.employee?.id || 0] });
     const stmts = [];
     let moved = 0;
     for (const a of rows) {
@@ -241,9 +254,7 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
       stmts.push(whole
         ? { sql: 'DELETE FROM product_bin_assignments WHERE id = ?', args: [a.id] }
         : { sql: 'UPDATE product_bin_assignments SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', args: [qty, a.id] });
-      stmts.push({ sql: `INSERT INTO bin_moves (product_id, product_name, sku, from_bin_id, from_bin_code, to_bin_id, to_bin_code, branch_id, quantity, left_in_bin, employee_id, employee_name)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-        args: [a.product_id, a.product_name, a.sku, a.bin_id, a.bin_code, bin.id, bin.bin_code, a.location_id || bin.location_id || null, qty, whole ? 0 : have - qty, req.employee?.id || null, me?.name || null] });
+      stmts.push(binLogStmt(req, 'move', { product_id: a.product_id, from: a.bin_id, to: bin.id, branch_id: a.location_id || bin.location_id, quantity: qty, left: whole ? 0 : have - qty }));
       moved++;
     }
     if (!moved) fail(`Already in bin ${bin.bin_code}`);
@@ -257,12 +268,13 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
   }
 });
 
-// Who moved what between bins, newest first. A bin, bay or shelf matches moves
+// The bin history, newest first: moves, assignments, removals and quantities
+// typed over (not sales, receipts or cycle counts). A bin, bay or shelf matches moves
 // out of it or into it; start/end are store days.
 const BIN_MOVES_MAX = 500;
 router.get('/bin-moves', requirePermission('warehouse'), async (req, res) => {
   try {
-    const { location_id, zone_id, shelf, bin_id, employee_id, q, start, end } = req.query;
+    const { location_id, zone_id, shelf, bin_id, employee_id, action, q, start, end } = req.query;
     let where = ' WHERE 1=1';
     const args = [];
     const add = (sql, ...vals) => { where += ` AND ${sql}`; args.push(...vals); };
@@ -271,6 +283,7 @@ router.get('/bin-moves', requirePermission('warehouse'), async (req, res) => {
     if (zone_id)     add('(fb.zone_id = ? OR tb.zone_id = ?)', zone_id, zone_id);
     if (shelf)       add('(fb.shelf = ? OR tb.shelf = ?)', shelf, shelf);
     if (employee_id) add('m.employee_id = ?', employee_id);
+    if (action)      add('m.action = ?', action);
     if (start)       add('date(m.created_at, ?) >= date(?)', storeOffsetModifier(), start);
     if (end)         add('date(m.created_at, ?) <= date(?)', storeOffsetModifier(), end);
     for (const w of String(q || '').toLowerCase().split(/\s+/).filter(Boolean)) {
@@ -291,26 +304,51 @@ router.post('/assignments', requireAnyPermission('warehouse', 'inventory_edit'),
     if (!product_id || !bin_id) return res.status(400).json({ error: 'product_id and bin_id required' });
     const { rows: [dupe] } = await db.execute({ sql: 'SELECT sb.bin_code FROM product_bin_assignments a JOIN storage_bins sb ON sb.id = a.bin_id WHERE a.product_id = ? AND a.bin_id = ?', args: [product_id, bin_id] });
     if (dupe) return res.status(400).json({ error: `This item is already in bin ${dupe.bin_code}` });
-    const result = await db.execute({ sql: 'INSERT INTO product_bin_assignments (product_id, bin_id, branch_id, quantity, is_primary) VALUES (?,?,?,?,?)', args: [product_id, bin_id, branch_id || null, quantity || 0, is_primary ? 1 : 0] });
+    const [result] = await db.batch([
+      { sql: 'INSERT INTO product_bin_assignments (product_id, bin_id, branch_id, quantity, is_primary) VALUES (?,?,?,?,?)', args: [product_id, bin_id, branch_id || null, quantity || 0, is_primary ? 1 : 0] },
+      binLogStmt(req, 'assign', { product_id, to: bin_id, branch_id, quantity: quantity || 0 }),
+    ], 'write');
     const { rows: [row] } = await db.execute({ sql: `SELECT a.*, p.name as product_name, p.sku, sb.bin_code FROM product_bin_assignments a LEFT JOIN products p ON a.product_id = p.id LEFT JOIN storage_bins sb ON a.bin_id = sb.id WHERE a.id = ?`, args: [Number(result.lastInsertRowid)] });
     res.status(201).json(row);
   } catch(e) { res.status(400).json({ error: e.message }); }
 });
 
 router.put('/assignments/:id', requireAnyPermission('warehouse', 'inventory_edit'), async (req, res) => {
+  const tx = await db.transaction('write');
+  let committed = false;
   try {
     const { quantity, is_primary } = req.body;
-    await db.execute({ sql: 'UPDATE product_bin_assignments SET quantity=?, is_primary=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', args: [quantity || 0, is_primary ? 1 : 0, req.params.id] });
-    const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM product_bin_assignments WHERE id = ?', args: [req.params.id] });
+    const { rows: [old] } = await tx.execute({ sql: 'SELECT * FROM product_bin_assignments WHERE id = ?', args: [req.params.id] });
+    if (!old) { const e = new Error('This item is no longer in that bin — refresh the list'); e.status = 404; throw e; }
+    await tx.execute({ sql: 'UPDATE product_bin_assignments SET quantity=?, is_primary=?, updated_at=CURRENT_TIMESTAMP WHERE id=?', args: [quantity || 0, is_primary ? 1 : 0, old.id] });
+    const { rows: [row] } = await tx.execute({ sql: 'SELECT * FROM product_bin_assignments WHERE id = ?', args: [old.id] });
+    const change = Number(row.quantity) - Number(old.quantity);
+    if (change) await tx.execute(binLogStmt(req, 'quantity', { product_id: old.product_id, from: old.bin_id, to: old.bin_id, branch_id: old.branch_id, quantity: change, left: row.quantity }));
+    await tx.commit();
+    committed = true;
     res.json(row);
-  } catch(e) { res.status(500).json({ error: e.message }); }
+  } catch(e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    res.status(e.status || 500).json({ error: e.message });
+  }
 });
 
 router.delete('/assignments/:id', requireAnyPermission('warehouse', 'inventory_edit'), async (req, res) => {
+  const tx = await db.transaction('write');
+  let committed = false;
   try {
-    await db.execute({ sql: 'DELETE FROM product_bin_assignments WHERE id = ?', args: [req.params.id] });
+    const { rows: [old] } = await tx.execute({ sql: 'SELECT * FROM product_bin_assignments WHERE id = ?', args: [req.params.id] });
+    if (old) {
+      await tx.execute({ sql: 'DELETE FROM product_bin_assignments WHERE id = ?', args: [old.id] });
+      await tx.execute(binLogStmt(req, 'remove', { product_id: old.product_id, from: old.bin_id, branch_id: old.branch_id, quantity: old.quantity }));
+    }
+    await tx.commit();
+    committed = true;
     res.json({ success: true });
-  } catch(e) { res.status(500).json({ error: e.message }); }
+  } catch(e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    res.status(500).json({ error: e.message });
+  }
 });
 
 // ─── SHIPMENTS ────────────────────────────────────────────────────────────────

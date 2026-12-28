@@ -4379,6 +4379,9 @@ async function _init() {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )`,
     'CREATE INDEX IF NOT EXISTS idx_bin_moves_created ON bin_moves(created_at)',
+    // move | assign (to_bin only) | remove (from_bin only) | quantity (typed
+    // over: same bin both sides, quantity = the change, left_in_bin = the new figure)
+    "ALTER TABLE bin_moves ADD COLUMN action TEXT NOT NULL DEFAULT 'move'",
   ];
   for (const sql of migrations) {
     try { await db.execute({ sql, args: [] }); } catch(e) {}

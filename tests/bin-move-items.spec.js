@@ -10,7 +10,7 @@ test('selected items, or all of them, move to another bin', async ({ page }) => 
   const [branch, other] = (await api(page, 'GET', '/branches')).filter(b => b.active);
   const [p1, p2, p3] = (await api(page, 'GET', '/products')).filter(p => !p.is_rental && !p.has_variations && p.product_type !== 'service');
   const mk = (code, b = branch, zone = `Bay ${s}`) => api(page, 'POST', '/warehouse/bins/locate', { branch_id: b.id, zone, shelf: '1', bin_code: `${code}${s}` });
-  const A = await mk('MA'), B = await mk('MB'), C = await mk('MC'), far = await mk('MF', other, `Far ${s}`);
+  const A = await mk('MA'), B = await mk('MB'), C = await mk('MC'), D = await mk('MD'), far = await mk('MF', other, `Far ${s}`);
   const put = (p, bin, quantity, is_primary = false) => api(page, 'POST', '/warehouse/assignments', { product_id: p.id, bin_id: bin.id, branch_id: branch.id, quantity, is_primary });
   const a1 = await put(p1, A, 10, true);
   await put(p2, A, 4);
@@ -62,8 +62,10 @@ test('selected items, or all of them, move to another bin', async ({ page }) => 
   await page.selectOption('#bin-filter-bin', String(A.id));
   await page.click('#bin-view-moves');
   const hist = page.locator('#bin-moves-tbody tr');
+  await expect(hist).toHaveCount(7); // 4 moves + the 3 assignments
+  await page.selectOption('#bin-moves-action', 'move');
   await expect(hist).toHaveCount(4);
-  const { moves } = await api(page, 'GET', `/warehouse/bin-moves?bin_id=${B.id}`);
+  const { moves } = await api(page, 'GET', `/warehouse/bin-moves?bin_id=${B.id}&action=move`);
   const me = await page.evaluate(() => ({ id: App.currentUser.id, name: `${App.currentUser.first_name} ${App.currentUser.last_name}` }));
   expect(moves).toHaveLength(4);
   expect(moves[3]).toMatchObject({ product_id: p1.id, from_bin_code: A.bin_code, to_bin_code: B.bin_code, quantity: 3, left_in_bin: 7, employee_id: me.id, employee_name: me.name, branch_id: branch.id });
@@ -72,10 +74,28 @@ test('selected items, or all of them, move to another bin', async ({ page }) => 
   await page.fill('#bin-moves-q', p1.sku);
   await expect(hist).toHaveCount(2);
   const today = await page.evaluate(() => App._storeDay());
-  expect((await api(page, 'GET', `/warehouse/bin-moves?bin_id=${A.id}&start=${today}&end=${today}`)).total).toBe(4);
+  expect((await api(page, 'GET', `/warehouse/bin-moves?bin_id=${A.id}&action=move&start=${today}&end=${today}`)).total).toBe(4);
   expect((await api(page, 'GET', `/warehouse/bin-moves?bin_id=${A.id}&end=2020-01-01`)).total).toBe(0);
   await page.fill('#bin-moves-q', '');
   await expect(hist).toHaveCount(4);
+
+  // Assigning, typing over a quantity and removing are in it too; saving the
+  // same quantity (a Primary change) isn't.
+  const d = await put(p1, D, 5);
+  await api(page, 'PUT', `/warehouse/assignments/${d.id}`, { quantity: 5, is_primary: true });
+  await page.evaluate(id => App.updateAssignmentQty(id, '2', 1), d.id);
+  await api(page, 'DELETE', `/warehouse/assignments/${d.id}`);
+  const log = (await api(page, 'GET', `/warehouse/bin-moves?bin_id=${D.id}`)).moves;
+  expect(log.map(m => m.action)).toEqual(['remove', 'quantity', 'assign']);
+  expect(log[0]).toMatchObject({ from_bin_code: D.bin_code, to_bin_code: null, quantity: 2, employee_name: me.name });
+  expect(log[1]).toMatchObject({ from_bin_code: D.bin_code, quantity: -3, left_in_bin: 2, sku: p1.sku });
+  expect(log[2]).toMatchObject({ from_bin_code: null, to_bin_code: D.bin_code, quantity: 5, branch_id: branch.id });
+  expect(await attempt(page, 'PUT', `/warehouse/assignments/${d.id}`, { quantity: 9 })).toContain('no longer in that bin');
+  await page.selectOption('#bin-moves-action', '');
+  await page.selectOption('#bin-filter-bin', String(D.id));
+  await expect(hist).toHaveCount(3);
+  await expect(hist.nth(1)).toContainText('5 → 2');
+  await page.selectOption('#bin-filter-bin', String(A.id));
   await page.click('#bin-view-items');
 
   // Select all ticks only what the search shows.

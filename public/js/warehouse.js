@@ -239,7 +239,7 @@ Object.assign(App, {
         <span style="margin-left:auto;display:flex;gap:6px">
           <button class="btn btn-sm" id="bin-view-bins" onclick="App._whSetBinView('bins')">Bins</button>
           <button class="btn btn-sm" id="bin-view-items" onclick="App._whSetBinView('items')">Items / Move</button>
-          <button class="btn btn-sm" id="bin-view-moves" onclick="App._whSetBinView('moves')">Move History</button>
+          <button class="btn btn-sm" id="bin-view-moves" onclick="App._whSetBinView('moves')">Bin History</button>
         </span>
       </div>
       <div id="bin-items-view" style="display:none">
@@ -259,13 +259,16 @@ Object.assign(App, {
       <div id="bin-moves-view" style="display:none">
         <div style="margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <input id="bin-moves-q" placeholder="Search item or SKU…" oninput="clearTimeout(App._whMovesTimer);App._whMovesTimer=setTimeout(()=>App.filterBins(),300)" style="width:220px">
+          <select id="bin-moves-action" onchange="App.filterBins()" style="width:165px">
+            <option value="">All Changes</option><option value="move">Moved</option><option value="quantity">Quantity changed</option><option value="assign">Assigned</option><option value="remove">Removed</option>
+          </select>
           <select id="bin-moves-who" onchange="App.filterBins()" style="width:175px"><option value="">Everyone</option></select>
           <label style="font-size:13px;color:var(--text-muted)">From</label><input type="date" id="bin-moves-start" onchange="App.filterBins()" style="width:150px">
           <label style="font-size:13px;color:var(--text-muted)">To</label><input type="date" id="bin-moves-end" onchange="App.filterBins()" style="width:150px">
           <span id="bin-moves-count" style="font-size:13px;color:var(--text-muted)"></span>
         </div>
         <table class="table">
-          <thead><tr><th>Date</th><th>Moved By</th><th>Item</th><th>SKU</th><th>From Bin</th><th>To Bin</th><th>Qty Moved</th><th>Left in Bin</th><th>Location</th></tr></thead>
+          <thead><tr><th>Date</th><th>By</th><th>Change</th><th>Item</th><th>SKU</th><th>From Bin</th><th>To Bin</th><th>Qty</th><th>Left in Bin</th><th>Location</th></tr></thead>
           <tbody id="bin-moves-tbody"></tbody>
         </table>
       </div>
@@ -334,25 +337,29 @@ Object.assign(App, {
       </tr>`).join('');
   },
 
+  // Actions as stored by binLogStmt (routes/warehouse.js). A quantity typed
+  // over has the same bin on both sides, so it's shown once, as old → new.
   _renderBinMoves({ moves, total, people }) {
+    const label = { move: 'Moved', quantity: 'Quantity changed', assign: 'Assigned', remove: 'Removed' };
     const esc = v => this.escapeAttr(v ?? '');
     const who = document.getElementById('bin-moves-who');
     const cur = who.value;
     who.innerHTML = `<option value="">Everyone</option>${people.map(p => `<option value="${p.id}">${esc(p.name || `#${p.id}`)}</option>`).join('')}`;
     who.value = people.some(p => String(p.id) === cur) ? cur : '';
-    document.getElementById('bin-moves-count').textContent = total > moves.length ? `Latest ${moves.length} of ${total} moves` : `${total} move${total === 1 ? '' : 's'}`;
+    document.getElementById('bin-moves-count').textContent = total > moves.length ? `Latest ${moves.length} of ${total} changes` : `${total} change${total === 1 ? '' : 's'}`;
     document.getElementById('bin-moves-tbody').innerHTML = moves.length ? moves.map(m => `
       <tr>
         <td style="white-space:nowrap">${this.fmtDateTime(m.created_at)}</td>
         <td>${esc(m.employee_name || '—')}</td>
+        <td>${label[m.action] || esc(m.action)}</td>
         <td><strong>${esc(m.product_name)}</strong></td>
         <td>${esc(m.sku)}</td>
-        <td>${esc(m.from_bin_code)}</td>
-        <td><strong>${esc(m.to_bin_code)}</strong></td>
-        <td>${m.quantity}</td>
-        <td>${m.left_in_bin}</td>
+        <td>${esc(m.from_bin_code || '—')}</td>
+        <td><strong>${m.action === 'quantity' ? '—' : esc(m.to_bin_code || '—')}</strong></td>
+        <td style="white-space:nowrap">${m.action === 'quantity' ? `${Math.round((m.left_in_bin - m.quantity) * 1e4) / 1e4} → ${m.left_in_bin}` : m.quantity}</td>
+        <td>${m.action === 'assign' ? '—' : m.left_in_bin}</td>
         <td>${esc(m.location_name || '—')}</td>
-      </tr>`).join('') : '<tr><td colspan="9" style="text-align:center;color:var(--text-muted)">No moves found</td></tr>';
+      </tr>`).join('') : '<tr><td colspan="10" style="text-align:center;color:var(--text-muted)">No changes found</td></tr>';
   },
 
   // Hides rows rather than redrawing, so ticks and quantities survive a search.
@@ -507,7 +514,7 @@ Object.assign(App, {
     if (zoneId)   q.set('zone_id', zoneId);
     if (shelf)    q.set('shelf', shelf);
     if (binId && view !== 'bins') q.set('bin_id', binId);
-    if (moves) for (const [k, id] of [['q', 'bin-moves-q'], ['employee_id', 'bin-moves-who'], ['start', 'bin-moves-start'], ['end', 'bin-moves-end']]) {
+    if (moves) for (const [k, id] of [['q', 'bin-moves-q'], ['employee_id', 'bin-moves-who'], ['action', 'bin-moves-action'], ['start', 'bin-moves-start'], ['end', 'bin-moves-end']]) {
       const v = document.getElementById(id)?.value.trim();
       if (v) q.set(k, v);
     }
