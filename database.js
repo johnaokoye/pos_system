@@ -4359,6 +4359,26 @@ async function _init() {
     )`,
     'CREATE INDEX IF NOT EXISTS idx_po_forwarder_log_po ON po_forwarder_log(po_id)',
     'CREATE INDEX IF NOT EXISTS idx_purchase_orders_forwarder ON purchase_orders(forwarder_id)',
+    // Items moved between bins (POST /warehouse/assignments/move). Names and
+    // codes are copied and nothing is a foreign key, so the history outlives
+    // a deleted bin or item.
+    `CREATE TABLE IF NOT EXISTS bin_moves (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER,
+      product_name TEXT,
+      sku TEXT,
+      from_bin_id INTEGER,
+      from_bin_code TEXT,
+      to_bin_id INTEGER,
+      to_bin_code TEXT,
+      branch_id INTEGER,
+      quantity REAL NOT NULL DEFAULT 0,
+      left_in_bin REAL NOT NULL DEFAULT 0,
+      employee_id INTEGER,
+      employee_name TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_bin_moves_created ON bin_moves(created_at)',
   ];
   for (const sql of migrations) {
     try { await db.execute({ sql, args: [] }); } catch(e) {}

@@ -7,6 +7,7 @@ const { syncToBranch } = require('../lib/stockLots');
 const { updateFulfillmentStatus } = require('./transactions');
 const { requireAuth, requirePermission, requireAnyPermission } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
+const { storeOffsetModifier } = require('../lib/storeTime');
 
 // ─── ZONES ────────────────────────────────────────────────────────────────────
 
@@ -211,13 +212,14 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
     if (!bin.active) fail(`Bin ${bin.bin_code} is inactive`);
     const rows = [];
     for (const part of chunks([...wanted.keys()])) {
-      const r = await tx.execute({ sql: `SELECT a.*, p.name AS product_name, sb.bin_code, COALESCE(a.branch_id, sb.branch_id, z.branch_id) AS location_id
+      const r = await tx.execute({ sql: `SELECT a.*, p.name AS product_name, p.sku, sb.bin_code, COALESCE(a.branch_id, sb.branch_id, z.branch_id) AS location_id
         FROM product_bin_assignments a LEFT JOIN products p ON p.id = a.product_id
         LEFT JOIN storage_bins sb ON sb.id = a.bin_id LEFT JOIN warehouse_zones z ON z.id = sb.zone_id
         WHERE a.id IN (${part.map(() => '?').join(',')})`, args: part });
       rows.push(...r.rows);
     }
     if (rows.length !== wanted.size) fail('Some of these items are no longer in their bin — refresh the list and try again');
+    const { rows: [me] } = await tx.execute({ sql: "SELECT TRIM(first_name || ' ' || last_name) AS name FROM employees WHERE id = ?", args: [req.employee?.id || 0] });
     const stmts = [];
     let moved = 0;
     for (const a of rows) {
@@ -239,6 +241,9 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
       stmts.push(whole
         ? { sql: 'DELETE FROM product_bin_assignments WHERE id = ?', args: [a.id] }
         : { sql: 'UPDATE product_bin_assignments SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', args: [qty, a.id] });
+      stmts.push({ sql: `INSERT INTO bin_moves (product_id, product_name, sku, from_bin_id, from_bin_code, to_bin_id, to_bin_code, branch_id, quantity, left_in_bin, employee_id, employee_name)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [a.product_id, a.product_name, a.sku, a.bin_id, a.bin_code, bin.id, bin.bin_code, a.location_id || bin.location_id || null, qty, whole ? 0 : have - qty, req.employee?.id || null, me?.name || null] });
       moved++;
     }
     if (!moved) fail(`Already in bin ${bin.bin_code}`);
@@ -250,6 +255,33 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
     if (!committed) await tx.rollback().catch(() => {});
     res.status(e.status || 500).json({ error: e.message });
   }
+});
+
+// Who moved what between bins, newest first. A bin, bay or shelf matches moves
+// out of it or into it; start/end are store days.
+const BIN_MOVES_MAX = 500;
+router.get('/bin-moves', requirePermission('warehouse'), async (req, res) => {
+  try {
+    const { location_id, zone_id, shelf, bin_id, employee_id, q, start, end } = req.query;
+    let where = ' WHERE 1=1';
+    const args = [];
+    const add = (sql, ...vals) => { where += ` AND ${sql}`; args.push(...vals); };
+    if (location_id) add('m.branch_id = ?', location_id);
+    if (bin_id)      add('(m.from_bin_id = ? OR m.to_bin_id = ?)', bin_id, bin_id);
+    if (zone_id)     add('(fb.zone_id = ? OR tb.zone_id = ?)', zone_id, zone_id);
+    if (shelf)       add('(fb.shelf = ? OR tb.shelf = ?)', shelf, shelf);
+    if (employee_id) add('m.employee_id = ?', employee_id);
+    if (start)       add('date(m.created_at, ?) >= date(?)', storeOffsetModifier(), start);
+    if (end)         add('date(m.created_at, ?) <= date(?)', storeOffsetModifier(), end);
+    for (const w of String(q || '').toLowerCase().split(/\s+/).filter(Boolean)) {
+      add("instr(LOWER(COALESCE(m.product_name, '') || ' ' || COALESCE(m.sku, '')), ?) > 0", w);
+    }
+    const from = `FROM bin_moves m LEFT JOIN storage_bins fb ON fb.id = m.from_bin_id LEFT JOIN storage_bins tb ON tb.id = m.to_bin_id${where}`;
+    const { rows } = await db.execute({ sql: `SELECT m.*, (SELECT name FROM branches WHERE id = m.branch_id) AS location_name ${from} ORDER BY m.id DESC LIMIT ${BIN_MOVES_MAX}`, args });
+    const { rows: [t] } = await db.execute({ sql: `SELECT COUNT(*) AS n ${from}`, args });
+    const { rows: people } = await db.execute('SELECT employee_id AS id, MAX(employee_name) AS name FROM bin_moves WHERE employee_id IS NOT NULL GROUP BY employee_id ORDER BY 2');
+    res.json({ moves: rows, total: Number(t.n), people });
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
 // Also from the product form's Bin Locations tab, so inventory_edit too.

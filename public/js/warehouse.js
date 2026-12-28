@@ -239,6 +239,7 @@ Object.assign(App, {
         <span style="margin-left:auto;display:flex;gap:6px">
           <button class="btn btn-sm" id="bin-view-bins" onclick="App._whSetBinView('bins')">Bins</button>
           <button class="btn btn-sm" id="bin-view-items" onclick="App._whSetBinView('items')">Items / Move</button>
+          <button class="btn btn-sm" id="bin-view-moves" onclick="App._whSetBinView('moves')">Move History</button>
         </span>
       </div>
       <div id="bin-items-view" style="display:none">
@@ -253,6 +254,19 @@ Object.assign(App, {
             <th>Item</th><th>SKU</th><th>Bin</th><th>Zone / Bay</th><th>Shelf</th><th>Location</th><th>Qty in Bin</th><th>Qty to Move</th>
           </tr></thead>
           <tbody id="bin-items-tbody"></tbody>
+        </table>
+      </div>
+      <div id="bin-moves-view" style="display:none">
+        <div style="margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <input id="bin-moves-q" placeholder="Search item or SKU…" oninput="clearTimeout(App._whMovesTimer);App._whMovesTimer=setTimeout(()=>App.filterBins(),300)" style="width:220px">
+          <select id="bin-moves-who" onchange="App.filterBins()" style="width:175px"><option value="">Everyone</option></select>
+          <label style="font-size:13px;color:var(--text-muted)">From</label><input type="date" id="bin-moves-start" onchange="App.filterBins()" style="width:150px">
+          <label style="font-size:13px;color:var(--text-muted)">To</label><input type="date" id="bin-moves-end" onchange="App.filterBins()" style="width:150px">
+          <span id="bin-moves-count" style="font-size:13px;color:var(--text-muted)"></span>
+        </div>
+        <table class="table">
+          <thead><tr><th>Date</th><th>Moved By</th><th>Item</th><th>SKU</th><th>From Bin</th><th>To Bin</th><th>Qty Moved</th><th>Left in Bin</th><th>Location</th></tr></thead>
+          <tbody id="bin-moves-tbody"></tbody>
         </table>
       </div>
       <table class="table" id="bins-table">
@@ -289,11 +303,10 @@ Object.assign(App, {
 
   _whSetBinView(view, reload = true) {
     this._whBinView = view;
-    const items = view === 'items';
-    document.getElementById('bin-items-view').style.display = items ? '' : 'none';
-    document.getElementById('bins-table').style.display = items ? 'none' : '';
-    document.getElementById('bin-view-bins').className = `btn btn-sm ${items ? 'btn-outline' : 'btn-primary'}`;
-    document.getElementById('bin-view-items').className = `btn btn-sm ${items ? 'btn-primary' : 'btn-outline'}`;
+    for (const [v, el] of [['bins', 'bins-table'], ['items', 'bin-items-view'], ['moves', 'bin-moves-view']]) {
+      document.getElementById(el).style.display = v === view ? '' : 'none';
+      document.getElementById(`bin-view-${v}`).className = `btn btn-sm ${v === view ? 'btn-primary' : 'btn-outline'}`;
+    }
     if (reload) return this.filterBins();
   },
 
@@ -319,6 +332,27 @@ Object.assign(App, {
         <td>${a.quantity}</td>
         <td><input type="number" class="bin-item-qty" min="0" max="${a.quantity}" step="any" value="${a.quantity}" ${Number(a.quantity) > 0 ? '' : 'disabled'} style="width:80px;padding:4px 6px"></td>
       </tr>`).join('');
+  },
+
+  _renderBinMoves({ moves, total, people }) {
+    const esc = v => this.escapeAttr(v ?? '');
+    const who = document.getElementById('bin-moves-who');
+    const cur = who.value;
+    who.innerHTML = `<option value="">Everyone</option>${people.map(p => `<option value="${p.id}">${esc(p.name || `#${p.id}`)}</option>`).join('')}`;
+    who.value = people.some(p => String(p.id) === cur) ? cur : '';
+    document.getElementById('bin-moves-count').textContent = total > moves.length ? `Latest ${moves.length} of ${total} moves` : `${total} move${total === 1 ? '' : 's'}`;
+    document.getElementById('bin-moves-tbody').innerHTML = moves.length ? moves.map(m => `
+      <tr>
+        <td style="white-space:nowrap">${this.fmtDateTime(m.created_at)}</td>
+        <td>${esc(m.employee_name || '—')}</td>
+        <td><strong>${esc(m.product_name)}</strong></td>
+        <td>${esc(m.sku)}</td>
+        <td>${esc(m.from_bin_code)}</td>
+        <td><strong>${esc(m.to_bin_code)}</strong></td>
+        <td>${m.quantity}</td>
+        <td>${m.left_in_bin}</td>
+        <td>${esc(m.location_name || '—')}</td>
+      </tr>`).join('') : '<tr><td colspan="9" style="text-align:center;color:var(--text-muted)">No moves found</td></tr>';
   },
 
   // Hides rows rather than redrawing, so ticks and quantities survive a search.
@@ -466,19 +500,26 @@ Object.assign(App, {
     const zoneId   = document.getElementById('bin-filter-zone')?.value;
     const shelf    = document.getElementById('bin-filter-shelf')?.value;
     const binId    = document.getElementById('bin-filter-bin')?.value;
-    const items    = this._whBinView === 'items';
+    const view     = this._whBinView;
+    const items    = view === 'items', moves = view === 'moves';
     const q = new URLSearchParams();
-    if (branchId) q.set(items ? 'location_id' : 'branch_id', branchId);
+    if (branchId) q.set(view === 'bins' ? 'branch_id' : 'location_id', branchId);
     if (zoneId)   q.set('zone_id', zoneId);
     if (shelf)    q.set('shelf', shelf);
-    if (binId && items) q.set('bin_id', binId);
+    if (binId && view !== 'bins') q.set('bin_id', binId);
+    if (moves) for (const [k, id] of [['q', 'bin-moves-q'], ['employee_id', 'bin-moves-who'], ['start', 'bin-moves-start'], ['end', 'bin-moves-end']]) {
+      const v = document.getElementById(id)?.value.trim();
+      if (v) q.set(k, v);
+    }
     // Only the latest choice may draw: an earlier, slower answer is dropped.
     const turn = this._whFilterTurn = (this._whFilterTurn || 0) + 1;
     try {
-      const rows = await this.api('GET', `/warehouse/${items ? 'assignments' : 'bins'}?${q}`);
-      const tbody = document.getElementById(items ? 'bin-items-tbody' : 'bins-tbody');
+      const rows = await this.api('GET', `/warehouse/${{ items: 'assignments', moves: 'bin-moves' }[view] || 'bins'}?${q}`);
+      const tbody = document.getElementById({ items: 'bin-items-tbody', moves: 'bin-moves-tbody' }[view] || 'bins-tbody');
       if (!tbody || turn !== this._whFilterTurn) return;
-      if (items) {
+      if (moves) {
+        this._renderBinMoves(rows);
+      } else if (items) {
         this._whBinItems = rows;
         tbody.innerHTML = this._renderBinItemRows(rows);
         this._whSearchBinItems();

@@ -58,6 +58,26 @@ test('selected items, or all of them, move to another bin', async ({ page }) => 
   expect(b[p2.id].quantity).toBe(5);
   expect(b[p3.id].quantity).toBe(0);
 
+  // Move History: who moved what, newest first, and nothing for refused moves.
+  await page.selectOption('#bin-filter-bin', String(A.id));
+  await page.click('#bin-view-moves');
+  const hist = page.locator('#bin-moves-tbody tr');
+  await expect(hist).toHaveCount(4);
+  const { moves } = await api(page, 'GET', `/warehouse/bin-moves?bin_id=${B.id}`);
+  const me = await page.evaluate(() => ({ id: App.currentUser.id, name: `${App.currentUser.first_name} ${App.currentUser.last_name}` }));
+  expect(moves).toHaveLength(4);
+  expect(moves[3]).toMatchObject({ product_id: p1.id, from_bin_code: A.bin_code, to_bin_code: B.bin_code, quantity: 3, left_in_bin: 7, employee_id: me.id, employee_name: me.name, branch_id: branch.id });
+  expect(moves.slice(0, 3).find(m => m.product_id === p1.id)).toMatchObject({ quantity: 7, left_in_bin: 0 });
+  await expect(hist.last()).toContainText(me.name);
+  await page.fill('#bin-moves-q', p1.sku);
+  await expect(hist).toHaveCount(2);
+  const today = await page.evaluate(() => App._storeDay());
+  expect((await api(page, 'GET', `/warehouse/bin-moves?bin_id=${A.id}&start=${today}&end=${today}`)).total).toBe(4);
+  expect((await api(page, 'GET', `/warehouse/bin-moves?bin_id=${A.id}&end=2020-01-01`)).total).toBe(0);
+  await page.fill('#bin-moves-q', '');
+  await expect(hist).toHaveCount(4);
+  await page.click('#bin-view-items');
+
   // Select all ticks only what the search shows.
   await page.selectOption('#bin-filter-bin', String(B.id));
   await expect(rows).toHaveCount(3);
@@ -73,5 +93,6 @@ test('selected items, or all of them, move to another bin', async ({ page }) => 
   await api(page, 'PUT', `/warehouse/bins/${C.id}`, { ...C, active: 0 });
   expect(await move(C, [{ id: b[p1.id].id }])).toContain('inactive');
   expect(await inBin(C)).toEqual({});
+  expect((await api(page, 'GET', `/warehouse/bin-moves?bin_id=${C.id}`)).total).toBe(0);
   expect((await inBin(B))[p1.id].quantity).toBe(10);
 });
