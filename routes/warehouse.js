@@ -90,13 +90,80 @@ router.post('/bins', requirePermission('warehouse'), async (req, res) => {
 });
 
 router.put('/bins/:id', requirePermission('warehouse'), async (req, res) => {
+  const tx = await db.transaction('write');
+  let committed = false;
   try {
     const { bin_code, description, capacity, active, zone_id, branch_id } = req.body;
-    await db.execute({ sql: 'UPDATE storage_bins SET bin_code=?, description=?, capacity=?, active=?, zone_id=?, branch_id=?, shelf=? WHERE id=?', args: [bin_code, description || null, capacity || null, active ?? 1, zone_id || null, branch_id || null, String(req.body.shelf || '').trim() || null, req.params.id] });
+    const before = await binPlace(tx, req.params.id);
+    await tx.execute({ sql: 'UPDATE storage_bins SET bin_code=?, description=?, capacity=?, active=?, zone_id=?, branch_id=?, shelf=? WHERE id=?', args: [bin_code, description || null, capacity || null, active ?? 1, zone_id || null, branch_id || null, String(req.body.shelf || '').trim() || null, req.params.id] });
+    if (before) await logRelocation(tx, req, before);
+    await tx.commit();
+    committed = true;
     const { rows: [row] } = await db.execute({ sql: `SELECT sb.*, z.name as zone_name, br.name as branch_name FROM storage_bins sb LEFT JOIN warehouse_zones z ON sb.zone_id = z.id LEFT JOIN branches br ON sb.branch_id = br.id WHERE sb.id = ?`, args: [req.params.id] });
     res.json(row);
-  } catch(e) { res.status(400).json({ error: e.message }); }
+  } catch (e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    res.status(400).json({ error: e.message });
+  }
 });
+
+// Move Bin on a bin's row: the bin, with everything in it, goes to another bay
+// and shelf at the same location: { zone, shelf } as typed; a new bay is
+// created. The items stay in the bin, so no quantity changes.
+router.post('/bins/:id/move', requirePermission('warehouse'), async (req, res) => {
+  const tx = await db.transaction('write');
+  let committed = false;
+  try {
+    const fail = (msg, status = 400) => { const e = new Error(msg); e.status = status; throw e; };
+    const zoneName = String(req.body.zone || '').trim();
+    let shelf = String(req.body.shelf || '').trim() || null;
+    const bin = await binPlace(tx, req.params.id);
+    if (!bin) fail('This bin no longer exists — refresh the list', 404);
+    if (!zoneName) fail('Enter the bay to move to');
+    if (!bin.location_id) fail(`Bin ${bin.bin_code} has no location — set it with Edit first`);
+    let { rows: [zone] } = await tx.execute({ sql: 'SELECT id, name FROM warehouse_zones WHERE branch_id = ? AND LOWER(TRIM(name)) = LOWER(?)', args: [bin.location_id, zoneName] });
+    const newBay = !zone;
+    if (newBay) zone = await createZone(tx, bin.location_id, zoneName);
+    // A shelf already in that bay keeps its spelling, so the filters list it once.
+    if (shelf) {
+      const { rows: [same] } = await tx.execute({ sql: 'SELECT shelf FROM storage_bins WHERE zone_id = ? AND id <> ? AND LOWER(shelf) = LOWER(?) LIMIT 1', args: [zone.id, bin.id, shelf] });
+      if (same) shelf = same.shelf;
+    }
+    await tx.execute({ sql: 'UPDATE storage_bins SET zone_id = ?, shelf = ?, branch_id = COALESCE(branch_id, ?) WHERE id = ?', args: [zone.id, shelf, bin.location_id, bin.id] });
+    if (!await logRelocation(tx, req, bin)) fail(`Bin ${bin.bin_code} is already there`);
+    await tx.commit();
+    committed = true;
+    res.json({ id: bin.id, bin_code: bin.bin_code, zone_id: zone.id, zone_name: zone.name, shelf, new_bay: newBay });
+  } catch (e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    res.status(e.status || 500).json({ error: e.message });
+  }
+});
+
+async function binPlace(tx, id) {
+  const { rows: [bin] } = await tx.execute({ sql: `SELECT sb.id, sb.bin_code, sb.zone_id, sb.shelf, z.name AS zone_name, COALESCE(sb.branch_id, z.branch_id) AS location_id, br.name AS location_name
+    FROM storage_bins sb LEFT JOIN warehouse_zones z ON z.id = sb.zone_id LEFT JOIN branches br ON br.id = COALESCE(sb.branch_id, z.branch_id)
+    WHERE sb.id = ?`, args: [id] });
+  return bin;
+}
+
+// Bin history line for a bin whose bay, shelf or location is no longer what it
+// was in `before` (from binPlace); false when it hasn't moved.
+async function logRelocation(tx, req, before) {
+  const now = await binPlace(tx, before.id);
+  const otherLocation = (before.location_id || null) !== (now.location_id || null);
+  if (!otherLocation && (before.zone_id || null) === (now.zone_id || null) && (before.shelf || null) === (now.shelf || null)) return false;
+  const place = b => [otherLocation ? b.location_name : null, b.zone_name, b.shelf && (/^shelf/i.test(b.shelf) ? b.shelf : `Shelf ${b.shelf}`)].filter(Boolean).join(', ') || null;
+  const empId = req.employee?.id || null;
+  await tx.execute({
+    sql: `INSERT INTO bin_moves (action, product_name, sku, quantity, left_in_bin, from_bin_id, from_bin_code, to_bin_id, to_bin_code, branch_id, from_zone_id, from_shelf, from_place, to_place, employee_id, employee_name)
+      SELECT 'relocate', GROUP_CONCAT(p.name || ' (' || a.quantity || ')', '; '), GROUP_CONCAT(p.sku, '; '), COALESCE(SUM(a.quantity), 0), COALESCE(SUM(a.quantity), 0),
+        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT TRIM(first_name || ' ' || last_name) FROM employees WHERE id = ?)
+      FROM product_bin_assignments a JOIN products p ON p.id = a.product_id WHERE a.bin_id = ?`,
+    args: [now.id, now.bin_code, now.id, now.bin_code, now.location_id || null, before.zone_id || null, before.shelf || null, place(before), place(now), empId, empId, now.id],
+  });
+  return true;
+}
 
 // From a product's Bin Locations tab: Location (branch) + Zone / Bay + Shelf
 // + Bin Number typed in. An existing bin with that number is used (it must
@@ -268,8 +335,8 @@ router.post('/assignments/move', requirePermission('warehouse'), async (req, res
   }
 });
 
-// The bin history, newest first: moves, assignments, removals and quantities
-// typed over (not sales, receipts or cycle counts). A bin, bay or shelf matches moves
+// The bin history, newest first: moves, assignments, removals, quantities typed
+// over and bins moved to another bay or shelf (not sales, receipts or cycle counts). A bin, bay or shelf matches moves
 // out of it or into it; start/end are store days.
 const BIN_MOVES_MAX = 500;
 router.get('/bin-moves', requirePermission('warehouse'), async (req, res) => {
@@ -280,8 +347,8 @@ router.get('/bin-moves', requirePermission('warehouse'), async (req, res) => {
     const add = (sql, ...vals) => { where += ` AND ${sql}`; args.push(...vals); };
     if (location_id) add('m.branch_id = ?', location_id);
     if (bin_id)      add('(m.from_bin_id = ? OR m.to_bin_id = ?)', bin_id, bin_id);
-    if (zone_id)     add('(fb.zone_id = ? OR tb.zone_id = ?)', zone_id, zone_id);
-    if (shelf)       add('(fb.shelf = ? OR tb.shelf = ?)', shelf, shelf);
+    if (zone_id)     add('(fb.zone_id = ? OR tb.zone_id = ? OR m.from_zone_id = ?)', zone_id, zone_id, zone_id);
+    if (shelf)       add('(fb.shelf = ? OR tb.shelf = ? OR m.from_shelf = ?)', shelf, shelf, shelf);
     if (employee_id) add('m.employee_id = ?', employee_id);
     if (action)      add('m.action = ?', action);
     if (start)       add('date(m.created_at, ?) >= date(?)', storeOffsetModifier(), start);

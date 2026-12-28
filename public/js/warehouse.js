@@ -260,7 +260,7 @@ Object.assign(App, {
         <div style="margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
           <input id="bin-moves-q" placeholder="Search item or SKU…" oninput="clearTimeout(App._whMovesTimer);App._whMovesTimer=setTimeout(()=>App.filterBins(),300)" style="width:220px">
           <select id="bin-moves-action" onchange="App.filterBins()" style="width:165px">
-            <option value="">All Changes</option><option value="move">Moved</option><option value="quantity">Quantity changed</option><option value="assign">Assigned</option><option value="remove">Removed</option>
+            <option value="">All Changes</option><option value="move">Moved</option><option value="quantity">Quantity changed</option><option value="assign">Assigned</option><option value="remove">Removed</option><option value="relocate">Bin moved</option>
           </select>
           <select id="bin-moves-who" onchange="App.filterBins()" style="width:175px"><option value="">Everyone</option></select>
           <label style="font-size:13px;color:var(--text-muted)">From</label><input type="date" id="bin-moves-start" onchange="App.filterBins()" style="width:150px">
@@ -340,7 +340,8 @@ Object.assign(App, {
   // Actions as stored by binLogStmt (routes/warehouse.js). A quantity typed
   // over has the same bin on both sides, so it's shown once, as old → new.
   _renderBinMoves({ moves, total, people }) {
-    const label = { move: 'Moved', quantity: 'Quantity changed', assign: 'Assigned', remove: 'Removed' };
+    const label = { move: 'Moved', quantity: 'Quantity changed', assign: 'Assigned', remove: 'Removed', relocate: 'Bin moved' };
+    const place = (code, at) => `${esc(code)}<div style="font-size:11px;font-weight:400;color:var(--text-muted)">${esc(at || 'No bay')}</div>`;
     const esc = v => this.escapeAttr(v ?? '');
     const who = document.getElementById('bin-moves-who');
     const cur = who.value;
@@ -352,10 +353,10 @@ Object.assign(App, {
         <td style="white-space:nowrap">${this.fmtDateTime(m.created_at)}</td>
         <td>${esc(m.employee_name || '—')}</td>
         <td>${label[m.action] || esc(m.action)}</td>
-        <td><strong>${esc(m.product_name)}</strong></td>
+        <td>${m.action === 'relocate' ? `<span style="font-size:12px">${esc(m.product_name || 'Empty bin')}</span>` : `<strong>${esc(m.product_name)}</strong>`}</td>
         <td>${esc(m.sku)}</td>
-        <td>${esc(m.from_bin_code || '—')}</td>
-        <td><strong>${m.action === 'quantity' ? '—' : esc(m.to_bin_code || '—')}</strong></td>
+        <td>${m.action === 'relocate' ? place(m.from_bin_code, m.from_place) : esc(m.from_bin_code || '—')}</td>
+        <td><strong>${m.action === 'quantity' ? '—' : m.action === 'relocate' ? place(m.to_bin_code, m.to_place) : esc(m.to_bin_code || '—')}</strong></td>
         <td style="white-space:nowrap">${m.action === 'quantity' ? `${Math.round((m.left_in_bin - m.quantity) * 1e4) / 1e4} → ${m.left_in_bin}` : m.quantity}</td>
         <td>${m.action === 'assign' ? '—' : m.left_in_bin}</td>
         <td>${esc(m.location_name || '—')}</td>
@@ -482,6 +483,71 @@ Object.assign(App, {
     } catch (e) { btn.disabled = false; this.alert(e.message, 'error'); }
   },
 
+  // Move Bin: the bin itself, with its items, to another bay / shelf at the
+  // same location. Bay and shelf are typed or picked; a new bay is created.
+  showMoveBin(id) {
+    const b = (this._whAllBins || []).find(x => x.id === id);
+    if (!b) return;
+    if (!b.location_id) return this.alert(`Bin ${b.bin_code} has no location — set it with Edit first`, 'error');
+    const esc = v => this.escapeAttr(v ?? '');
+    const zones = (this._whZones || []).filter(z => String(z.branch_id) === String(b.location_id));
+    const location = (this._whBranches || []).find(x => String(x.id) === String(b.location_id))?.name;
+    this._whBinMove = { bin: b, zones };
+    this.showModal(`
+      <div class="modal" style="max-width:460px">
+        <div class="modal-header">
+          <span class="modal-title">Move Bin ${esc(b.bin_code)}</span>
+          <button class="modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div style="font-size:13px;margin-bottom:14px">
+            <div><strong>Now in:</strong> ${esc([b.zone_name, b.shelf && (/^shelf/i.test(b.shelf) ? b.shelf : `Shelf ${b.shelf}`)].filter(Boolean).join(', ') || 'No bay')}${location ? ` (${esc(location)})` : ''}</div>
+            <div style="max-height:120px;overflow-y:auto"><strong>Moves with it:</strong> ${b.items ? esc(b.items) : 'Empty bin'}</div>
+          </div>
+          <div class="input-row">
+            <div class="form-group"><label>New Zone / Bay *</label>
+              <input id="mb-zone" list="mb-zones" placeholder="e.g. Bay 8" autocomplete="off" oninput="App._whMoveBinHint()">
+              <datalist id="mb-zones">${zones.map(z => `<option value="${esc(z.name)}"></option>`).join('')}</datalist>
+            </div>
+            <div class="form-group"><label>New Shelf</label>
+              <input id="mb-shelf" list="mb-shelves" placeholder="e.g. 3" autocomplete="off">
+              <datalist id="mb-shelves"></datalist>
+            </div>
+          </div>
+          <div id="mb-hint" style="font-size:13px;color:#b45309"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="mb-save" onclick="App.moveBin()">Move Bin</button>
+        </div>
+      </div>`);
+  },
+
+  // Offers the shelves of the bay typed, and says when that bay is a new one.
+  _whMoveBinHint() {
+    const name = document.getElementById('mb-zone').value.trim();
+    const zone = this._whBinMove.zones.find(z => z.name.trim().toLowerCase() === name.toLowerCase());
+    const shelves = [...new Set((this._whAllBins || []).filter(b => zone && b.zone_id === zone.id && b.shelf).map(b => b.shelf))]
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    document.getElementById('mb-shelves').innerHTML = shelves.map(v => `<option value="${this.escapeAttr(v)}"></option>`).join('');
+    document.getElementById('mb-hint').textContent = name && !zone ? `${name} is a new bay — it will be created.` : '';
+  },
+
+  async moveBin() {
+    const zone = document.getElementById('mb-zone').value.trim();
+    if (!zone) return this.alert('Enter the bay to move to', 'error');
+    const btn = document.getElementById('mb-save');
+    btn.disabled = true;
+    try {
+      const r = await this.api('POST', `/warehouse/bins/${this._whBinMove.bin.id}/move`, { zone, shelf: document.getElementById('mb-shelf').value.trim() });
+      this.closeModal();
+      this.alert(`Bin ${r.bin_code} moved to ${r.zone_name}${r.shelf ? `, ${/^shelf/i.test(r.shelf) ? r.shelf : `Shelf ${r.shelf}`}` : ''}`);
+      [this._whAllBins, this._whZones] = await Promise.all([this.api('GET', '/warehouse/bins'), this.api('GET', '/warehouse/zones')]);
+      this._whBinFilterOptions();
+      await this.filterBins();
+    } catch (e) { btn.disabled = false; this.alert(e.message, 'error'); }
+  },
+
   _renderBinRows(bins) {
     if (!bins.length) return '<tr><td colspan="8" style="text-align:center;color:var(--text-muted)">No bins found</td></tr>';
     const esc = v => this.escapeAttr(v ?? '');
@@ -496,6 +562,7 @@ Object.assign(App, {
         <td><span class="badge ${b.active?'badge-success':'badge-secondary'}">${b.active?'Active':'Inactive'}</span></td>
         <td style="text-align:right;white-space:nowrap">
           ${b.assignment_count ? `<button class="btn btn-sm btn-outline" onclick="App._whMoveFromBin(${b.id})">Move Items</button>` : ''}
+          <button class="btn btn-sm btn-outline" onclick="App.showMoveBin(${b.id})">Move Bin</button>
           <button class="btn btn-sm btn-outline" onclick="App.showBinModal(App._whAllBins.find(b=>b.id===${b.id}))">Edit</button>
           <button class="btn btn-sm btn-danger" onclick="App.deleteBin(${b.id})">Delete</button>
         </td>

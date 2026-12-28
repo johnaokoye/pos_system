@@ -4382,6 +4382,13 @@ async function _init() {
     // move | assign (to_bin only) | remove (from_bin only) | quantity (typed
     // over: same bin both sides, quantity = the change, left_in_bin = the new figure)
     "ALTER TABLE bin_moves ADD COLUMN action TEXT NOT NULL DEFAULT 'move'",
+    // relocate = the bin itself moved to another bay / shelf: same bin both
+    // sides, no product_id, product_name / sku list what was in it, quantity =
+    // the total in it. The bay and shelf it left are kept for the filters.
+    'ALTER TABLE bin_moves ADD COLUMN from_zone_id INTEGER',
+    'ALTER TABLE bin_moves ADD COLUMN from_shelf TEXT',
+    'ALTER TABLE bin_moves ADD COLUMN from_place TEXT',
+    'ALTER TABLE bin_moves ADD COLUMN to_place TEXT',
   ];
   for (const sql of migrations) {
     try { await db.execute({ sql, args: [] }); } catch(e) {}
