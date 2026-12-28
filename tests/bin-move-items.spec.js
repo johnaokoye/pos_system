@@ -1,0 +1,77 @@
+import { test, expect } from './fixtures.js';
+
+// Warehouse → Bins → Items / Move: filter by location and bin, tick items (or
+// Select all) and move them to another bin at the same location.
+const api = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d), [method, url, data]);
+const attempt = (page, method, url, data) => page.evaluate(([m, u, d]) => App.api(m, u, d).then(() => 'accepted', e => e.message), [method, url, data]);
+
+test('selected items, or all of them, move to another bin', async ({ page }) => {
+  const s = `${Date.now()}`.slice(-7);
+  const [branch, other] = (await api(page, 'GET', '/branches')).filter(b => b.active);
+  const [p1, p2, p3] = (await api(page, 'GET', '/products')).filter(p => !p.is_rental && !p.has_variations && p.product_type !== 'service');
+  const mk = (code, b = branch, zone = `Bay ${s}`) => api(page, 'POST', '/warehouse/bins/locate', { branch_id: b.id, zone, shelf: '1', bin_code: `${code}${s}` });
+  const A = await mk('MA'), B = await mk('MB'), C = await mk('MC'), far = await mk('MF', other, `Far ${s}`);
+  const put = (p, bin, quantity, is_primary = false) => api(page, 'POST', '/warehouse/assignments', { product_id: p.id, bin_id: bin.id, branch_id: branch.id, quantity, is_primary });
+  const a1 = await put(p1, A, 10, true);
+  await put(p2, A, 4);
+  await put(p3, A, 0);
+  await put(p2, B, 1);
+  const inBin = async bin => Object.fromEntries((await api(page, 'GET', `/warehouse/assignments?bin_id=${bin.id}`)).map(r => [r.product_id, r]));
+
+  await page.evaluate(() => { App.warehouseTab = 'bins'; return App.showSection('warehouse'); });
+  await page.waitForSelector('#bin-filter-bin');
+  await page.selectOption('#bin-filter-branch', String(other.id));
+  await expect(page.locator(`#bin-filter-bin option[value="${A.id}"]`)).toHaveCount(0);
+  await expect(page.locator(`#bin-filter-bin option[value="${far.id}"]`)).toHaveCount(1);
+  await page.selectOption('#bin-filter-branch', String(branch.id));
+  await page.selectOption('#bin-filter-bin', String(A.id));
+  await expect(page.locator('#bins-tbody tr')).toHaveCount(1);
+
+  // Part of one item: the rest, and the Primary mark, stay behind.
+  await page.click('#bins-tbody button:has-text("Move Items")');
+  const rows = page.locator('#bin-items-tbody tr[data-asn]');
+  await expect(rows).toHaveCount(3);
+  await expect(page.locator('#bin-items-move')).toBeDisabled();
+  const row1 = page.locator(`#bin-items-tbody tr[data-asn="${a1.id}"]`);
+  await row1.locator('.bin-item-cb').check();
+  await row1.locator('.bin-item-qty').fill('3');
+  await page.click('#bin-items-move');
+  await expect(page.locator(`#mv-bin option[value="${far.id}"]`)).toHaveCount(0);
+  await expect(page.locator(`#mv-bin option[value="${A.id}"]`)).toHaveCount(0);
+  await page.fill('#mv-bin-search', `MB${s}`);
+  await page.selectOption('#mv-bin', String(B.id));
+  await page.click('#mv-save');
+  await expect(page.locator('.modal-overlay')).toHaveCount(0);
+  await expect(row1.locator('.bin-item-qty')).toHaveValue('7');
+  expect((await inBin(A))[p1.id]).toMatchObject({ quantity: 7, is_primary: 1 });
+  expect((await inBin(B))[p1.id]).toMatchObject({ quantity: 3, is_primary: 0 });
+
+  // Everything shown: adds to what bin B already holds.
+  await page.check('#bin-items-all');
+  await expect(page.locator('#bin-items-selected')).toHaveText('3 of 3 selected');
+  await page.click('#bin-items-move');
+  await page.selectOption('#mv-bin', String(B.id));
+  await page.click('#mv-save');
+  await expect(rows).toHaveCount(0);
+  const b = await inBin(B);
+  expect(b[p1.id]).toMatchObject({ quantity: 10, is_primary: 1, branch_id: branch.id });
+  expect(b[p2.id].quantity).toBe(5);
+  expect(b[p3.id].quantity).toBe(0);
+
+  // Select all ticks only what the search shows.
+  await page.selectOption('#bin-filter-bin', String(B.id));
+  await expect(rows).toHaveCount(3);
+  await page.fill('#bin-item-search', p1.sku);
+  await page.check('#bin-items-all');
+  const shown = await page.locator('#bin-items-tbody tr[data-asn]:visible').count();
+  await expect(page.locator('#bin-items-selected')).toHaveText(`${shown} of 3 selected`);
+
+  // Refused, with nothing moved: another location, too many, inactive bin.
+  const move = (bin, items) => attempt(page, 'POST', '/warehouse/assignments/move', { bin_id: bin.id, items });
+  expect(await move(far, [{ id: b[p1.id].id }])).toContain('branch transfer');
+  expect(await move(C, [{ id: b[p2.id].id }, { id: b[p1.id].id, quantity: 11 }])).toContain('Only 10');
+  await api(page, 'PUT', `/warehouse/bins/${C.id}`, { ...C, active: 0 });
+  expect(await move(C, [{ id: b[p1.id].id }])).toContain('inactive');
+  expect(await inBin(C)).toEqual({});
+  expect((await inBin(B))[p1.id].quantity).toBe(10);
+});

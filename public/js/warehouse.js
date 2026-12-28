@@ -229,21 +229,216 @@ Object.assign(App, {
       </div>` : ''}
       <div style="margin-bottom:12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <label style="font-size:13px;color:var(--text-muted)">Filter:</label>
-        <select id="bin-filter-branch" onchange="App.filterBins()" style="width:175px">
+        <select id="bin-filter-branch" onchange="App._whBinFilterOptions();App.filterBins()" style="width:175px">
           <option value="">All Locations</option>
           ${activeBranches.map(b=>`<option value="${b.id}">${b.name}${b.is_warehouse?' 🏭':''}</option>`).join('')}
         </select>
-        <select id="bin-filter-zone" onchange="App._whShelfOptions('bin');App.filterBins()" style="width:175px">
-          <option value="">All Zones / Bays</option>
-          ${zones.map(z=>`<option value="${z.id}">${this.escapeAttr(z.name)} (${this.escapeAttr(z.branch_name)})</option>`).join('')}
-        </select>
-        <select id="bin-filter-shelf" onchange="App.filterBins()" style="width:140px">${this._whShelfOptionsHtml(bins)}</select>
+        <select id="bin-filter-zone" onchange="App._whBinFilterOptions();App.filterBins()" style="width:175px"></select>
+        <select id="bin-filter-shelf" onchange="App._whBinFilterOptions();App.filterBins()" style="width:140px"></select>
+        <select id="bin-filter-bin" onchange="App.filterBins()" style="width:175px"></select>
+        <span style="margin-left:auto;display:flex;gap:6px">
+          <button class="btn btn-sm" id="bin-view-bins" onclick="App._whSetBinView('bins')">Bins</button>
+          <button class="btn btn-sm" id="bin-view-items" onclick="App._whSetBinView('items')">Items / Move</button>
+        </span>
       </div>
-      <table class="table">
+      <div id="bin-items-view" style="display:none">
+        <div style="margin-bottom:10px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+          <input id="bin-item-search" placeholder="Search item or SKU…" oninput="App._whSearchBinItems()" style="width:240px">
+          <span id="bin-items-selected" style="font-size:13px;color:var(--text-muted)"></span>
+          <button class="btn btn-primary btn-sm" id="bin-items-move" style="margin-left:auto" onclick="App.showMoveBinItems()">Move Selected</button>
+        </div>
+        <table class="table">
+          <thead><tr>
+            <th style="width:110px"><label style="display:flex;gap:6px;align-items:center;cursor:pointer;margin:0;white-space:nowrap"><input type="checkbox" id="bin-items-all" onchange="App._whSelectAllBinItems(this.checked)"> Select all</label></th>
+            <th>Item</th><th>SKU</th><th>Bin</th><th>Zone / Bay</th><th>Shelf</th><th>Location</th><th>Qty in Bin</th><th>Qty to Move</th>
+          </tr></thead>
+          <tbody id="bin-items-tbody"></tbody>
+        </table>
+      </div>
+      <table class="table" id="bins-table">
         <thead><tr><th>Bin Code</th><th>Zone / Bay</th><th>Shelf</th><th>Location</th><th>Items in Bin</th><th>Capacity</th><th>Status</th><th></th></tr></thead>
         <tbody id="bins-tbody">${this._renderBinRows(bins)}</tbody>
       </table>
       ${bins.length===0?'<div class="empty-state"><p>No bins yet. Add zones first, then create bins within them.</p></div>':''}`;
+    this._whBinItems = [];
+    this._whBinFilterOptions();
+    this._whSetBinView('bins', false);
+  },
+
+  // Each box on the Bins tab offers only what's inside the boxes before it:
+  // location → zone / bay → shelf → bin.
+  _whBinFilterOptions() {
+    const box = k => document.getElementById(`bin-filter-${k}`);
+    if (!box('bin')) return;
+    const esc = v => this.escapeAttr(v);
+    const fill = (sel, first, opts) => {
+      const cur = sel.value;
+      sel.innerHTML = `<option value="">${first}</option>${opts.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}`;
+      sel.value = opts.some(([v]) => String(v) === cur) ? cur : '';
+    };
+    const branchId = box('branch').value;
+    fill(box('zone'), 'All Zones / Bays', (this._whZones || []).filter(z => !branchId || String(z.branch_id) === branchId)
+      .map(z => [z.id, `${z.name} (${z.branch_name})`]));
+    const zoneId = box('zone').value;
+    const atBranch = (this._whAllBins || []).filter(b => !branchId || String(b.location_id) === branchId);
+    box('shelf').innerHTML = this._whShelfOptionsHtml(atBranch, zoneId, box('shelf').value);
+    const shelf = box('shelf').value;
+    fill(box('bin'), 'All Bins', atBranch.filter(b => (!zoneId || String(b.zone_id) === zoneId) && (!shelf || b.shelf === shelf))
+      .map(b => [b.id, b.bin_code]));
+  },
+
+  _whSetBinView(view, reload = true) {
+    this._whBinView = view;
+    const items = view === 'items';
+    document.getElementById('bin-items-view').style.display = items ? '' : 'none';
+    document.getElementById('bins-table').style.display = items ? 'none' : '';
+    document.getElementById('bin-view-bins').className = `btn btn-sm ${items ? 'btn-outline' : 'btn-primary'}`;
+    document.getElementById('bin-view-items').className = `btn btn-sm ${items ? 'btn-primary' : 'btn-outline'}`;
+    if (reload) return this.filterBins();
+  },
+
+  // "Move Items" on a bin's row: the Items / Move view for just that bin.
+  _whMoveFromBin(binId) {
+    document.getElementById('bin-filter-bin').value = String(binId);
+    document.getElementById('bin-item-search').value = '';
+    return this._whSetBinView('items');
+  },
+
+  _renderBinItemRows(rows) {
+    if (!rows.length) return '<tr><td colspan="9" style="text-align:center;color:var(--text-muted)">No items in these bins</td></tr>';
+    const esc = v => this.escapeAttr(v ?? '');
+    return rows.map(a => `
+      <tr data-asn="${a.id}">
+        <td><input type="checkbox" class="bin-item-cb" aria-label="Select ${esc(a.product_name)}" onchange="App._whBinItemsChanged()"></td>
+        <td><strong>${esc(a.product_name)}</strong>${a.is_primary ? ' <span class="badge badge-success">Primary</span>' : ''}</td>
+        <td>${esc(a.sku)}</td>
+        <td><strong>${esc(a.bin_code)}</strong></td>
+        <td>${esc(a.zone_name || '—')}</td>
+        <td>${esc(a.shelf || '—')}</td>
+        <td>${esc(a.location_name || '—')}</td>
+        <td>${a.quantity}</td>
+        <td><input type="number" class="bin-item-qty" min="0" max="${a.quantity}" step="any" value="${a.quantity}" ${Number(a.quantity) > 0 ? '' : 'disabled'} style="width:80px;padding:4px 6px"></td>
+      </tr>`).join('');
+  },
+
+  // Hides rows rather than redrawing, so ticks and quantities survive a search.
+  _whSearchBinItems() {
+    const words = (document.getElementById('bin-item-search')?.value || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const byId = new Map((this._whBinItems || []).map(a => [String(a.id), a]));
+    document.querySelectorAll('#bin-items-tbody tr[data-asn]').forEach(tr => {
+      const a = byId.get(tr.dataset.asn);
+      const text = `${a?.product_name || ''} ${a?.sku || ''}`.toLowerCase();
+      tr.style.display = words.every(w => text.includes(w)) ? '' : 'none';
+    });
+    this._whBinItemsChanged();
+  },
+
+  _whSelectAllBinItems(on) {
+    document.querySelectorAll('#bin-items-tbody tr[data-asn]').forEach(tr => {
+      if (tr.style.display !== 'none') tr.querySelector('.bin-item-cb').checked = on;
+    });
+    this._whBinItemsChanged();
+  },
+
+  _whBinItemsChanged() {
+    const trs = [...document.querySelectorAll('#bin-items-tbody tr[data-asn]')];
+    const ticked = tr => tr.querySelector('.bin-item-cb').checked;
+    const shown = trs.filter(tr => tr.style.display !== 'none');
+    const n = trs.filter(ticked).length;
+    const shownTicked = shown.filter(ticked).length;
+    const all = document.getElementById('bin-items-all');
+    all.checked = shown.length > 0 && shownTicked === shown.length;
+    all.indeterminate = shownTicked > 0 && shownTicked < shown.length;
+    document.getElementById('bin-items-selected').textContent = `${n} of ${trs.length} selected`;
+    document.getElementById('bin-items-move').disabled = !n;
+  },
+
+  showMoveBinItems() {
+    const byId = new Map((this._whBinItems || []).map(a => [String(a.id), a]));
+    const picked = [];
+    for (const tr of document.querySelectorAll('#bin-items-tbody tr[data-asn]')) {
+      if (!tr.querySelector('.bin-item-cb').checked) continue;
+      const a = byId.get(tr.dataset.asn);
+      const have = Number(a.quantity) || 0;
+      const qty = have > 0 ? Number(tr.querySelector('.bin-item-qty').value) : have;
+      if (have > 0 && !(qty > 0 && qty <= have)) return this.alert(`${a.product_name}: enter a quantity to move from 1 to ${have}`, 'error');
+      picked.push({ a, qty, whole: qty === have });
+    }
+    if (!picked.length) return this.alert('Select the items to move', 'error');
+    const locations = [...new Set(picked.map(p => p.a.location_id).filter(Boolean).map(String))];
+    if (locations.length > 1) return this.alert('These items are at different locations — filter to one location first. Stock moves between locations with a branch transfer.', 'error');
+    const from = [...new Set(picked.map(p => String(p.a.bin_id)))];
+    this._whMove = {
+      picked,
+      bins: (this._whAllBins || []).filter(b => b.active && (!locations.length || String(b.location_id) === locations[0])
+        && !(from.length === 1 && String(b.id) === from[0])),
+    };
+    const esc = v => this.escapeAttr(v ?? '');
+    this.showModal(`
+      <div class="modal" style="max-width:560px">
+        <div class="modal-header">
+          <span class="modal-title">Move ${picked.length} Item${picked.length === 1 ? '' : 's'} to Another Bin</span>
+          <button class="modal-close">✕</button>
+        </div>
+        <div class="modal-body">
+          <div style="max-height:200px;overflow-y:auto;margin-bottom:14px">
+            <table class="table" style="font-size:13px">
+              <thead><tr><th>Item</th><th>From Bin</th><th>Qty</th></tr></thead>
+              <tbody>${picked.map(p => `<tr><td>${esc(p.a.product_name)}</td><td>${esc(p.a.bin_code)}</td><td>${p.qty}</td></tr>`).join('')}</tbody>
+            </table>
+          </div>
+          <div class="form-group"><label>Move to Bin *${picked[0].a.location_name ? ` (${esc(picked[0].a.location_name)})` : ''}</label>
+            <input id="mv-bin-search" placeholder="Search bin, bay or shelf…" autocomplete="off" oninput="App._whMoveBinOptions()" style="margin-bottom:6px">
+            <select id="mv-bin" size="7" style="height:auto" onchange="App._whMoveCapacity()"></select>
+          </div>
+          <div id="mv-capacity" style="font-size:13px;color:#b45309"></div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
+          <button class="btn btn-primary" id="mv-save" onclick="App.moveBinItems()">Move</button>
+        </div>
+      </div>`);
+    this._whMoveBinOptions();
+  },
+
+  _whMoveBinOptions() {
+    const sel = document.getElementById('mv-bin');
+    const words = document.getElementById('mv-bin-search').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const cur = sel.value;
+    const label = b => [b.bin_code, b.zone_name, b.shelf ? `Shelf ${b.shelf}` : null].filter(Boolean).join(' — ');
+    const bins = this._whMove.bins.filter(b => words.every(w => label(b).toLowerCase().includes(w)));
+    sel.innerHTML = bins.length ? bins.map(b => `<option value="${b.id}">${this.escapeAttr(label(b))}</option>`).join('')
+      : '<option value="" disabled>No other active bins found at this location</option>';
+    sel.value = bins.some(b => String(b.id) === cur) ? cur : '';
+    this._whMoveCapacity();
+  },
+
+  // A bin's capacity is a guide, so going over it warns but doesn't stop.
+  _whMoveCapacity() {
+    const bin = this._whMove.bins.find(b => String(b.id) === document.getElementById('mv-bin').value);
+    let msg = '';
+    if (bin?.capacity) {
+      const total = (Number(bin.total_qty) || 0) + this._whMove.picked.reduce((t, p) => t + (String(p.a.bin_id) === String(bin.id) ? 0 : p.qty), 0);
+      if (total > bin.capacity) msg = `Bin ${bin.bin_code} would hold ${total}, over its capacity of ${bin.capacity}.`;
+    }
+    document.getElementById('mv-capacity').textContent = msg;
+  },
+
+  async moveBinItems() {
+    const binId = document.getElementById('mv-bin').value;
+    if (!binId) return this.alert('Choose the bin to move to', 'error');
+    const btn = document.getElementById('mv-save');
+    btn.disabled = true;
+    try {
+      const r = await this.api('POST', '/warehouse/assignments/move', {
+        bin_id: Number(binId),
+        items: this._whMove.picked.map(p => (p.whole ? { id: p.a.id } : { id: p.a.id, quantity: p.qty })),
+      });
+      this.closeModal();
+      this.alert(`${r.moved} item${r.moved === 1 ? '' : 's'} moved to bin ${r.bin_code}${r.skipped ? ` (${r.skipped} already there)` : ''}`);
+      this._whAllBins = await this.api('GET', '/warehouse/bins');
+      await this.filterBins();
+    } catch (e) { btn.disabled = false; this.alert(e.message, 'error'); }
   },
 
   _renderBinRows(bins) {
@@ -259,7 +454,8 @@ Object.assign(App, {
         <td>${b.capacity||'—'}</td>
         <td><span class="badge ${b.active?'badge-success':'badge-secondary'}">${b.active?'Active':'Inactive'}</span></td>
         <td style="text-align:right;white-space:nowrap">
-          <button class="btn btn-sm btn-outline" onclick='App.showBinModal(${JSON.stringify(b)})'>Edit</button>
+          ${b.assignment_count ? `<button class="btn btn-sm btn-outline" onclick="App._whMoveFromBin(${b.id})">Move Items</button>` : ''}
+          <button class="btn btn-sm btn-outline" onclick="App.showBinModal(App._whAllBins.find(b=>b.id===${b.id}))">Edit</button>
           <button class="btn btn-sm btn-danger" onclick="App.deleteBin(${b.id})">Delete</button>
         </td>
       </tr>`).join('');
@@ -269,13 +465,27 @@ Object.assign(App, {
     const branchId = document.getElementById('bin-filter-branch')?.value;
     const zoneId   = document.getElementById('bin-filter-zone')?.value;
     const shelf    = document.getElementById('bin-filter-shelf')?.value;
-    let url = '/warehouse/bins?';
-    if (branchId) url += `branch_id=${branchId}&`;
-    if (zoneId)   url += `zone_id=${zoneId}&`;
-    if (shelf)    url += `shelf=${encodeURIComponent(shelf)}&`;
-    const bins = await this.api('GET', url);
-    const tbody = document.getElementById('bins-tbody');
-    if (tbody) tbody.innerHTML = this._renderBinRows(bins);
+    const binId    = document.getElementById('bin-filter-bin')?.value;
+    const items    = this._whBinView === 'items';
+    const q = new URLSearchParams();
+    if (branchId) q.set(items ? 'location_id' : 'branch_id', branchId);
+    if (zoneId)   q.set('zone_id', zoneId);
+    if (shelf)    q.set('shelf', shelf);
+    if (binId && items) q.set('bin_id', binId);
+    // Only the latest choice may draw: an earlier, slower answer is dropped.
+    const turn = this._whFilterTurn = (this._whFilterTurn || 0) + 1;
+    try {
+      const rows = await this.api('GET', `/warehouse/${items ? 'assignments' : 'bins'}?${q}`);
+      const tbody = document.getElementById(items ? 'bin-items-tbody' : 'bins-tbody');
+      if (!tbody || turn !== this._whFilterTurn) return;
+      if (items) {
+        this._whBinItems = rows;
+        tbody.innerHTML = this._renderBinItemRows(rows);
+        this._whSearchBinItems();
+      } else {
+        tbody.innerHTML = this._renderBinRows(binId ? rows.filter(b => String(b.id) === binId) : rows);
+      }
+    } catch (e) { this.alert(e.message, 'error'); }
   },
 
   // Shelf filter (Bins and Product Assignments tabs): the shelves in the

@@ -60,7 +60,9 @@ router.get('/bins', requireAuth, async (req, res) => {
   try {
     const { zone_id, branch_id, shelf } = req.query;
     let sql = `SELECT sb.*, z.name as zone_name, z.code as zone_code, br.name as branch_name,
+      COALESCE(sb.branch_id, z.branch_id) as location_id,
       (SELECT COUNT(*) FROM product_bin_assignments WHERE bin_id = sb.id) as assignment_count,
+      (SELECT COALESCE(SUM(quantity), 0) FROM product_bin_assignments WHERE bin_id = sb.id) as total_qty,
       (SELECT GROUP_CONCAT(p.name || ' (' || a.quantity || ')', '; ') FROM product_bin_assignments a JOIN products p ON p.id = a.product_id WHERE a.bin_id = sb.id) as items
       FROM storage_bins sb
       LEFT JOIN warehouse_zones z ON sb.zone_id = z.id
@@ -162,9 +164,11 @@ router.delete('/bins/:id', requirePermission('warehouse'), async (req, res) => {
 
 router.get('/assignments', requireAuth, async (req, res) => {
   try {
-    const { bin_id, product_id, branch_id, zone_id, shelf } = req.query;
+    const { bin_id, product_id, branch_id, zone_id, shelf, location_id } = req.query;
     let sql = `SELECT a.*, p.name as product_name, p.sku, p.stock_qty as total_stock,
-      sb.bin_code, sb.shelf, sb.zone_id, z.name as zone_name, br.name as branch_name, c.name as category_name
+      sb.bin_code, sb.shelf, sb.zone_id, z.name as zone_name, br.name as branch_name, c.name as category_name,
+      COALESCE(a.branch_id, sb.branch_id, z.branch_id) as location_id,
+      (SELECT name FROM branches WHERE id = COALESCE(a.branch_id, sb.branch_id, z.branch_id)) as location_name
       FROM product_bin_assignments a
       LEFT JOIN products p ON a.product_id = p.id
       LEFT JOIN storage_bins sb ON a.bin_id = sb.id
@@ -176,12 +180,76 @@ router.get('/assignments', requireAuth, async (req, res) => {
     if (bin_id)     { sql += ' AND a.bin_id = ?';     params.push(bin_id); }
     if (product_id) { sql += ' AND a.product_id = ?'; params.push(product_id); }
     if (branch_id)  { sql += ' AND a.branch_id = ?';  params.push(branch_id); }
+    // The item's location, taken from its bin when the line itself has none.
+    // Number(): COALESCE has no column type, so a text id would never match.
+    if (location_id) { sql += ' AND COALESCE(a.branch_id, sb.branch_id, z.branch_id) = ?'; params.push(Number(location_id)); }
     if (zone_id)    { sql += ' AND sb.zone_id = ?';   params.push(zone_id); }
     if (shelf)      { sql += ' AND sb.shelf = ?';     params.push(shelf); }
     sql += ' ORDER BY z.name, sb.shelf, sb.bin_code, p.name';
     const { rows } = await db.execute({ sql, args: params });
     res.json(rows);
   } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// Warehouse → Bins → Items / Move: { bin_id, items: [{ id, quantity? }] } moves
+// product_bin_assignments to another bin at the same location, all or nothing.
+// No quantity = everything in the bin at that moment; an item the bin already
+// holds is added to. Stock levels don't change, so another location's bin is
+// refused (that's a transfer).
+router.post('/assignments/move', requirePermission('warehouse'), async (req, res) => {
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  const wanted = new Map(items.map(i => [Number(i?.id), i?.quantity]));
+  if (!wanted.size) return res.status(400).json({ error: 'Select the items to move' });
+  const tx = await db.transaction('write');
+  let committed = false;
+  try {
+    const fail = msg => { const e = new Error(msg); e.status = 400; throw e; };
+    const { rows: [bin] } = await tx.execute({ sql: `SELECT sb.*, COALESCE(sb.branch_id, z.branch_id) AS location_id, br.name AS location_name
+      FROM storage_bins sb LEFT JOIN warehouse_zones z ON z.id = sb.zone_id LEFT JOIN branches br ON br.id = COALESCE(sb.branch_id, z.branch_id)
+      WHERE sb.id = ?`, args: [Number(req.body.bin_id) || 0] });
+    if (!bin) fail('Choose the bin to move to');
+    if (!bin.active) fail(`Bin ${bin.bin_code} is inactive`);
+    const rows = [];
+    for (const part of chunks([...wanted.keys()])) {
+      const r = await tx.execute({ sql: `SELECT a.*, p.name AS product_name, sb.bin_code, COALESCE(a.branch_id, sb.branch_id, z.branch_id) AS location_id
+        FROM product_bin_assignments a LEFT JOIN products p ON p.id = a.product_id
+        LEFT JOIN storage_bins sb ON sb.id = a.bin_id LEFT JOIN warehouse_zones z ON z.id = sb.zone_id
+        WHERE a.id IN (${part.map(() => '?').join(',')})`, args: part });
+      rows.push(...r.rows);
+    }
+    if (rows.length !== wanted.size) fail('Some of these items are no longer in their bin — refresh the list and try again');
+    const stmts = [];
+    let moved = 0;
+    for (const a of rows) {
+      if (Number(a.bin_id) === Number(bin.id)) continue;
+      if (a.location_id && Number(a.location_id) !== Number(bin.location_id)) {
+        fail(`${a.product_name} is at another location than bin ${bin.bin_code}${bin.location_name ? ` (${bin.location_name})` : ''} — use a branch transfer to move stock between locations`);
+      }
+      const have = Number(a.quantity) || 0;
+      const ask = wanted.get(Number(a.id));
+      const all = ask === undefined || ask === null;
+      const qty = all ? have : Number(ask);
+      if (!all && !(qty > 0)) fail(`Enter how many of ${a.product_name} to move`);
+      if (qty > have && !all) fail(`Only ${have} of ${a.product_name} in bin ${a.bin_code}`);
+      const whole = all || qty === have;
+      stmts.push({ sql: `INSERT INTO product_bin_assignments (product_id, bin_id, branch_id, quantity, is_primary) VALUES (?,?,?,?,?)
+        ON CONFLICT(product_id, bin_id) DO UPDATE SET quantity = quantity + excluded.quantity, is_primary = MAX(COALESCE(is_primary, 0), excluded.is_primary),
+          branch_id = COALESCE(branch_id, excluded.branch_id), updated_at = CURRENT_TIMESTAMP`,
+        args: [a.product_id, bin.id, a.location_id || bin.location_id || null, qty, whole && a.is_primary ? 1 : 0] });
+      stmts.push(whole
+        ? { sql: 'DELETE FROM product_bin_assignments WHERE id = ?', args: [a.id] }
+        : { sql: 'UPDATE product_bin_assignments SET quantity = quantity - ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', args: [qty, a.id] });
+      moved++;
+    }
+    if (!moved) fail(`Already in bin ${bin.bin_code}`);
+    for (const part of chunks(stmts)) await tx.batch(part);
+    await tx.commit();
+    committed = true;
+    res.json({ moved, skipped: rows.length - moved, bin_code: bin.bin_code });
+  } catch (e) {
+    if (!committed) await tx.rollback().catch(() => {});
+    res.status(e.status || 500).json({ error: e.message });
+  }
 });
 
 // Also from the product form's Bin Locations tab, so inventory_edit too.
