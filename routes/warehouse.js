@@ -107,33 +107,46 @@ router.put('/bins/:id', requirePermission('warehouse'), async (req, res) => {
   }
 });
 
-// Move Bin on a bin's row: the bin, with everything in it, goes to another bay
-// and shelf at the same location: { zone, shelf } as typed; a new bay is
-// created. The items stay in the bin, so no quantity changes.
-router.post('/bins/:id/move', requirePermission('warehouse'), async (req, res) => {
+// Move Bin / Move Selected Bins: bins, with everything in them, go to another
+// bay at the same location, all or nothing: { bin_ids, zone, shelf? }. The bay
+// is a name: one that exists is used, else it's created. No shelf = each bin
+// keeps its own. The items stay in their bins, so no quantity changes.
+router.post('/bins/move', requirePermission('warehouse'), async (req, res) => {
+  const ids = [...new Set((Array.isArray(req.body.bin_ids) ? req.body.bin_ids : []).map(Number).filter(Boolean))];
+  const zoneName = String(req.body.zone || '').trim();
+  if (!ids.length) return res.status(400).json({ error: 'Select the bins to move' });
+  if (!zoneName) return res.status(400).json({ error: 'Choose the bay to move to' });
   const tx = await db.transaction('write');
   let committed = false;
   try {
     const fail = (msg, status = 400) => { const e = new Error(msg); e.status = status; throw e; };
-    const zoneName = String(req.body.zone || '').trim();
-    let shelf = String(req.body.shelf || '').trim() || null;
-    const bin = await binPlace(tx, req.params.id);
-    if (!bin) fail('This bin no longer exists — refresh the list', 404);
-    if (!zoneName) fail('Enter the bay to move to');
-    if (!bin.location_id) fail(`Bin ${bin.bin_code} has no location — set it with Edit first`);
-    let { rows: [zone] } = await tx.execute({ sql: 'SELECT id, name FROM warehouse_zones WHERE branch_id = ? AND LOWER(TRIM(name)) = LOWER(?)', args: [bin.location_id, zoneName] });
+    const bins = [];
+    for (const id of ids) {
+      const bin = await binPlace(tx, id);
+      if (!bin) fail('Some of these bins no longer exist — refresh the list', 404);
+      if (!bin.location_id) fail(`Bin ${bin.bin_code} has no location — set it with Edit first`);
+      bins.push(bin);
+    }
+    const locationId = bins[0].location_id;
+    if (bins.some(b => b.location_id !== locationId)) fail('These bins are at different locations — move one location at a time');
+    let { rows: [zone] } = await tx.execute({ sql: 'SELECT id, name FROM warehouse_zones WHERE branch_id = ? AND LOWER(TRIM(name)) = LOWER(?)', args: [locationId, zoneName] });
     const newBay = !zone;
-    if (newBay) zone = await createZone(tx, bin.location_id, zoneName);
+    if (newBay) zone = await createZone(tx, locationId, zoneName);
     // A shelf already in that bay keeps its spelling, so the filters list it once.
+    let shelf = String(req.body.shelf || '').trim() || null;
     if (shelf) {
-      const { rows: [same] } = await tx.execute({ sql: 'SELECT shelf FROM storage_bins WHERE zone_id = ? AND id <> ? AND LOWER(shelf) = LOWER(?) LIMIT 1', args: [zone.id, bin.id, shelf] });
+      const { rows: [same] } = await tx.execute({ sql: `SELECT shelf FROM storage_bins WHERE zone_id = ? AND id NOT IN (SELECT value FROM json_each(?)) AND LOWER(shelf) = LOWER(?) LIMIT 1`, args: [zone.id, JSON.stringify(ids), shelf] });
       if (same) shelf = same.shelf;
     }
-    await tx.execute({ sql: 'UPDATE storage_bins SET zone_id = ?, shelf = ?, branch_id = COALESCE(branch_id, ?) WHERE id = ?', args: [zone.id, shelf, bin.location_id, bin.id] });
-    if (!await logRelocation(tx, req, bin)) fail(`Bin ${bin.bin_code} is already there`);
+    let moved = 0;
+    for (const bin of bins) {
+      await tx.execute({ sql: 'UPDATE storage_bins SET zone_id = ?, shelf = COALESCE(?, shelf), branch_id = COALESCE(branch_id, ?) WHERE id = ?', args: [zone.id, shelf, locationId, bin.id] });
+      if (await logRelocation(tx, req, bin)) moved++;
+    }
+    if (!moved) fail(bins.length === 1 ? `Bin ${bins[0].bin_code} is already there` : 'These bins are already there');
     await tx.commit();
     committed = true;
-    res.json({ id: bin.id, bin_code: bin.bin_code, zone_id: zone.id, zone_name: zone.name, shelf, new_bay: newBay });
+    res.json({ moved, skipped: bins.length - moved, zone_id: zone.id, zone_name: zone.name, shelf, new_bay: newBay });
   } catch (e) {
     if (!committed) await tx.rollback().catch(() => {});
     res.status(e.status || 500).json({ error: e.message });

@@ -129,8 +129,12 @@ test('a bin moves with its items to a new bay and shelf', async ({ page }) => {
   await page.selectOption('#bin-filter-bin', String(bin.id));
   await page.click('#bins-tbody button:has-text("Move Bin")');
   await expect(page.locator('.modal-body')).toContainText(`Old ${s}, SHELF 11`);
-  await page.fill('#mb-zone', `New ${s}`);
+  await page.selectOption('#mb-zone', 'new');
+  await page.fill('#mb-zone-new', `New ${s}`);
   await expect(page.locator('#mb-hint')).toContainText('will be created');
+  await page.fill('#mb-zone-new', `old ${s}`);
+  await expect(page.locator('#mb-hint')).toContainText('already exists');
+  await page.fill('#mb-zone-new', `New ${s}`);
   await page.fill('#mb-shelf', '3');
   await page.click('#mb-save');
   await expect(page.locator('.modal-overlay')).toHaveCount(0);
@@ -151,9 +155,9 @@ test('a bin moves with its items to a new bay and shelf', async ({ page }) => {
   expect(old.moves[0].product_name).toContain(p.name);
 
   // The same place, whatever the case, is refused; an existing bay is reused.
-  const move = (zone, shelf) => attempt(page, 'POST', `/warehouse/bins/${bin.id}/move`, { zone, shelf });
+  const move = (zone, shelf) => attempt(page, 'POST', '/warehouse/bins/move', { bin_ids: [bin.id], zone, shelf });
   expect(await move(`NEW ${s}`, '3')).toContain('already there');
-  expect(await move('', '3')).toContain('Enter the bay');
+  expect(await move('', '3')).toContain('Choose the bay');
   expect(await move(`old ${s}`, '4')).toBe('accepted');
   expect((await api(page, 'GET', '/warehouse/zones')).filter(z => z.name.toLowerCase() === `old ${s}`)).toHaveLength(1);
 
@@ -164,4 +168,53 @@ test('a bin moves with its items to a new bay and shelf', async ({ page }) => {
   expect(await count()).toBe(2);
   await api(page, 'PUT', `/warehouse/bins/${bin.id}`, { ...b, shelf: '5' });
   expect(await count()).toBe(3);
+});
+
+test('ticked bins, or every bin in a bay, move to a bay picked from the list', async ({ page }) => {
+  const s = `${Date.now()}`.slice(-7);
+  const [branch, other] = (await api(page, 'GET', '/branches')).filter(b => b.active);
+  const mk = (code, zone, shelf, b = branch) => api(page, 'POST', '/warehouse/bins/locate', { branch_id: b.id, zone, shelf, bin_code: `${code}${s}` });
+  const A = await mk('BA', `From ${s}`, '1'), B = await mk('BB', `From ${s}`, '2'), C = await mk('BC', `From ${s}`, '3');
+  const T = await mk('BT', `To ${s}`, 'Top'), far = await mk('BF', `Far ${s}`, '1', other);
+  const places = async () => Object.fromEntries((await api(page, 'GET', '/warehouse/bins')).map(b => [b.id, `${b.zone_name}/${b.shelf}`]));
+
+  await page.evaluate(() => { App.warehouseTab = 'bins'; return App.showSection('warehouse'); });
+  await page.waitForSelector('#bin-filter-zone');
+  await expect(page.locator('#bins-move')).toBeDisabled();
+  await page.selectOption('#bin-filter-zone', String(A.zone_id));
+  const rows = page.locator('#bins-tbody tr');
+  await expect(rows).toHaveCount(3);
+
+  // One ticked bin, to a bay from the list; its shelf stays when left blank.
+  await page.check(`#bins-tbody .bin-cb[value="${A.id}"]`);
+  await expect(page.locator('#bins-selected')).toHaveText('1 of 3 selected');
+  await page.click('#bins-move');
+  await expect(page.locator(`#mb-zone option[value="${far.zone_id}"]`)).toHaveCount(0);
+  await page.selectOption('#mb-zone', String(T.zone_id));
+  await page.click('#mb-save');
+  await expect(rows).toHaveCount(2);
+  expect((await places())[A.id]).toBe(`To ${s}/1`);
+
+  // The rest of the bay, onto one shelf (spelled as the bay already has it).
+  await page.check('#bins-all');
+  await expect(page.locator('#bins-selected')).toHaveText('2 of 2 selected');
+  await page.click('#bins-move');
+  await page.selectOption('#mb-zone', String(T.zone_id));
+  await page.fill('#mb-shelf', 'TOP');
+  await page.click('#mb-save');
+  await expect(page.locator('.modal-overlay')).toHaveCount(0);
+  await expect(page.locator(`#bins-tbody .bin-cb[value="${B.id}"]`)).toHaveCount(0);
+  await expect(page.locator('#bins-move')).toBeDisabled();
+  const now = await places();
+  expect([now[B.id], now[C.id]]).toEqual([`To ${s}/Top`, `To ${s}/Top`]);
+  expect((await api(page, 'GET', `/warehouse/bin-moves?zone_id=${A.zone_id}&action=relocate`)).total).toBe(3);
+
+  // Refused with nothing moved, not even the new bay made.
+  const move = (bin_ids, zone) => attempt(page, 'POST', '/warehouse/bins/move', { bin_ids, zone });
+  expect(await move([A.id, far.id], `Mixed ${s}`)).toContain('different locations');
+  expect(await move([A.id, 99999999], `Mixed ${s}`)).toContain('no longer exist');
+  expect(await move([], `Mixed ${s}`)).toContain('Select the bins');
+  expect(await move([A.id, B.id], `To ${s}`)).toContain('already there');
+  expect(await places()).toEqual(now);
+  expect((await api(page, 'GET', '/warehouse/zones')).some(z => z.name === `Mixed ${s}`)).toBe(false);
 });
