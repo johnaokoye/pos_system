@@ -5,7 +5,7 @@ const express = require('express');
 const router = express.Router();
 const { db } = require('../database');
 const { getSetting } = require('../lib/settings');
-const { FORWARD_STATUSES, PARTY_SQL, VISIBLE_SQL, forwardingDetail, forwardingRoutes, inTx, log } = require('../lib/poForwarding');
+const { PARTY_SQL, VISIBLE_SQL, orderFilter, exportHandler, forwardingDetail, forwardingRoutes, inTx, log } = require('../lib/poForwarding');
 const { upload, saveAttachment, sendAttachment, removeFile } = require('../lib/poAttachments');
 
 router.use((req, res, next) => {
@@ -23,29 +23,22 @@ const fail = (res, e) => res.status(e.status || 500).json({ error: e.message });
 
 router.get('/orders', async (req, res) => {
   try {
-    const { q, freight_status } = req.query;
-    const args = [party(req), party(req)];
-    let where = `${PARTY_SQL} = ? AND ${VISIBLE_SQL}`;
-    if (freight_status === 'open') where += " AND po.status != 'cancelled' AND po.freight_status NOT IN ('forwarded', 'unavailable')";
-    else if (FORWARD_STATUSES.includes(freight_status)) { where += ' AND po.freight_status = ?'; args.push(freight_status); }
-    if (String(q || '').trim()) {
-      const like = `%${String(q).trim()}%`;
-      where += ` AND (po.po_number LIKE ? OR s.name LIKE ? OR po.vendor_order_number LIKE ? OR po.freight_tracking_number LIKE ?
-        OR EXISTS (SELECT 1 FROM purchase_order_items i WHERE i.po_id = po.id AND (i.product_name LIKE ? OR i.sku LIKE ?)))`;
-      args.push(like, like, like, like, like, like);
-    }
+    const { where, args, entrySql, entryArgs } = orderFilter(req.query, party(req));
     const { rows: orders } = await db.execute({
       sql: `SELECT po.id, po.po_number, po.status, po.freight_status, po.created_at, po.approved_at, po.expected_date, po.vendor_order_number, po.freight_tracking_number, s.name AS supplier_name, b.name AS branch_name,
               (SELECT COUNT(*) FROM purchase_order_items i WHERE i.po_id = po.id AND i.substitute_for_item_id IS NULL AND i.quantity_ordered > 0) AS line_count,
-              (SELECT COUNT(*) FROM po_attachments a WHERE a.po_id = po.id AND a.forwarder_supplier_id = ?) AS document_count
+              (SELECT COUNT(*) FROM po_attachments a WHERE a.po_id = po.id AND a.forwarder_supplier_id = ?) AS document_count,
+              (SELECT COALESCE(SUM(x.amount), 0) FROM po_forwarder_entries x WHERE x.po_id = po.id AND x.reimbursable = 1 AND ${entrySql}) AS reimbursable
             FROM purchase_orders po LEFT JOIN suppliers s ON s.id = po.supplier_id LEFT JOIN branches b ON b.id = po.branch_id
             WHERE ${where} ORDER BY COALESCE(po.approved_at, po.created_at) DESC, po.id DESC LIMIT 300`,
-      args,
+      args: [party(req), ...entryArgs, ...args],
     });
     const { rows: [sup] } = await db.execute({ sql: 'SELECT name FROM suppliers WHERE id = ?', args: [party(req)] });
     res.json({ supplier_name: sup?.name || '', store_timezone: await getSetting('store_timezone', null), orders });
   } catch (e) { fail(res, e); }
 });
+
+router.get('/export', exportHandler(party));
 
 forwardingRoutes(router, '/orders/:id', { load, party });
 

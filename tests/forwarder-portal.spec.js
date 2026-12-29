@@ -241,3 +241,149 @@ test('purchasing is told when the forwarder updates a PO, once they have finishe
   const cashier = (await api(page, 'GET', '/security-groups')).find(g => g.name === 'Cashier');
   expect(await page.evaluate(perms => { const was = App.currentUser.permissions; App.currentUser.permissions = typeof perms === 'string' ? JSON.parse(perms) : perms; App._startForwarderInbox(); const on = !!App._fwdInboxTimer && App.can('purchasing'); App.currentUser.permissions = was; return on; }, cashier.permissions)).toBe(false);
 });
+
+// Owner's request (2026-12-29): one line bought in several places, packs, order
+// and shipping details per source, payment method + last 4, reimbursable, export.
+test('a line is split between sources, and amounts can be reimbursable and exported', async ({ page, browser }) => {
+  test.setTimeout(90_000);
+  const s = `${Date.now()}`;
+  const { agent, store, mkPo } = await setup(page, s);
+  const po = await api(page, 'POST', '/purchase-orders', { supplier_id: agent.id, branch_id: 1, items: [{ product_id: (await api(page, 'POST', '/products', { sku: `Tape-${s}`, name: `Tape ${s}`, price: 9, cost: 1, branch_id: 1, stock_qty: 0 })).id, quantity: 24, unit_cost: 5 }] });
+  await api(page, 'PATCH', `/purchase-orders/${po.id}/status`, { status: 'sent' });
+  await api(page, 'PATCH', `/purchase-orders/${po.id}/approve`, { signature: SIG });
+  const other = await mkPo(store.id);
+  await api(page, 'POST', '/employees', { first_name: 'Ivy', last_name: s, username: `ivy${s}`, pin: s.slice(-6), password: 'pw-123456', portal_supplier_id: agent.id });
+  const { ctx, p, errors } = await signIn(browser, page, `ivy${s}`);
+  const detail = () => api(p, 'GET', `/forwarder/orders/${po.id}`);
+  const patch = lines => err(p, 'PATCH', `/forwarder/orders/${po.id}/lines`, { lines });
+
+  // 6 of 24 from one store in packs of 3; the other 18 follow by themselves.
+  await p.locator('#fwd-list tr', { hasText: po.po_number }).getByRole('button', { name: 'Open' }).click();
+  const src = n => p.locator('.fwd-source').nth(n);
+  await expect(src(0).locator('.fwd-remove')).toBeHidden();
+  await p.click('.fwd-split');
+  await src(0).locator('.fwd-qty').fill('6');
+  await expect(src(1).locator('.fwd-qty')).toHaveValue('18');
+  await src(0).locator('.fwd-src').fill('Amazon');
+  await src(0).locator('.fwd-pack-kind').selectOption('pack');
+  await p.click('#fwd-save-lines');
+  await expect(p.locator('body')).toContainText('how many are in a pack');
+  await src(0).locator('.fwd-pack').fill('3');
+  await expect(src(0).locator('.fwd-packs')).toHaveText('2 packs');
+  await expect(src(0).locator('.fwd-cost-label')).toHaveText('Cost per pack (USD)');
+  await src(0).locator('.fwd-cost').fill('10');
+  await src(0).locator('.fwd-buy').fill('6');
+  await src(0).locator('.fwd-order').fill('AMZ-1'); await src(0).locator('.fwd-track').fill('1Z-A');
+  await src(0).locator('.fwd-note').fill('Blue ones\nif they have them');
+  await src(1).locator('.fwd-src').fill('Walmart'); await src(1).locator('.fwd-cost').fill('4'); await src(1).locator('.fwd-buy').fill('8');
+  await src(1).locator('.fwd-rest').selectOption('outstanding'); await src(1).locator('.fwd-track').fill('=1+1');
+  await p.click('#fwd-save-lines');
+  await expect(p.locator('#fwd-totals')).toContainText('USD 52.00'); // 2 packs × 10 + 8 × 4
+  await expect(p.locator('#fwd-totals > div').first()).toHaveText('CostUSD 52.00');
+  await expect(src(0).locator('.fwd-note')).toHaveValue('Blue ones\nif they have them');
+  let l = (await detail()).lines[0];
+  expect(l.sources.map(x => [x.source, x.quantity, x.pack_size, x.purchased, x.rest, x.rest_status, x.order_number])).toEqual([['Amazon', 6, 3, 6, 0, 'pending', 'AMZ-1'], ['Walmart', 18, 1, 8, 10, 'outstanding', null]]);
+  expect((await detail()).summary.status).toBe('part_purchased');
+
+  // Nothing runs off the right, at a laptop's or a tablet's width.
+  for (const width of [1366, 1024, 768]) {
+    await p.setViewportSize({ width, height: 800 });
+    expect(await p.evaluate(() => { const m = document.getElementById('fwd-modal'); return m.scrollWidth - m.clientWidth; }), `${width}`).toBeLessThanOrEqual(0);
+    expect(await p.evaluate(() => { const right = document.getElementById('fwd-modal').getBoundingClientRect().right; return [...document.querySelectorAll('.fwd-line *')].filter(e => e.getBoundingClientRect().right > right).length; }), `${width}`).toBe(0);
+    if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/split-${width}.png` });
+  }
+  await p.setViewportSize({ width: 1280, height: 720 });
+
+  // Nor on the list behind it.
+  expect(await p.evaluate(() => { const w = document.querySelector('#fwd-list .table-wrap'); return w.scrollWidth - w.clientWidth; })).toBeLessThanOrEqual(0);
+
+  // What the server refuses.
+  const [a, b] = l.sources;
+  expect(await patch([{ id: l.id, sources: [{ id: b.id, quantity: 19 }] }])).toContain('add up to 25');
+  expect(await patch([{ id: l.id, sources: [{ id: a.id, purchased: 7 }] }])).toContain('more than the 6 coming from Amazon');
+  expect(await patch([{ id: l.id, purchased: 9 }])).toContain('split between sources');
+  expect(await patch([{ id: l.id, sources: [{ id: 999999, note: 'x' }] }])).toContain('removed a source');
+  expect(await patch([{ id: l.id, sources: [{ source: 'Empty' }] }])).toContain('how many come from Empty');
+  // Less from one, and the rest becomes a source to fill in; removed, it goes back.
+  expect(await patch([{ id: l.id, sources: [{ id: b.id, quantity: 10 }] }])).toBe(null);
+  l = (await detail()).lines[0];
+  expect(l.sources.map(x => x.quantity)).toEqual([6, 10, 8]);
+  expect(await patch([{ id: l.id, sources: [{ id: b.id, quantity: 18 }], removed: [l.sources[2].id] }])).toBe(null);
+  // Closed short by staff: what was bought stays, the rest goes; reopened, it's back.
+  const two = await mkPo(store.id), twoLine = async () => (await api(page, 'GET', `/purchase-orders/${two.id}/forwarding`)).lines.find(x => x.product_name.startsWith('Drill'));
+  const drill = (await twoLine()).id;
+  await api(page, 'PATCH', `/purchase-orders/${two.id}/forwarding/lines`, { lines: [{ id: drill, sources: [{ id: 0, source: 'A', quantity: 6, purchased: 4 }, { source: 'B', quantity: 4, rest_status: 'unavailable' }] }] });
+  await api(page, 'POST', `/purchase-orders/${two.id}/items/${drill}/close-short`, { reason: 'Enough' });
+  expect((await twoLine()).sources.map(x => x.quantity)).toEqual([4, 0]);
+  await api(page, 'DELETE', `/purchase-orders/${two.id}/items/${drill}/close-short`);
+  expect((await twoLine()).sources.map(x => [x.quantity, x.rest])).toEqual([[6, 2], [4, 4]]);
+
+  // Payments: a list of methods, last 4 for cards only, reimbursable subtotal.
+  await p.evaluate(id => App.openForwarding(id), po.id);
+  await expect(p.locator('#fwd-e-last4')).toBeHidden();
+  await p.selectOption('#fwd-e-method', 'Credit card');
+  await p.fill('#fwd-e-last4', '42'); await p.fill('#fwd-e-amount', '52');
+  await p.click('#fwd-e-save');
+  await expect(p.locator('body')).toContainText('last 4 digits');
+  await p.fill('#fwd-e-last4', '4242'); await p.fill('#fwd-e-note', 'Paid on my card'); await p.check('#fwd-e-reimbursable');
+  await p.selectOption('#fwd-e-kind', 'supplier_payment'); await p.fill('#fwd-e-date', '2026-03-05');
+  // Ticked and typed, it survives saving the items.
+  await src(0).locator('.fwd-note').fill('Blue');
+  await p.click('#fwd-save-lines');
+  await expect(p.locator('body')).toContainText('Items saved');
+  await expect(p.locator('#fwd-e-last4')).toHaveValue('4242');
+  await expect(p.locator('#fwd-e-reimbursable')).toBeChecked();
+  await p.click('#fwd-e-save');
+  await expect(p.locator('#fwd-reimbursable')).toContainText('USD 52.00');
+  await expect(p.locator('#fwd-e-reimbursable')).not.toBeChecked();
+  await expect(p.locator('#fwd-body')).toContainText('ending 4242');
+  await api(p, 'POST', `/forwarder/orders/${po.id}/entries`, { kind: 'freight', amount: 7, method: 'Old text', card_last4: '9999', entry_date: '2026-04-01' });
+  expect(await err(p, 'POST', `/forwarder/orders/${po.id}/entries`, { kind: 'freight', amount: 7, method: 'Debit card', card_last4: '4111111111111111' })).toContain('last 4');
+  let d = await detail();
+  expect(d.entries.map(e => [e.card_last4, e.reimbursable])).toEqual([['4242', 1], [null, 0]]);
+  expect(d.totals.reimbursable).toBe(52);
+  // A method typed before the list is kept when the amount is changed.
+  await p.evaluate(id => App.openForwarding(id), po.id);
+  await p.locator('tr', { hasText: 'Old text' }).locator('button[title="Change"]').click();
+  await expect(p.locator('#fwd-e-method')).toHaveValue('Old text');
+  if (process.env.SHOTS) { await p.locator('#fwd-totals').scrollIntoViewIfNeeded(); await p.screenshot({ path: `${process.env.SHOTS}/payments.png` }); }
+  await p.evaluate(() => { App._fwdDirty = false; App.closeForwarding(); });
+
+  // Filters.
+  const found = q => api(p, 'GET', `/forwarder/orders?${new URLSearchParams(q)}`).then(r => r.orders.map(o => o.po_number));
+  expect(await found({ reimbursable: 'yes' })).toEqual([po.po_number]);
+  expect(await found({ reimbursable: 'yes', date_by: 'payment', start: '2026-04-01' })).toEqual([]);
+  expect(await found({ date_by: 'payment', start: '2026-03-01', end: '2026-03-31' })).toEqual([po.po_number]);
+  expect(await found({ end: '2020-01-01' })).toEqual([]);
+  expect(await found({ q: 'AMZ-1' })).toEqual([po.po_number]);
+
+  // Exports of what the filters show.
+  const get = (pg, u) => pg.evaluate(async u => { const r = await fetch(`/api${u}`); return { status: r.status, type: r.headers.get('content-type'), text: await r.text() }; }, u);
+  const items = await get(p, '/forwarder/export?format=csv&what=items');
+  expect(items.type).toContain('text/csv');
+  expect(items.text).toContain('"Amazon",6,3,6,0,"",0,10.00,20.00,"AMZ-1","1Z-A","Blue"');
+  expect(items.text).toContain(`"'=1+1"`); // not a formula
+  expect(items.text).not.toContain(other.po_number);
+  const pays = await get(p, '/forwarder/export?format=csv&what=payments&reimbursable=yes');
+  expect(pays.text).toContain('2026-03-05,"Supplier payment",,"Credit card","4242",,"Paid on my card","Yes",52.00');
+  expect(pays.text).not.toContain('Old text');
+  await p.selectOption('#fwd-status', ''); await p.selectOption('#fwd-reimb-filter', 'yes');
+  await expect(p.locator('#fwd-list')).toContainText('USD 52.00');
+  if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/list.png` });
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('#fwd-export-xlsx')]);
+  expect(dl.suggestedFilename()).toMatch(/^purchase-orders-\d{4}-\d\d-\d\d\.xlsx$/);
+  const file = await dl.path();
+  expect((await import('fs')).readFileSync(file).subarray(0, 2).toString()).toBe('PK');
+  if (process.env.SHOTS) await dl.saveAs(`${process.env.SHOTS}/export.xlsx`);
+  // Staff export every forwarder, or one; the outside login can't.
+  expect((await get(p, '/purchase-orders/forwarding-export?format=csv')).status).toBe(403);
+  expect((await get(page, '/purchase-orders/forwarding-export?format=csv')).text).toContain(other.po_number);
+  expect((await get(page, `/purchase-orders/forwarding-export?format=csv&supplier_id=${agent.id}`)).text).not.toContain(other.po_number);
+  await page.evaluate(() => App.showSection('purchasing'));
+  await page.click('button:has-text("Export Forwarding")');
+  const [sdl] = await Promise.all([page.waitForEvent('download'), page.click('#fwd-export-payments')]);
+  expect(sdl.suggestedFilename()).toContain('purchase-orders-payments-');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/staff-export.png` });
+  expect(errors).toEqual([]);
+  await ctx.close();
+});

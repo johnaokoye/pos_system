@@ -8,7 +8,7 @@ const { syncToBranch } = require('../lib/stockLots');
 const { addOwnedLot } = require('../lib/stockLots');
 const { checkConsignmentReceive, logOwnedReceipt, ownedReceiptsFor } = require('../lib/consignmentOwnedReceipts');
 const { upload, saveAttachment, sendAttachment, removeFile } = require('../lib/poAttachments');
-const { FORWARD_STATUSES, refreshForwardStatus, forwardingDetail, forwardingRoutes, forwarderUpdates, inTx, log: logForwarding } = require('../lib/poForwarding');
+const { FORWARD_STATUSES, exportHandler, refreshForwardStatus, forwardingDetail, forwardingRoutes, forwarderUpdates, inTx, log: logForwarding } = require('../lib/poForwarding');
 const { requirePermission, can } = require('../lib/permissions');
 const { nextNumber } = require('../lib/nextNumber');
 const { autoBills, createBill, dueDateFor, today, PAID_SQL, round2 } = require('../lib/payables');
@@ -78,6 +78,9 @@ router.get('/forwarder-updates', async (req, res) => {
   try { res.json(await forwarderUpdates()); } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
+// The forwarder's items and amounts as a spreadsheet; supplier_id = one of them.
+router.get('/forwarding-export', exportHandler(req => Number(req.query.supplier_id) || null));
+
 // Who a PO can be assigned to for buying / shipping: suppliers with a login.
 router.get('/forwarders', async (req, res) => {
   try {
@@ -113,11 +116,12 @@ router.get('/', async (req, res) => {
       const like = `%${String(q).trim()}%`;
       sql += ` AND (po.po_number LIKE ? OR s.name LIKE ? OR po.vendor_order_number LIKE ? OR po.notes LIKE ? OR po.internal_notes LIKE ?
         OR EXISTS (SELECT 1 FROM purchase_order_items poi WHERE poi.po_id = po.id AND (poi.product_name LIKE ? OR poi.sku LIKE ?))
+        OR EXISTS (SELECT 1 FROM po_item_sources c WHERE c.po_id = po.id AND (c.source LIKE ? OR c.order_number LIKE ? OR c.tracking_number LIKE ?))
         OR EXISTS (SELECT 1 FROM po_receipts r WHERE r.po_id = po.id AND r.status = 'received' AND r.vendor_invoice_number LIKE ?)
         OR EXISTS (SELECT 1 FROM ap_bills ab WHERE ab.po_id = po.id AND ab.status != 'void' AND ab.vendor_invoice_number LIKE ?)
         OR EXISTS (SELECT 1 FROM po_invoices pi WHERE pi.po_id = po.id AND pi.vendor_invoice_number LIKE ?)
         OR EXISTS (SELECT 1 FROM direct_receipts dr WHERE dr.po_id = po.id AND (dr.vendor_invoice_number LIKE ? OR dr.receipt_number LIKE ?)))`;
-      params.push(like, like, like, like, like, like, like, like, like, like, like, like);
+      params.push(...Array(15).fill(like));
     }
     sql += ' ORDER BY po.created_at DESC LIMIT ?';
     params.push(parseInt(limit));
@@ -364,7 +368,9 @@ router.put('/:id', async (req, res) => {
         }
       }
       for (const existing of existingItems) {
-        if (!keepIds.has(existing.id)) await tx.execute({ sql: 'DELETE FROM purchase_order_items WHERE id = ?', args: [existing.id] });
+        if (keepIds.has(existing.id)) continue;
+        await tx.execute({ sql: 'DELETE FROM po_item_sources WHERE po_item_id = ?', args: [existing.id] });
+        await tx.execute({ sql: 'DELETE FROM purchase_order_items WHERE id = ?', args: [existing.id] });
       }
       const { subtotal, tax_amount, total } = poTotals(priced);
       await tx.execute({
@@ -1388,6 +1394,7 @@ router.delete('/:id', requirePermission('purchasing_delete'), async (req, res) =
       await tx.execute({ sql: 'UPDATE purchase_requests SET converted_to_po_id = NULL WHERE converted_to_po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM po_attachments WHERE po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM po_forwarder_log WHERE po_id = ?', args: [po.id] });
+      await tx.execute({ sql: 'DELETE FROM po_item_sources WHERE po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM purchase_order_items WHERE po_id = ?', args: [po.id] });
       await tx.execute({ sql: 'DELETE FROM purchase_orders WHERE id = ?', args: [po.id] });
       await tx.commit();

@@ -4359,6 +4359,30 @@ async function _init() {
     )`,
     'CREATE INDEX IF NOT EXISTS idx_po_forwarder_log_po ON po_forwarder_log(po_id)',
     'CREATE INDEX IF NOT EXISTS idx_purchase_orders_forwarder ON purchase_orders(forwarder_id)',
+    // Where a PO line is bought, when the forwarder splits it over several
+    // places: quantities in the line's own unit, unit_cost in USD per pack of
+    // pack_size (1 = single items). A line with none is one source read from
+    // its fwd_ columns (sourcesOf in lib/poForwarding.js).
+    `CREATE TABLE IF NOT EXISTS po_item_sources (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      po_id INTEGER NOT NULL REFERENCES purchase_orders(id),
+      po_item_id INTEGER NOT NULL REFERENCES purchase_order_items(id),
+      source TEXT,
+      quantity REAL NOT NULL DEFAULT 0,
+      pack_size REAL NOT NULL DEFAULT 1,
+      qty_purchased REAL NOT NULL DEFAULT 0,
+      qty_shipped REAL NOT NULL DEFAULT 0,
+      rest_status TEXT NOT NULL DEFAULT 'pending',
+      unit_cost REAL,
+      order_number TEXT,
+      tracking_number TEXT,
+      note TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    'CREATE INDEX IF NOT EXISTS idx_po_item_sources_po ON po_item_sources(po_id)',
+    'CREATE INDEX IF NOT EXISTS idx_po_item_sources_item ON po_item_sources(po_item_id)',
+    'ALTER TABLE po_forwarder_entries ADD COLUMN card_last4 TEXT',
+    'ALTER TABLE po_forwarder_entries ADD COLUMN reimbursable INTEGER DEFAULT 0',
     // Items moved between bins (POST /warehouse/assignments/move). Names and
     // codes are copied and nothing is a foreign key, so the history outlives
     // a deleted bin or item.

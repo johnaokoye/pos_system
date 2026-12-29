@@ -18,23 +18,58 @@ Object.assign(App, {
   // ── The forwarder's page ────────────────────────────────────
   async renderForwarderOrders() {
     const f = this._fwdFilters ||= { q: '', freight_status: 'open' };
-    const opt = (v, l) => `<option value="${v}" ${f.freight_status === v ? 'selected' : ''}>${l}</option>`;
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Purchase Orders <span id="fwd-who" style="font-size:14px;font-weight:400;color:var(--text-muted)"></span></h2></div>
       <div class="card" style="margin-bottom:12px;padding:12px 16px">
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <input id="fwd-q" type="search" value="${this.escapeAttr(f.q)}" placeholder="Search PO #, supplier, order #, tracking # or item…" style="flex:1;min-width:200px" oninput="App._fwdFilterChanged(true)">
-          <select id="fwd-status" style="width:190px" onchange="App._fwdFilterChanged()">
-            ${opt('open', 'To do (not shipped)')}${opt('', 'All')}${Object.entries(this._fwdStatusLabel).map(([v, l]) => opt(v, l)).join('')}
-          </select>
-        </div>
+        <input id="fwd-q" type="search" value="${this.escapeAttr(f.q)}" placeholder="Search PO #, supplier, source, order #, tracking # or item…" style="margin-bottom:10px" oninput="App._fwdFilterChanged(true)">
+        ${this._fwdFilterHtml(f, 'App._fwdFilterChanged()')}
       </div>
       <div class="card" id="fwd-list"><div class="empty-state"><p>Loading...</p></div></div>`;
     await this._fwdLoadList();
   },
 
+  // Filters and export buttons, on the forwarder's page and in the staff dialog.
+  _fwdFilterHtml(f, onchange) {
+    const opts = (cur, list) => list.map(([v, l]) => `<option value="${v}" ${(cur || '') === v ? 'selected' : ''}>${l}</option>`).join('');
+    return `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end">
+      <div><label for="fwd-status">Status</label><select id="fwd-status" style="width:175px" onchange="${onchange}">${opts(f.freight_status, [['open', 'To do (not shipped)'], ['', 'All'], ...Object.entries(this._fwdStatusLabel)])}</select></div>
+      <div><label for="fwd-reimb-filter">Reimbursable</label><select id="fwd-reimb-filter" style="width:160px" onchange="${onchange}">${opts(f.reimbursable, [['', 'All'], ['yes', 'Reimbursable'], ['no', 'Not reimbursable']])}</select></div>
+      <div><label for="fwd-date-by">Dates are</label><select id="fwd-date-by" style="width:150px" onchange="${onchange}">${opts(f.date_by, [['', 'PO approved'], ['payment', 'Payment date']])}</select></div>
+      <div><label for="fwd-start">From</label><input id="fwd-start" type="date" value="${f.start || ''}" style="width:145px" onchange="${onchange}"></div>
+      <div><label for="fwd-end">To</label><input id="fwd-end" type="date" value="${f.end || ''}" style="width:145px" onchange="${onchange}"></div>
+      <div><label>Export</label><div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn btn-outline" id="fwd-export-xlsx" title="Items and payments, one sheet each" onclick="App._fwdExport('xlsx')">Excel</button>
+        <button class="btn btn-outline" id="fwd-export-items" onclick="App._fwdExport('csv', 'items')">Items CSV</button>
+        <button class="btn btn-outline" id="fwd-export-payments" onclick="App._fwdExport('csv', 'payments')">Payments CSV</button></div></div>
+    </div>`;
+  },
+  _fwdReadFilters() {
+    const v = id => document.getElementById(id)?.value.trim() || '';
+    return { q: v('fwd-q'), freight_status: v('fwd-status'), reimbursable: v('fwd-reimb-filter'), date_by: v('fwd-date-by'), start: v('fwd-start'), end: v('fwd-end') };
+  },
+  _fwdExport(format, what = '') {
+    const supplier = document.getElementById('fwd-export-supplier')?.value;
+    const params = new URLSearchParams({ ...this._fwdReadFilters(), format, what, ...(supplier && { supplier_id: supplier }) });
+    const a = document.createElement('a');
+    a.href = `/api${this._isPortalUser() ? '/forwarder/export' : '/purchase-orders/forwarding-export'}?${params}`;
+    a.download = '';
+    document.body.appendChild(a); a.click(); a.remove();
+  },
+  // Staff: the same export over every forwarder, from the Purchase Orders list.
+  async showForwardingExport() {
+    const list = await this.api('GET', '/purchase-orders/forwarders').catch(() => []);
+    this.showModal(`<div class="modal" style="max-width:760px">
+      <div class="modal-header"><span class="modal-title">Export Freight Forwarding</span><button class="modal-close">✕</button></div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:12px">What suppliers and freight forwarders recorded on approved POs: each item by source, and each payment, freight charge and fee.</p>
+        <div class="form-group"><label for="fwd-export-supplier">Supplier / forwarder</label><select id="fwd-export-supplier"><option value="">All</option>${list.map(x => `<option value="${x.id}">${this.escapeAttr(x.name)}</option>`).join('')}</select></div>
+        ${this._fwdFilterHtml({ freight_status: '' }, '')}
+      </div>
+      <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeModal()">Close</button></div></div>`);
+  },
+
   _fwdFilterChanged(typing) {
-    this._fwdFilters = { q: document.getElementById('fwd-q').value.trim(), freight_status: document.getElementById('fwd-status').value };
+    this._fwdFilters = this._fwdReadFilters();
     clearTimeout(this._fwdTimer);
     this._fwdTimer = setTimeout(() => this._fwdLoadList(), typing ? 300 : 0);
   },
@@ -49,16 +84,16 @@ Object.assign(App, {
     if (data.store_timezone) this.settings.store_timezone = data.store_timezone;
     document.getElementById('fwd-who').textContent = data.supplier_name ? `— ${data.supplier_name}` : '';
     const esc = v => this.escapeAttr(v);
-    el.innerHTML = `<div class="table-wrap"><table>
-      <thead><tr><th>PO #</th><th>Buy from</th><th>For</th><th>Approved</th><th>Needed by</th><th>Items</th><th>Documents</th><th>Status</th><th></th></tr></thead>
+    el.innerHTML = `<div class="table-wrap"><table class="fwd-table">
+      <thead><tr><th>PO #</th><th>Buy from</th><th>For</th><th>Approved</th><th>Needed by</th><th>Items</th><th>Documents</th><th style="text-align:right">Reimbursable</th><th>Status</th><th></th></tr></thead>
       <tbody>${data.orders.map(o => `<tr>
-        <td class="fw-600">${esc(o.po_number)}${o.vendor_order_number ? `<div style="font-size:11px;font-weight:400;color:var(--text-muted)">Order # ${esc(o.vendor_order_number)}</div>` : ''}</td>
+        <td class="fw-600"><span style="white-space:nowrap">${esc(o.po_number)}</span>${o.vendor_order_number ? `<div style="font-size:11px;font-weight:400;color:var(--text-muted)">Order # ${esc(o.vendor_order_number)}</div>` : ''}</td>
         <td>${esc(o.supplier_name || '-')}</td><td>${esc(o.branch_name || '-')}</td>
         <td>${o.approved_at ? this.fmtDate(o.approved_at) : '-'}</td><td>${o.expected_date ? this.fmtDate(o.expected_date) : '-'}</td>
-        <td>${o.line_count}</td><td>${o.document_count || '-'}</td>
+        <td>${o.line_count}</td><td>${o.document_count || '-'}</td><td style="text-align:right;white-space:nowrap">${o.reimbursable ? this._fwdUsd(o.reimbursable) : '-'}</td>
         <td>${o.status === 'cancelled' ? '<span class="badge-pill badge-danger">Cancelled</span>' : this._fwdBadge(o.freight_status)}</td>
         <td><button class="btn btn-sm btn-primary" onclick="App.openForwarding(${o.id})">Open</button></td></tr>`).join('')
-        || `<tr><td colspan="9" class="empty-state">${this._fwdFilters.q || this._fwdFilters.freight_status ? 'No purchase orders match' : 'No purchase orders yet'}</td></tr>`}</tbody></table></div>`;
+        || `<tr><td colspan="10" class="empty-state">${Object.values(this._fwdFilters).some(Boolean) ? 'No purchase orders match' : 'No purchase orders yet'}</td></tr>`}</tbody></table></div>`;
   },
 
   // ── One PO's forwarding form ────────────────────────────────
@@ -72,15 +107,18 @@ Object.assign(App, {
     this._fwdPaint();
   },
 
+  _fwdMethods: ['Credit card', 'Debit card', 'Cash', 'Bank transfer / wire', 'Zelle', 'PayPal', 'Check', 'Other'],
+
   _fwdPaint(keepScroll) {
     const portal = this._isPortalUser();
-    const top = keepScroll ? document.querySelector('#fwd-body')?.scrollTop : 0;
+    const top = keepScroll ? document.querySelector('#fwd-modal')?.scrollTop : 0;
     const html = this._fwdHtml(portal);
     const overlay = portal ? (this.showModal(html), null) : this.showSecondaryModal(html);
     // Closing with typed quantities or costs asks first, and the PO behind is redrawn.
     const x = (overlay || document).querySelector('#fwd-modal .modal-close');
     if (x) { const btn = x.cloneNode(true); x.replaceWith(btn); btn.addEventListener('click', () => this.closeForwarding()); }
-    if (top) document.querySelector('#fwd-body').scrollTop = top;
+    document.querySelectorAll('#fwd-modal [data-fwd-line]').forEach(el => this._fwdHints(el));
+    if (top) document.querySelector('#fwd-modal').scrollTop = top;
     this._fwdDirty = false;
   },
 
@@ -97,24 +135,22 @@ Object.assign(App, {
     const canCost = live || !!d.approved_at;
     const head = 'font-weight:700;font-size:14px;margin:18px 0 8px;border-top:1px solid var(--border);padding-top:14px';
     const line = l => {
-      const u = this._orderLineUnit(l), dis = live ? '' : 'disabled';
-      return `<tr data-fwd-line="${l.id}">
-        <td style="min-width:180px"><span class="fw-600">${esc(u.name)}</span><div style="font-size:11px;color:var(--text-muted)">${esc([l.sku, u.unit].filter(Boolean).join(' · '))}</div>
-          ${l.notes ? `<div style="font-size:11px;color:var(--text-muted)">${esc(l.notes)}</div>` : ''}
-          ${/^https?:\/\//i.test(l.product_url || '') ? `<a href="${esc(l.product_url)}" target="_blank" rel="noopener noreferrer" style="font-size:11px;color:var(--primary)">🔗 Item link</a>` : ''}</td>
-        <td style="text-align:center">${l.quantity_ordered}</td>
-        <td style="white-space:nowrap">${esc(d.currency)} ${this._n2(l.unit_cost)}</td>
-        <td><input class="fwd-buy" type="number" min="0" step="any" value="${l.purchased}" style="width:76px" ${dis} oninput="App._fwdLineTyped(this)"></td>
-        <td><select class="fwd-rest" style="width:125px" ${dis} onchange="App._fwdLineTyped(this)">${['pending', 'outstanding', 'unavailable'].map(r => `<option value="${r}" ${l.rest_status === r ? 'selected' : ''}>${this._fwdStatusLabel[r]}</option>`).join('')}</select><div class="fwd-rest-qty" style="font-size:11px;color:var(--text-muted)"></div></td>
-        <td><input class="fwd-cost" type="number" min="0" step="any" value="${l.actual_cost ?? ''}" placeholder="0.00" style="width:92px" ${dis} oninput="App._fwdLineTyped(this)"></td>
-        <td><input class="fwd-ship" type="number" min="0" step="any" value="${l.shipped}" style="width:76px" ${dis} oninput="App._fwdLineTyped(this)"></td>
-        <td><input class="fwd-note" value="${esc(l.note || '')}" style="width:130px" ${dis} oninput="App._fwdLineTyped(this)"></td></tr>`;
+      const u = this._orderLineUnit(l);
+      return `<div class="fwd-line" data-fwd-line="${l.id}">
+        <div class="fwd-line-head">
+          <div style="flex:1;min-width:200px"><span class="fw-600">${esc(u.name)}</span> <span style="font-size:12px;color:var(--text-muted)">${esc([l.sku, u.unit].filter(Boolean).join(' · '))}</span>
+            ${l.notes ? `<div style="font-size:12px;color:var(--text-muted);white-space:pre-wrap">${esc(l.notes)}</div>` : ''}
+            ${/^https?:\/\//i.test(l.product_url || '') ? `<a href="${esc(l.product_url)}" target="_blank" rel="noopener noreferrer" style="font-size:12px;color:var(--primary)">🔗 Item link</a>` : ''}</div>
+          <div style="font-size:13px">Ordered: <strong>${l.quantity_ordered}</strong> &nbsp;·&nbsp; PO cost: ${esc(d.currency)} ${this._n2(l.unit_cost)}<div class="fwd-split-total" style="font-size:12px"></div></div>
+          ${live ? '<button class="btn btn-sm btn-outline fwd-split" onclick="App._fwdAddSource(this)">+ Split to another source</button>' : ''}
+        </div>
+        ${l.sources.map(x => this._fwdSourceHtml(x, live)).join('')}</div>`;
     };
     const rate = d.usd_rate, base = d.base_currency;
     const inBase = n => !portal && rate && base !== 'USD' ? ` <span style="font-size:11px;color:var(--text-muted);font-weight:400">≈ ${esc(base)} ${this._n2(n * rate)}</span>` : '';
     const row = (l, n, bold) => `<div style="display:flex;justify-content:space-between;gap:16px;${bold ? 'font-weight:700;border-top:1px solid var(--border);padding-top:4px;margin-top:4px' : ''}"><span>${l}</span><span>${this._fwdUsd(n)}${inBase(n)}</span></div>`;
     const docUrl = a => portal ? `/api/forwarder/orders/${d.id}/attachments/${a.id}/download` : `/api/purchase-orders/${d.id}/attachments/${a.id}/download`;
-    return `<div class="modal" id="fwd-modal" style="max-width:1080px">
+    return `<div class="modal" id="fwd-modal" style="max-width:1240px">
       <div class="modal-header"><span class="modal-title">${portal ? 'Purchase Order' : 'Freight Forwarding'}: ${esc(d.po_number)}</span>
         <div style="display:flex;gap:8px;align-items:center">${d.status === 'cancelled' ? '<span class="badge-pill badge-danger">Cancelled</span>' : `<span id="fwd-status-badge">${this._fwdBadge(s.status)}</span>`}<button class="modal-close">✕</button></div></div>
       <div class="modal-body" id="fwd-body">
@@ -128,22 +164,21 @@ Object.assign(App, {
         <div style="font-size:13px;margin-bottom:8px">${this._fwdQtyText(s)}</div>
         ${live ? `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><span style="font-size:13px;font-weight:600">Mark the whole PO:</span>
           ${this._fwdStatusButtons(d, st => `App._fwdSetStatus('${st}')`) || '<span style="font-size:13px;color:var(--text-muted)">Everything is recorded.</span>'}</div>` : ''}
-        <div class="table-wrap"><table>
-          <thead><tr><th>Item</th><th>Ordered</th><th>PO cost</th><th>Purchased</th><th>The rest is</th><th>Actual cost each (USD)</th><th>Shipped</th><th>Note</th></tr></thead>
-          <tbody>${d.lines.map(line).join('')}</tbody></table></div>
+        ${d.lines.map(line).join('')}
         ${live ? '<div style="text-align:right;margin-top:8px"><button class="btn btn-primary btn-sm" id="fwd-save-lines" onclick="App._fwdSaveLines()">Save Items</button></div>' : ''}
 
-        <div style="${head}">Order and shipping details</div>
+        <div style="${head}">Order and shipping details for the whole PO</div>
+        <div style="font-size:12px;color:var(--text-muted);margin:-4px 0 8px">For an order or shipment that covers everything. Otherwise use the Order # and Tracking # on each item above.</div>
         <div class="input-row">
           <div class="form-group"><label>Vendor Order/Quote #</label><input id="fwd-order-no" value="${esc(d.vendor_order_number || '')}" placeholder="e.g. Amazon order #"></div>
           <div class="form-group"><label>Freight Tracking #</label><input id="fwd-tracking" value="${esc(d.freight_tracking_number || '')}"></div>
         </div>
-        <div class="form-group"><label>Notes <span style="font-weight:400;font-size:12px;color:var(--text-muted)">(${portal ? 'the store sees these' : 'the freight forwarder sees these'})</span></label><textarea id="fwd-notes" rows="2">${esc(d.freight_notes || '')}</textarea></div>
+        <div class="form-group"><label>Notes <span style="font-weight:400;font-size:12px;color:var(--text-muted)">(${portal ? 'the store sees these' : 'the freight forwarder sees these'})</span></label><textarea id="fwd-notes" rows="5" style="resize:vertical;font-family:inherit">${esc(d.freight_notes || '')}</textarea></div>
         <div style="text-align:right"><button class="btn btn-primary btn-sm" id="fwd-save-details" onclick="App._fwdSaveDetails()">Save Details</button></div>
 
         <div style="${head}">Payments, freight and fees (USD)</div>
-        ${d.entries.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>For</th><th>Paid to</th><th>Method</th><th>Reference</th><th>Note</th><th style="text-align:right">Amount</th><th></th></tr></thead><tbody>
-          ${d.entries.map(e => `<tr><td>${this.fmtDate(e.entry_date)}</td><td>${esc((this._fwdKindLabel[e.kind] || e.kind).split(' (')[0])}</td><td>${esc(e.payee || '-')}</td><td>${esc(e.method || '-')}</td><td>${esc(e.reference || '-')}</td><td>${esc(e.note || '')}</td>
+        ${d.entries.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>For</th><th>Paid to</th><th>Method</th><th>Reference</th><th>Note</th><th>Reimbursable</th><th style="text-align:right">Amount</th><th></th></tr></thead><tbody>
+          ${d.entries.map(e => `<tr><td>${this.fmtDate(e.entry_date)}</td><td>${esc((this._fwdKindLabel[e.kind] || e.kind).split(' (')[0])}</td><td>${esc(e.payee || '-')}</td><td>${esc(e.method || '-')}${e.card_last4 ? `<div style="font-size:11px;color:var(--text-muted);white-space:nowrap">ending ${esc(e.card_last4)}</div>` : ''}</td><td style="overflow-wrap:anywhere">${esc(e.reference || '-')}</td><td style="min-width:160px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(e.note || '')}</td><td>${e.reimbursable ? '✓ Yes' : '-'}</td>
             <td class="fw-600" style="text-align:right;white-space:nowrap">${this._fwdUsd(e.amount)}</td><td style="white-space:nowrap"><button class="btn btn-sm btn-outline" title="Change" onclick="App._fwdEditEntry(${e.id})">✎</button> <button class="btn btn-sm btn-danger" title="Remove" onclick="App._fwdRemoveEntry(${e.id})">✕</button></td></tr>`).join('')}</tbody></table></div>` : '<div style="font-size:13px;color:var(--text-muted);margin-bottom:8px">Nothing recorded yet.</div>'}
         ${canCost ? `<div id="fwd-entry" style="border:1px solid var(--border);border-radius:6px;padding:10px 12px;margin-top:8px">
           <div id="fwd-entry-title" style="font-weight:600;font-size:13px;margin-bottom:6px">Add an amount</div>
@@ -152,15 +187,20 @@ Object.assign(App, {
             <div><label style="font-size:12px">Date</label><input id="fwd-e-date" type="date" value="${this._storeDay()}" style="width:145px"></div>
             <div><label style="font-size:12px">Amount (USD)</label><input id="fwd-e-amount" type="number" min="0" step="0.01" style="width:120px"></div>
             <div><label style="font-size:12px">Paid to</label><input id="fwd-e-payee" style="width:150px"></div>
-            <div><label style="font-size:12px">Method</label><input id="fwd-e-method" placeholder="Card, wire…" style="width:110px"></div>
+            <div><label style="font-size:12px">Payment method</label><select id="fwd-e-method" style="width:170px" onchange="App._fwdMethodChanged()"><option value="">Choose…</option>${this._fwdMethods.map(m => `<option>${m}</option>`).join('')}</select></div>
+            <div id="fwd-e-last4-wrap" style="display:none"><label style="font-size:12px">Card last 4 digits</label><input id="fwd-e-last4" inputmode="numeric" maxlength="4" autocomplete="off" placeholder="1234" style="width:120px"></div>
             <div><label style="font-size:12px">Reference</label><input id="fwd-e-ref" style="width:130px"></div>
-            <div><label style="font-size:12px">Note</label><input id="fwd-e-note" style="width:150px"></div>
-            <button class="btn btn-primary btn-sm" id="fwd-e-save" onclick="App._fwdSaveEntry()">Add</button>
+          </div>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end;margin-top:8px">
+            <div style="flex:1;min-width:240px"><label style="font-size:12px">Note</label><textarea id="fwd-e-note" rows="3" style="resize:vertical;font-family:inherit"></textarea></div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px;text-transform:none;cursor:pointer;margin-bottom:8px"><input type="checkbox" id="fwd-e-reimbursable" style="width:auto"> Reimbursable</label>
+            <button class="btn btn-primary btn-sm" id="fwd-e-save" style="margin-bottom:4px" onclick="App._fwdSaveEntry()">Add</button>
           </div></div>` : ''}
         <div id="fwd-totals" style="max-width:460px;margin:12px 0 0 auto;font-size:13px;line-height:1.7">
-          ${row('Items at actual cost', t.goods)}${t.purchase_extra ? row('Other purchase costs', t.purchase_extra) : ''}${row('Freight / shipping', t.freight)}${row('Agent fees', t.agent_fee)}${row('Total cost', t.total, true)}
+          ${row('Cost', t.goods)}${t.purchase_extra ? row('Other purchase costs', t.purchase_extra) : ''}${row('Freight / shipping', t.freight)}${row('Agent fees', t.agent_fee)}${row('Total cost', t.total, true)}
+          <div id="fwd-reimbursable" style="margin-top:6px">${row('Reimbursable', t.reimbursable)}</div>
           <div style="margin-top:6px">${row('Paid to suppliers', t.supplier_payment)}${row(t.unpaid < 0 ? 'Paid over the purchase cost' : 'Purchase cost not yet paid', Math.abs(t.unpaid))}</div>
-          ${t.uncosted ? `<div style="color:var(--warning,#d97706);font-size:12px">${t.uncosted} purchased item${t.uncosted === 1 ? ' has' : 's have'} no actual cost yet.</div>` : ''}
+          ${t.uncosted ? `<div style="color:var(--warning,#d97706);font-size:12px">${t.uncosted} purchased item${t.uncosted === 1 ? ' has' : 's have'} no cost yet.</div>` : ''}
           ${!portal && base !== 'USD' && !rate ? '<div style="font-size:12px;color:var(--text-muted)">Add a USD rate in Settings to see these in local currency.</div>' : ''}
         </div>
 
@@ -178,11 +218,91 @@ Object.assign(App, {
       <div class="modal-footer"><button class="btn btn-secondary" onclick="App.closeForwarding()">Close</button></div></div>`;
   },
 
+  // One place a line is bought from. data-source: its id, 0 when the line was
+  // never split, empty for one just added.
+  _fwdSourceHtml(x, live) {
+    const esc = v => this.escapeAttr(v), dis = live ? '' : 'disabled', typed = 'oninput="App._fwdLineTyped(this)"';
+    const num = (cls, label, v, hint = '', extra = '') => `<div><label>${label}</label><input class="${cls}" type="number" min="0" step="any" value="${v}" ${extra} ${dis} ${typed}>${hint}</div>`;
+    return `<div class="fwd-source" data-source="${x.id ?? ''}">
+      <div class="fwd-grid">
+        <div class="fwd-wide"><label>Source (store or seller)</label><input class="fwd-src" value="${esc(x.source || '')}" placeholder="e.g. Amazon" maxlength="200" ${dis} ${typed}></div>
+        ${num('fwd-qty', 'Quantity', x.quantity)}
+        <div><label>Sold as</label><div style="display:flex;gap:4px"><select class="fwd-pack-kind" ${dis} onchange="App._fwdPackKind(this)"><option value="1">Singles</option><option value="pack" ${x.pack_size > 1 ? 'selected' : ''}>Packs of</option></select><input class="fwd-pack" type="number" min="1" step="1" aria-label="Pack size" value="${x.pack_size}" style="width:54px;flex:none;${x.pack_size > 1 ? '' : 'display:none'}" ${dis} ${typed}></div><div class="fwd-hint fwd-packs"></div></div>
+        ${num('fwd-cost', '<span class="fwd-cost-label"></span>', x.actual_cost ?? '', '', 'placeholder="0.00"')}
+        ${num('fwd-buy', 'Purchased', x.purchased, '<div class="fwd-hint fwd-rest-qty"></div>')}
+        <div><label>The rest is</label><select class="fwd-rest" ${dis} onchange="App._fwdLineTyped(this)">${['pending', 'outstanding', 'unavailable'].map(r => `<option value="${r}" ${x.rest_status === r ? 'selected' : ''}>${this._fwdStatusLabel[r]}</option>`).join('')}</select></div>
+        ${num('fwd-ship', 'Shipped', x.shipped)}
+      </div>
+      <div class="fwd-grid fwd-ship-row">
+        <div><label>Order #</label><input class="fwd-order" value="${esc(x.order_number || '')}" maxlength="200" ${dis} ${typed}></div>
+        <div><label>Tracking #</label><input class="fwd-track" value="${esc(x.tracking_number || '')}" maxlength="200" ${dis} ${typed}></div>
+        <div class="fwd-note-cell"><label>Note</label><textarea class="fwd-note" rows="3" maxlength="2000" ${dis} ${typed}>${esc(x.note || '')}</textarea></div>
+        ${live ? '<div class="fwd-remove-cell"><button class="btn btn-sm btn-outline fwd-remove" onclick="App._fwdRemoveSource(this)">Remove source</button></div>' : ''}
+      </div></div>`;
+  },
+  _fwdNum(v) { return Math.round((Number(v) || 0) * 1000) / 1000; },
+
+  // The hints under the boxes, which follow what's typed.
+  _fwdHints(lineEl) {
+    const l = this._fwd.lines.find(x => x.id === Number(lineEl.dataset.fwdLine)), rows = [...lineEl.querySelectorAll('.fwd-source')];
+    let total = 0;
+    for (const r of rows) {
+      const val = c => this._fwdNum(r.querySelector(c).value), qty = val('.fwd-qty'), size = r.querySelector('.fwd-pack-kind').value === 'pack' ? val('.fwd-pack') : 1;
+      total += qty;
+      const packs = size > 1 ? Math.ceil(this._fwdNum(qty / size)) : 0, extra = this._fwdNum(packs * size - qty);
+      r.querySelector('.fwd-packs').textContent = packs ? `${packs} pack${packs === 1 ? '' : 's'}${extra ? ` (${extra} extra)` : ''}` : '';
+      r.querySelector('.fwd-cost-label').textContent = size > 1 ? 'Cost per pack (USD)' : 'Cost each (USD)';
+      const rest = this._fwdNum(Math.max(0, qty - val('.fwd-buy')));
+      r.querySelector('.fwd-rest-qty').textContent = rest ? `${rest} not purchased` : 'All purchased';
+      const x = r.querySelector('.fwd-remove');
+      if (x) x.style.display = rows.length > 1 ? '' : 'none';
+    }
+    total = this._fwdNum(total);
+    const el = lineEl.querySelector('.fwd-split-total');
+    const over = total > l.quantity_ordered, left = this._fwdNum(l.quantity_ordered - total);
+    el.textContent = rows.length < 2 && !left ? '' : `${total} of ${l.quantity_ordered} assigned to ${rows.length === 1 ? 'a source' : `${rows.length} sources`}${left > 0 ? `, ${left} left` : ''}`;
+    el.style.color = over ? 'var(--danger)' : 'var(--text-muted)';
+  },
   _fwdLineTyped(el) {
     this._fwdDirty = true;
-    const tr = el.closest('tr'), l = this._fwd.lines.find(x => x.id === Number(tr.dataset.fwdLine));
-    const rest = Math.max(0, Math.round((l.quantity_ordered - (Number(tr.querySelector('.fwd-buy').value) || 0)) * 1000) / 1000);
-    tr.querySelector('.fwd-rest-qty').textContent = rest ? `${rest} not purchased` : 'All purchased';
+    const lineEl = el.closest('[data-fwd-line]');
+    // Between two sources, what one doesn't take the other does.
+    if (el.classList.contains('fwd-qty') && el.value !== '') {
+      const rows = [...lineEl.querySelectorAll('.fwd-source')], other = rows.length === 2 && rows.find(r => !r.contains(el));
+      const l = this._fwd.lines.find(x => x.id === Number(lineEl.dataset.fwdLine));
+      const rest = this._fwdNum(l.quantity_ordered - this._fwdNum(el.value));
+      if (other && rest > 0 && rest >= this._fwdNum(other.querySelector('.fwd-buy').value)) other.querySelector('.fwd-qty').value = rest;
+    }
+    this._fwdHints(lineEl);
+  },
+  _fwdPackKind(el) {
+    const n = el.parentElement.querySelector('.fwd-pack');
+    n.style.display = el.value === 'pack' ? '' : 'none';
+    if (el.value === 'pack' && !(Number(n.value) > 1)) { n.value = ''; n.focus(); }
+    this._fwdLineTyped(el);
+  },
+  _fwdAddSource(btn) {
+    const lineEl = btn.closest('[data-fwd-line]'), l = this._fwd.lines.find(x => x.id === Number(lineEl.dataset.fwdLine));
+    const used = [...lineEl.querySelectorAll('.fwd-qty')].reduce((t, i) => t + this._fwdNum(i.value), 0), left = this._fwdNum(l.quantity_ordered - used);
+    lineEl.insertAdjacentHTML('beforeend', this._fwdSourceHtml({ quantity: left > 0 ? left : '', pack_size: 1, purchased: 0, shipped: 0, rest_status: 'pending' }, true));
+    this._fwdDirty = true;
+    this._fwdHints(lineEl);
+    const row = lineEl.lastElementChild;
+    row.querySelector('.fwd-src').focus();
+    row.scrollIntoView({ block: 'nearest' });
+  },
+  // Its quantity goes to the first source left. Nothing is final until Save Items.
+  _fwdRemoveSource(btn) {
+    const row = btn.closest('.fwd-source'), lineEl = row.closest('[data-fwd-line]');
+    if (this._fwdNum(row.querySelector('.fwd-buy').value) > 0 && !confirm('Purchases are recorded on this source. Remove it?')) return;
+    if (row.dataset.source) lineEl.dataset.removed = [lineEl.dataset.removed, row.dataset.source].filter(Boolean).join(',');
+    const qty = this._fwdNum(row.querySelector('.fwd-qty').value);
+    row.remove();
+    const l = this._fwd.lines.find(x => x.id === Number(lineEl.dataset.fwdLine)), first = lineEl.querySelector('.fwd-qty');
+    const used = [...lineEl.querySelectorAll('.fwd-qty')].reduce((t, i) => t + this._fwdNum(i.value), 0);
+    first.value = this._fwdNum(this._fwdNum(first.value) + Math.max(0, Math.min(qty, l.quantity_ordered - used)));
+    this._fwdDirty = true;
+    this._fwdHints(lineEl);
   },
 
   async _fwdDo(method, rest, body, done) {
@@ -204,25 +324,36 @@ Object.assign(App, {
   },
   _fwdSaveLines(silent) {
     // Only what was changed, so someone else's update since this was opened stays.
-    const lines = [...document.querySelectorAll('[data-fwd-line]')].map(tr => {
-      const l = this._fwd.lines.find(x => x.id === Number(tr.dataset.fwdLine)), out = { id: l.id };
-      for (const [k, c, was] of [['purchased', '.fwd-buy', l.purchased], ['rest_status', '.fwd-rest', l.rest_status], ['unit_cost', '.fwd-cost', l.actual_cost], ['shipped', '.fwd-ship', l.shipped], ['note', '.fwd-note', l.note]]) {
-        const v = tr.querySelector(c).value;
-        if (v !== String(was ?? '')) out[k] = v;
-      }
-      return out;
-    }).filter(l => Object.keys(l).length > 1);
+    const lines = [...document.querySelectorAll('[data-fwd-line]')].map(el => {
+      const l = this._fwd.lines.find(x => x.id === Number(el.dataset.fwdLine));
+      const sources = [...el.querySelectorAll('.fwd-source')].map(r => {
+        const isNew = r.dataset.source === '', x = isNew ? {} : l.sources.find(y => y.id === Number(r.dataset.source)), out = isNew ? {} : { id: x.id };
+        for (const [k, c, was] of [['source', '.fwd-src', x.source], ['quantity', '.fwd-qty', x.quantity], ['purchased', '.fwd-buy', x.purchased], ['rest_status', '.fwd-rest', x.rest_status], ['unit_cost', '.fwd-cost', x.actual_cost], ['shipped', '.fwd-ship', x.shipped],
+          ['order_number', '.fwd-order', x.order_number], ['tracking_number', '.fwd-track', x.tracking_number], ['note', '.fwd-note', x.note]]) {
+          const v = r.querySelector(c).value;
+          if (isNew || v !== String(was ?? '')) out[k] = v;
+        }
+        // "Packs of" with no size typed goes as 0, which is refused.
+        const size = r.querySelector('.fwd-pack-kind').value === 'pack' ? Number(r.querySelector('.fwd-pack').value) || 0 : 1;
+        if (isNew || size !== x.pack_size) out.pack_size = size;
+        return out;
+      }).filter(x => x.id === undefined || Object.keys(x).length > 1);
+      const removed = (el.dataset.removed || '').split(',').filter(Boolean).map(Number);
+      return { id: l.id, sources, removed };
+    }).filter(l => l.sources.length || l.removed.length);
     if (!lines.length) { this._fwdDirty = false; if (silent !== true) this.alert('Nothing has changed'); return true; }
     return this._fwdKeepTyped(() => this._fwdDo('PATCH', '/lines', { lines }, silent === true ? null : 'Items saved'));
   },
   // Redrawing after one part is saved keeps what's typed in the other parts.
   async _fwdKeepTyped(fn, skip = []) {
-    const ids = ['fwd-order-no', 'fwd-tracking', 'fwd-notes', 'fwd-e-kind', 'fwd-e-date', 'fwd-e-amount', 'fwd-e-payee', 'fwd-e-method', 'fwd-e-ref', 'fwd-e-note'].filter(i => !skip.includes(i));
-    const was = ids.map(i => [i, document.getElementById(i)?.value]);
+    const ids = ['fwd-order-no', 'fwd-tracking', 'fwd-notes', 'fwd-e-kind', 'fwd-e-date', 'fwd-e-amount', 'fwd-e-payee', 'fwd-e-method', 'fwd-e-last4', 'fwd-e-ref', 'fwd-e-note'].filter(i => !skip.includes(i));
+    const was = ids.map(i => [i, document.getElementById(i)?.value]), ticked = !skip.includes('fwd-e-amount') && document.getElementById('fwd-e-reimbursable')?.checked;
     const editing = this._fwdEditing;
     const ok = await fn();
     if (ok) {
-      for (const [i, v] of was) { const el = document.getElementById(i); if (el && v !== undefined) el.value = v; }
+      for (const [i, v] of was) { const el = document.getElementById(i); if (el && v !== undefined) { if (i === 'fwd-e-method') this._fwdSetMethod(v); else el.value = v; } }
+      const tick = document.getElementById('fwd-e-reimbursable');
+      if (tick && ticked) tick.checked = true;
       if (editing && !skip.includes('fwd-e-amount')) this._fwdEntryMode(editing);
       else this._fwdEditing = null;
     }
@@ -231,8 +362,9 @@ Object.assign(App, {
 
   // The statuses that would change something on this PO.
   _fwdStatusButtons(d, onclick) {
-    const canBuy = d.lines.some(l => l.rest > 0 && l.rest_status !== 'unavailable');
-    const other = st => d.lines.some(l => l.rest > 0 && l.rest_status !== st);
+    const parts = d.lines.flatMap(l => l.sources);
+    const canBuy = parts.some(l => l.rest > 0 && l.rest_status !== 'unavailable');
+    const other = st => parts.some(l => l.rest > 0 && l.rest_status !== st);
     return [['purchased', 'Purchased', 'btn-primary', canBuy], ['pending', 'Pending', 'btn-outline', other('pending')], ['outstanding', 'Outstanding', 'btn-outline', other('outstanding')],
       ['unavailable', 'Unavailable', 'btn-outline', other('unavailable')], ['forwarded', 'Forwarded (Shipped)', 'btn-success', d.summary.purchased > d.summary.shipped]]
       .filter(b => b[3]).map(([st, label, cls]) => `<button class="btn btn-sm ${cls}" data-fwd-set="${st}" onclick="${onclick(st)}">${label}</button>`).join('');
@@ -258,6 +390,18 @@ Object.assign(App, {
     await this._fwdKeepTyped(() => this._fwdDo('PATCH', '/details', { vendor_order_number: v('fwd-order-no'), freight_tracking_number: v('fwd-tracking'), freight_notes: v('fwd-notes') }, 'Details saved'));
   },
 
+  _fwdMethodChanged() {
+    const card = /card/i.test(document.getElementById('fwd-e-method').value), el = document.getElementById('fwd-e-last4');
+    document.getElementById('fwd-e-last4-wrap').style.display = card ? '' : 'none';
+    if (!card) el.value = '';
+  },
+  // One typed before there was a list is kept as an extra choice.
+  _fwdSetMethod(v) {
+    const el = document.getElementById('fwd-e-method');
+    if (v && ![...el.options].some(o => o.value === v)) el.add(new Option(v, v));
+    el.value = v || '';
+    this._fwdMethodChanged();
+  },
   _fwdEntryMode(id) {
     this._fwdEditing = id;
     document.getElementById('fwd-entry-title').textContent = 'Change this amount';
@@ -266,18 +410,22 @@ Object.assign(App, {
   _fwdEditEntry(id) {
     const e = this._fwd.entries.find(x => x.id === id);
     if (!e || !document.getElementById('fwd-entry')) return;
-    for (const [k, v] of Object.entries({ kind: e.kind, date: e.entry_date, amount: e.amount, payee: e.payee, method: e.method, ref: e.reference, note: e.note })) document.getElementById(`fwd-e-${k}`).value = v ?? '';
+    for (const [k, v] of Object.entries({ kind: e.kind, date: e.entry_date, amount: e.amount, payee: e.payee, ref: e.reference, note: e.note })) document.getElementById(`fwd-e-${k}`).value = v ?? '';
+    this._fwdSetMethod(e.method);
+    document.getElementById('fwd-e-last4').value = e.card_last4 || '';
+    document.getElementById('fwd-e-reimbursable').checked = !!e.reimbursable;
     this._fwdEntryMode(id);
     document.getElementById('fwd-entry').scrollIntoView({ block: 'center' });
   },
   async _fwdSaveEntry() {
     const v = id => document.getElementById(`fwd-e-${id}`).value;
     if (!(Number(v('amount')) > 0)) return this.alert('Enter an amount in USD above 0', 'error');
-    const body = { kind: v('kind'), entry_date: v('date'), amount: v('amount'), payee: v('payee'), method: v('method'), reference: v('ref'), note: v('note') };
+    const body = { kind: v('kind'), entry_date: v('date'), amount: v('amount'), payee: v('payee'), method: v('method'), card_last4: v('last4').trim(), reference: v('ref'), note: v('note'), reimbursable: document.getElementById('fwd-e-reimbursable').checked };
+    if (body.card_last4 && !/^\d{4}$/.test(body.card_last4)) return this.alert('Enter the last 4 digits of the card', 'error');
     const id = this._fwdEditing;
     if (!await this._fwdFlush()) return;
     await this._fwdKeepTyped(() => this._fwdDo(id ? 'PUT' : 'POST', id ? `/entries/${id}` : '/entries', body, id ? 'Amount changed' : 'Amount added'),
-      ['fwd-e-kind', 'fwd-e-date', 'fwd-e-amount', 'fwd-e-payee', 'fwd-e-method', 'fwd-e-ref', 'fwd-e-note']);
+      ['fwd-e-kind', 'fwd-e-date', 'fwd-e-amount', 'fwd-e-payee', 'fwd-e-method', 'fwd-e-last4', 'fwd-e-ref', 'fwd-e-note']);
   },
   async _fwdRemoveEntry(id) {
     if (!confirm('Remove this amount?')) return;
@@ -420,7 +568,8 @@ Object.assign(App, {
         ${d.freight_forwarded_at ? `<div><strong>All shipped:</strong> ${this.fmtDate(d.freight_forwarded_at)}</div>` : ''}
         ${d.freight_tracking_number ? `<div><strong>Tracking #:</strong> ${esc(d.freight_tracking_number)}</div>` : ''}
         ${d.freight_notes ? `<div style="white-space:pre-wrap"><strong>Notes:</strong> ${esc(d.freight_notes)}</div>` : ''}
-        ${t.total || t.supplier_payment ? `<div><strong>Actual cost:</strong> ${this._fwdUsd(t.purchases)} purchases + ${this._fwdUsd(t.freight)} freight + ${this._fwdUsd(t.agent_fee)} agent fees = <strong>${this._fwdUsd(t.total)}</strong>${d.usd_rate && d.base_currency !== 'USD' ? ` <span style="color:var(--text-muted)">≈ ${this.fmt(t.total * d.usd_rate)}</span>` : ''}</div>` : ''}
+        ${t.total || t.supplier_payment ? `<div><strong>Cost:</strong> ${this._fwdUsd(t.purchases)} purchases + ${this._fwdUsd(t.freight)} freight + ${this._fwdUsd(t.agent_fee)} agent fees = <strong>${this._fwdUsd(t.total)}</strong>${d.usd_rate && d.base_currency !== 'USD' ? ` <span style="color:var(--text-muted)">≈ ${this.fmt(t.total * d.usd_rate)}</span>` : ''}</div>` : ''}
+        ${t.reimbursable ? `<div><strong>Reimbursable:</strong> ${this._fwdUsd(t.reimbursable)}</div>` : ''}
       </div></div>`;
   },
   async _fwdAssign(poId, id) {

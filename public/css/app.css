@@ -292,6 +292,27 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .three-col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
 
+/* Freight forwarding form: each source of a PO line is a box whose fields wrap,
+   so nothing runs off the right however narrow the window. */
+.fwd-line { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+.fwd-line-head { display: flex; gap: 14px; flex-wrap: wrap; align-items: flex-start; }
+.fwd-source { background: #f8f9fa; border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; margin-top: 10px; }
+.fwd-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 8px 10px; }
+.fwd-grid > div { min-width: 0; }
+.fwd-grid label { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fwd-grid .fwd-wide { grid-column: span 2; }
+.fwd-grid.fwd-ship-row { grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) minmax(280px, 3fr) auto; margin-top: 8px; }
+.fwd-grid textarea { resize: vertical; font-family: inherit; }
+.fwd-grid .fwd-pack-kind { padding-left: 6px; padding-right: 2px; }
+.fwd-table th, .fwd-table td { padding: 9px 7px; }
+.fwd-table th { white-space: normal; letter-spacing: 0; }
+.fwd-remove-cell { align-self: end; }
+.fwd-hint { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+@media (max-width: 900px) {
+  .fwd-grid.fwd-ship-row { grid-template-columns: 1fr 1fr; }
+  .fwd-ship-row .fwd-note-cell, .fwd-ship-row .fwd-remove-cell { grid-column: 1 / -1; }
+}
+
 /* Section header */
 .section-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
 .section-header h2 { font-size: 20px; font-weight: 700; }

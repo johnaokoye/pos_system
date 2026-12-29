@@ -29,6 +29,7 @@ Object.assign(App, {
             ${this.can('purchasing_approve') ? `<button class="btn btn-outline" onclick="App.renderPurchasing('approvals')">Approvals</button>` : ''}
             ${this.can('purchase_requests') ? `<button class="btn btn-outline" onclick="App.showPRForm()">+ New Purchase Request</button>` : ''}
             ${this.can('purchasing_receive_direct') ? `<button class="btn btn-outline" onclick="App.showDirectReceiptForm()">+ Receive Without PO</button>` : ''}
+            <button class="btn btn-outline" onclick="App.showForwardingExport()">Export Forwarding</button>
             <button class="btn btn-primary" onclick="App.showPOForm()">+ New PO</button>
           </div>
         </div>
