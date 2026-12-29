@@ -1779,119 +1779,12 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// Sales by branch & department. A transaction's department comes from the
-// same FK links the Transactions list uses (rental_agreements checkout /
-// settlement, work_orders assessment / deposit / final, a special_project
-// quote's converted_to_tx); everything else is Retail. EXISTS subqueries
-// instead of LEFT JOINs so one transaction can never fan out into two rows.
-// Rental checkout totals include the refundable security deposit and the
-// settlement subtracts it again, so it's backed out of both to report rental
-// revenue rather than deposit cash flow.
-const SALES_DEPARTMENTS = ['retail', 'rental', 'work_order', 'special_project'];
-// One row per completed sale in the range (args: start, end, then the branch
-// filter's): shared by the summary and the daily breakdown so they always agree.
-const salesByDepartmentSql = bf => `
-      SELECT t.id, ${sd('t.created_at')} as day, t.branch_id, t.tax_amount,
-        CASE
-          WHEN EXISTS (SELECT 1 FROM quotations q WHERE q.converted_to_tx = t.id AND q.quote_type = 'special_project') THEN 'special_project'
-          WHEN EXISTS (SELECT 1 FROM rental_agreements ra WHERE ra.checkout_transaction_id = t.id OR ra.settlement_transaction_id = t.id) THEN 'rental'
-          WHEN EXISTS (SELECT 1 FROM work_orders wo WHERE wo.assessment_transaction_id = t.id OR wo.deposit_transaction_id = t.id OR wo.final_transaction_id = t.id) THEN 'work_order'
-          ELSE 'retail'
-        END as department,
-        t.total
-          - COALESCE((SELECT SUM(ra.deposit_total) FROM rental_agreements ra WHERE ra.checkout_transaction_id = t.id), 0)
-          + COALESCE((SELECT SUM(ra.deposit_total) FROM rental_agreements ra WHERE ra.settlement_transaction_id = t.id), 0) as amount
-      FROM transactions t
-      WHERE t.status = 'completed' AND ${sd('t.created_at')} BETWEEN date(?) AND date(?)${bf}`;
-router.get('/sales-by-department', requirePermission('reports'), async (req, res) => {
-  try {
-    const { start, end, branch_id } = req.query;
-    const s = start || storeDay(Date.now() - 30 * 86400000);
-    const e = end || storeToday();
-    const bf = branch_id ? ' AND t.branch_id = ?' : '';
-    const bp = branch_id ? [branch_id] : [];
-
-    const { rows } = await db.execute({
-      sql: `SELECT x.branch_id, b.name as branch_name, x.department,
-              COUNT(*) as transaction_count, COALESCE(SUM(x.amount), 0) as total, COALESCE(SUM(x.tax_amount), 0) as tax
-            FROM (${salesByDepartmentSql(bf)}) x
-            LEFT JOIN branches b ON x.branch_id = b.id
-            GROUP BY x.branch_id, x.department`,
-      args: [s, e, ...bp],
-    });
-
-    const round = n => parseFloat((n || 0).toFixed(2));
-    const emptyDepts = () => Object.fromEntries(SALES_DEPARTMENTS.map(d => [d, { total: 0, tax: 0, transaction_count: 0 }]));
-    const branchMap = new Map();
-    const totals = { departments: emptyDepts(), total: 0, tax: 0, transaction_count: 0 };
-    for (const r of rows) {
-      const key = r.branch_id ?? 'none';
-      if (!branchMap.has(key)) branchMap.set(key, { branch_id: r.branch_id, branch_name: r.branch_name || 'No Branch', departments: emptyDepts(), total: 0, tax: 0, transaction_count: 0 });
-      const branch = branchMap.get(key);
-      for (const target of [branch, totals]) {
-        const d = target.departments[r.department];
-        d.total += r.total; d.tax += r.tax; d.transaction_count += r.transaction_count;
-        target.total += r.total; target.tax += r.tax; target.transaction_count += r.transaction_count;
-      }
-    }
-    const finish = obj => {
-      obj.total = round(obj.total); obj.tax = round(obj.tax);
-      for (const d of Object.values(obj.departments)) { d.total = round(d.total); d.tax = round(d.tax); }
-      return obj;
-    };
-    const branches = [...branchMap.values()].map(finish).sort((a, b) => b.total - a.total);
-
-    res.json({ start: s, end: e, departments: SALES_DEPARTMENTS, branches, totals: finish(totals) });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
-
-// One branch's month day by day, per department (the report above, drilled
-// into). month = YYYY-MM on the store clock, default this month; branch_id = a
-// branch, 'none' (sales with no branch) or blank for every branch. Every date
-// of the month is listed, days without sales at 0.
-router.get('/sales-by-department/daily', requirePermission('reports'), async (req, res) => {
-  try {
-    const { branch_id } = req.query;
-    const month = req.query.month || storeToday().slice(0, 7);
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: 'Choose a month' });
-    const [y, m] = month.split('-').map(Number);
-    const dayCount = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const dates = Array.from({ length: dayCount }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
-    const none = branch_id === 'none';
-    const bf = none ? ' AND t.branch_id IS NULL' : branch_id ? ' AND t.branch_id = ?' : '';
-    const bp = branch_id && !none ? [branch_id] : [];
-    let branchName = none ? 'No Branch' : 'All Branches';
-    if (bp.length) {
-      const { rows: [b] } = await db.execute({ sql: 'SELECT name FROM branches WHERE id = ?', args: bp });
-      if (!b) return res.status(404).json({ error: 'Branch not found' });
-      branchName = b.name;
-    }
-
-    const { rows } = await db.execute({
-      sql: `SELECT x.day, x.department, COUNT(*) as transaction_count, COALESCE(SUM(x.amount), 0) as total
-            FROM (${salesByDepartmentSql(bf)}) x
-            GROUP BY x.day, x.department`,
-      args: [dates[0], dates[dayCount - 1], ...bp],
-    });
-
-    const empty = () => ({ departments: Object.fromEntries(SALES_DEPARTMENTS.map(d => [d, 0])), total: 0, transaction_count: 0 });
-    const days = new Map(dates.map(date => [date, { date, ...empty() }]));
-    const totals = empty();
-    for (const r of rows) {
-      for (const target of [days.get(r.day), totals]) {
-        target.departments[r.department] += r.total;
-        target.total += r.total;
-        target.transaction_count += r.transaction_count;
-      }
-    }
-    const round = n => parseFloat((n || 0).toFixed(2));
-    for (const o of [...days.values(), totals]) {
-      o.total = round(o.total);
-      for (const d of SALES_DEPARTMENTS) o.departments[d] = round(o.departments[d]);
-    }
-    res.json({ month, branch_id: branch_id || null, branch_name: branchName, today: storeToday(), departments: SALES_DEPARTMENTS, days: [...days.values()], totals });
-  } catch(e) { res.status(500).json({ error: e.message }); }
-});
+// Sales by branch & department: summary with daily figures, the sales behind
+// them, and the Excel / CSV export (lib/salesByDepartment.js).
+const salesByDepartment = require('../lib/salesByDepartment');
+router.get('/sales-by-department', requirePermission('reports'), salesByDepartment.summaryHandler);
+router.get('/sales-by-department/transactions', requirePermission('reports'), salesByDepartment.listHandler);
+router.get('/sales-by-department/export', requirePermission('reports'), salesByDepartment.exportHandler);
 
 // Sales by Promotion — completed sales that carried a promotion, per branch
 // per promotion. A promotion is recorded on the ticket as
