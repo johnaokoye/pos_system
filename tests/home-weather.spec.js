@@ -57,3 +57,23 @@ test('a forecast from earlier is shown with its time while the service is busy',
   await expect(page.locator('#home-weather .home-temp')).toContainText('29');
   await expect(page.locator('#home-forecast .home-day')).toHaveCount(3);
 });
+
+// Each opening of Home loads its own forecast. A slow one from an earlier
+// opening (sign-in, or before switching °C/°F) must not paint over the latest.
+test('a slow forecast from an earlier opening of Home does not replace the latest', async ({ page }) => {
+  let release, held = 0;
+  const late = new Promise(r => { release = r; });
+  await page.route('https://api.open-meteo.com/**', async route => {
+    if (new URL(route.request().url()).searchParams.get('temperature_unit') === 'celsius') { held++; await late; return route.fulfill(OVERLOADED); }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(forecast()) });
+  });
+  await page.evaluate(() => localStorage.setItem('homeTempUnit', 'C'));
+  await openHome(page);
+  await expect.poll(() => held).toBeGreaterThan(0);
+  await page.evaluate(() => { localStorage.setItem('homeTempUnit', 'F'); App._homeWeather = null; App.showSection('home'); });
+  await expect(page.locator('#home-weather .home-temp')).toContainText('°F');
+  release();
+  await page.waitForTimeout(7000); // the slow load tries three times over 5.5 s
+  await expect(page.locator('#home-weather .home-temp')).toContainText('°F');
+  await expect(page.locator('#home-weather')).not.toContainText('busy');
+});

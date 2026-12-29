@@ -268,13 +268,16 @@ Object.assign(App, {
   // and the Sun card. When the service is down: sunrise/sunset still show
   // (worked out locally), the other cards say so, and it tries again every
   // 5 minutes while Home is open. A forecast kept from earlier is shown with
-  // its time.
+  // its time. Every opening of Home starts a load and a busy service makes one
+  // take seconds, so only the latest may paint: an earlier one ending late
+  // would put "busy" (or the other unit) over a good forecast.
   async _homeShowWeather() {
     clearTimeout(this._homeWxRetry);
+    const seq = this._homeWxSeq = (this._homeWxSeq || 0) + 1;
     const tick = this._homeTick || (() => {});
     let wx;
     try { wx = await this._homeLoadWeather(); } catch { wx = { error: 'The weather service is busy right now — trying again shortly.' }; }
-    if (this.section !== 'home' || !document.getElementById('home-weather')) return;
+    if (seq !== this._homeWxSeq || this.section !== 'home' || !document.getElementById('home-weather')) return;
     const retry = () => { this._homeWxRetry = setTimeout(() => { if (this.section === 'home' && document.getElementById('home-weather')) this._homeShowWeather(); }, 5 * 60e3); };
     const el = document.getElementById('home-weather');
     if (wx.error) {
