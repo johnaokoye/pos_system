@@ -41,7 +41,7 @@ Object.assign(App, {
   renderReportsSales() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Sales Reports</h2></div>
-      ${this._reportButtonCard('Sales by Branch &amp; Department', 'Total sales per branch, broken down into Retail, Rental, Work Orders, and Special Projects.', 'App.showSalesByDepartmentReport()')}
+      ${this._reportButtonCard('Sales by Branch &amp; Department', 'Total sales per branch, broken down into Retail, Rental, Work Orders, and Special Projects. Click a branch for its daily sales in a month.', 'App.showSalesByDepartmentReport()')}
       ${this._reportButtonCard('Hourly Sales by Day', 'For each day of the week, sales and tickets in every hour of the day, with average revenue per ticket — to see when the store is busiest.', 'App.showHourlySalesReport()')}
       ${this._reportButtonCard('Discounts as a % of Sales', 'How much of sales is given away in discounts — overall and by kind (cashier line and ticket discounts, promotions, discount cards, staff, quotes), over time, by location, cashier and category, with the largest discounts.', 'App.showDiscountsReport()')}
       ${this._reportButtonCard('Staff Purchases', 'Everything employees bought on their staff accounts — by employee (with where each stands on their limit), payment, branch, cashier and day, top items, every transaction and the returns on them.', 'App.showStaffSalesReport()')}
@@ -1293,7 +1293,75 @@ Object.assign(App, {
   // ─── Sales by Branch & Department ───────────────────────────────────────
 
   showSalesByDepartmentReport() {
-    this._showReportModal('Sales by Branch &amp; Department', this._reportDateRangeFilters('sbd-start','sbd-end'), 'loadSalesByDepartmentReport');
+    this._sbdDaily = false;
+    this._showReportModal('Sales by Branch &amp; Department', `
+      <div id="sbd-range" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">${this._reportDateRangeFilters('sbd-start','sbd-end')}</div>
+      <div id="sbd-daily" style="display:none;gap:10px;flex-wrap:wrap;align-items:center">
+        <button class="btn btn-outline" onclick="App._sbdShowSummary()">← All Branches Summary</button>
+        <select id="sbd-branch" style="width:200px" onchange="App.loadSalesByDepartmentReport()"></select>
+        <input type="month" id="sbd-month" style="width:170px" onchange="App.loadSalesByDepartmentReport()">
+      </div>`, 'loadSalesByDepartmentReport');
+  },
+
+  // Drill into one branch (id, 'none', or '' for all) day by day, opening on
+  // the month the summary's range ends in.
+  _sbdOpenBranch(branchId) {
+    const end = document.getElementById('sbd-end')?.value || this._storeDay(new Date());
+    const sel = document.getElementById('sbd-branch');
+    const listed = this._sbdBranches || [];
+    const known = new Set((this.branches || []).filter(b => b.active).map(b => String(b.id)));
+    // Closed branches and sales with no branch are only offered when the summary has them.
+    sel.innerHTML = `<option value="">All Branches</option>${this._reportBranchOptions(this.branches)}${listed
+      .filter(b => !known.has(String(b.branch_id))).map(b => `<option value="${b.branch_id ?? 'none'}">${this.escapeAttr(b.branch_name)}</option>`).join('')}`;
+    sel.value = String(branchId);
+    document.getElementById('sbd-month').value = end.slice(0, 7);
+    this._sbdSetView(true);
+  },
+
+  _sbdShowSummary() { this._sbdSetView(false); },
+
+  _sbdSetView(daily) {
+    this._sbdDaily = daily;
+    document.getElementById('sbd-range').style.display = daily ? 'none' : 'flex';
+    document.getElementById('sbd-daily').style.display = daily ? 'flex' : 'none';
+    this.loadSalesByDepartmentReport();
+  },
+
+  async _loadSbdDaily(content) {
+    const branchId = document.getElementById('sbd-branch').value;
+    const month = document.getElementById('sbd-month').value;
+    content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
+    // A slower answer for an earlier pick must not replace the latest one.
+    const seq = this._sbdSeq = (this._sbdSeq || 0) + 1;
+    let d, error;
+    try { d = await this.api('GET', `/reports/sales-by-department/daily?month=${encodeURIComponent(month)}&branch_id=${encodeURIComponent(branchId)}`); }
+    catch(e) { error = e; }
+    if (seq !== this._sbdSeq || !content.isConnected) return;
+    if (error) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(error.message)}</p></div>`; return; }
+    const labels = { retail: 'Retail', rental: 'Rental', work_order: 'Repairs', special_project: 'Special Projects' };
+    const [y, m] = d.month.split('-').map(Number);
+    const monthName = new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const dayName = date => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const title = `Daily Sales — ${this.escapeAttr(d.branch_name)} — ${monthName}`;
+    content.dataset.reportTitle = title;
+    const cell = (n, bold) => `<td class="${bold ? 'fw-600' : ''}" style="text-align:right;white-space:nowrap">${n}</td>`;
+    content.innerHTML = `
+      <div class="card" style="margin-bottom:16px">
+        <div class="card-header"><span class="card-title">${title}</span></div>
+        <div class="table-wrap">
+          <table id="sbd-daily-table">
+            <thead><tr><th>Date</th>${d.departments.map(k => `<th style="text-align:right">${labels[k]}</th>`).join('')}<th style="text-align:right">Total Sales</th></tr></thead>
+            <tbody>${d.days.map(r => {
+              // Dates still to come are left blank rather than shown as no sales.
+              const show = n => r.date > d.today ? '' : this.fmt(n);
+              return `<tr><td class="fw-600" style="white-space:nowrap">${dayName(r.date)}</td>${d.departments.map(k => cell(show(r.departments[k]))).join('')}${cell(show(r.total), true)}</tr>`;
+            }).join('')}
+              <tr style="border-top:2px solid var(--border)"><td class="fw-600">Monthly Total</td>${d.departments.map(k => cell(this.fmt(d.totals.departments[k]), true)).join('')}${cell(this.fmt(d.totals.total), true)}</tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p style="font-size:11px;color:var(--text-muted)">Same figures as the summary: completed transactions, tax included, before returns. Rental excludes refundable security deposits; Repairs are Work Orders (assessment fees, deposits and final payments as collected).</p>`;
   },
 
   async loadSalesByDepartmentReport() {
@@ -1301,11 +1369,16 @@ Object.assign(App, {
     const end = document.getElementById('sbd-end')?.value || '';
     const content = document.getElementById('rpt-modal-content');
     if (!content) return;
+    if (this._sbdDaily) return this._loadSbdDaily(content);
+    content.dataset.reportTitle = 'Sales by Branch &amp; Department';
     content.innerHTML = '<div class="empty-state"><p>Loading...</p></div>';
-    let data;
+    const seq = this._sbdSeq = (this._sbdSeq || 0) + 1;
+    let data, error;
     try { data = await this.api('GET', `/reports/sales-by-department?start=${start}&end=${end}`); }
-    catch(e) { content.innerHTML = `<div class="empty-state"><p>${e.message}</p></div>`; return; }
-    if (!document.getElementById('rpt-modal-content')) return;
+    catch(e) { error = e; }
+    if (seq !== this._sbdSeq || !content.isConnected) return;
+    if (error) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(error.message)}</p></div>`; return; }
+    this._sbdBranches = data.branches;
 
     const { departments, branches, totals } = data;
     const labels = { retail: 'Retail', rental: 'Rental', work_order: 'Work Orders', special_project: 'Special Projects' };
@@ -1322,18 +1395,18 @@ Object.assign(App, {
       </div>
       ${!branches.length ? '<div class="empty-state"><p>No completed sales in this range.</p></div>' : `
       <div class="card" style="margin-bottom:16px">
-        <div class="card-header"><span class="card-title">By Branch</span></div>
+        <div class="card-header"><span class="card-title">By Branch</span><span style="font-size:12px;color:var(--text-muted)">Click a branch to see its daily sales</span></div>
         <div class="table-wrap">
           <table>
             <thead><tr><th>Branch</th>${departments.map(d => `<th>${labels[d]}</th>`).join('')}<th>Branch Total</th></tr></thead>
             <tbody>${branches.map(b => `
-              <tr>
-                <td class="fw-600">${b.branch_name}</td>
+              <tr class="sbd-branch-row" style="cursor:pointer" title="Daily sales" onclick="App._sbdOpenBranch('${b.branch_id ?? 'none'}')">
+                <td class="fw-600" style="color:var(--primary);text-decoration:underline">${b.branch_name}</td>
                 ${departments.map(d => `<td>${this.fmt(b.departments[d].total)}</td>`).join('')}
                 <td class="fw-600">${this.fmt(b.total)}</td>
               </tr>`).join('')}
-              <tr style="border-top:2px solid var(--border)">
-                <td class="fw-600">All Branches</td>
+              <tr class="sbd-branch-row" style="border-top:2px solid var(--border);cursor:pointer" title="Daily sales" onclick="App._sbdOpenBranch('')">
+                <td class="fw-600" style="color:var(--primary);text-decoration:underline">All Branches</td>
                 ${departments.map(d => `<td class="fw-600">${this.fmt(totals.departments[d].total)}</td>`).join('')}
                 <td class="fw-600">${this.fmt(totals.total)}</td>
               </tr>

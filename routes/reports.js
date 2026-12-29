@@ -1788,6 +1788,21 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
 // settlement subtracts it again, so it's backed out of both to report rental
 // revenue rather than deposit cash flow.
 const SALES_DEPARTMENTS = ['retail', 'rental', 'work_order', 'special_project'];
+// One row per completed sale in the range (args: start, end, then the branch
+// filter's): shared by the summary and the daily breakdown so they always agree.
+const salesByDepartmentSql = bf => `
+      SELECT t.id, ${sd('t.created_at')} as day, t.branch_id, t.tax_amount,
+        CASE
+          WHEN EXISTS (SELECT 1 FROM quotations q WHERE q.converted_to_tx = t.id AND q.quote_type = 'special_project') THEN 'special_project'
+          WHEN EXISTS (SELECT 1 FROM rental_agreements ra WHERE ra.checkout_transaction_id = t.id OR ra.settlement_transaction_id = t.id) THEN 'rental'
+          WHEN EXISTS (SELECT 1 FROM work_orders wo WHERE wo.assessment_transaction_id = t.id OR wo.deposit_transaction_id = t.id OR wo.final_transaction_id = t.id) THEN 'work_order'
+          ELSE 'retail'
+        END as department,
+        t.total
+          - COALESCE((SELECT SUM(ra.deposit_total) FROM rental_agreements ra WHERE ra.checkout_transaction_id = t.id), 0)
+          + COALESCE((SELECT SUM(ra.deposit_total) FROM rental_agreements ra WHERE ra.settlement_transaction_id = t.id), 0) as amount
+      FROM transactions t
+      WHERE t.status = 'completed' AND ${sd('t.created_at')} BETWEEN date(?) AND date(?)${bf}`;
 router.get('/sales-by-department', requirePermission('reports'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
@@ -1799,20 +1814,7 @@ router.get('/sales-by-department', requirePermission('reports'), async (req, res
     const { rows } = await db.execute({
       sql: `SELECT x.branch_id, b.name as branch_name, x.department,
               COUNT(*) as transaction_count, COALESCE(SUM(x.amount), 0) as total, COALESCE(SUM(x.tax_amount), 0) as tax
-            FROM (
-              SELECT t.id, t.branch_id, t.tax_amount,
-                CASE
-                  WHEN EXISTS (SELECT 1 FROM quotations q WHERE q.converted_to_tx = t.id AND q.quote_type = 'special_project') THEN 'special_project'
-                  WHEN EXISTS (SELECT 1 FROM rental_agreements ra WHERE ra.checkout_transaction_id = t.id OR ra.settlement_transaction_id = t.id) THEN 'rental'
-                  WHEN EXISTS (SELECT 1 FROM work_orders wo WHERE wo.assessment_transaction_id = t.id OR wo.deposit_transaction_id = t.id OR wo.final_transaction_id = t.id) THEN 'work_order'
-                  ELSE 'retail'
-                END as department,
-                t.total
-                  - COALESCE((SELECT SUM(ra.deposit_total) FROM rental_agreements ra WHERE ra.checkout_transaction_id = t.id), 0)
-                  + COALESCE((SELECT SUM(ra.deposit_total) FROM rental_agreements ra WHERE ra.settlement_transaction_id = t.id), 0) as amount
-              FROM transactions t
-              WHERE t.status = 'completed' AND ${sd('t.created_at')} BETWEEN date(?) AND date(?)${bf}
-            ) x
+            FROM (${salesByDepartmentSql(bf)}) x
             LEFT JOIN branches b ON x.branch_id = b.id
             GROUP BY x.branch_id, x.department`,
       args: [s, e, ...bp],
@@ -1840,6 +1842,54 @@ router.get('/sales-by-department', requirePermission('reports'), async (req, res
     const branches = [...branchMap.values()].map(finish).sort((a, b) => b.total - a.total);
 
     res.json({ start: s, end: e, departments: SALES_DEPARTMENTS, branches, totals: finish(totals) });
+  } catch(e) { res.status(500).json({ error: e.message }); }
+});
+
+// One branch's month day by day, per department (the report above, drilled
+// into). month = YYYY-MM on the store clock, default this month; branch_id = a
+// branch, 'none' (sales with no branch) or blank for every branch. Every date
+// of the month is listed, days without sales at 0.
+router.get('/sales-by-department/daily', requirePermission('reports'), async (req, res) => {
+  try {
+    const { branch_id } = req.query;
+    const month = req.query.month || storeToday().slice(0, 7);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: 'Choose a month' });
+    const [y, m] = month.split('-').map(Number);
+    const dayCount = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const dates = Array.from({ length: dayCount }, (_, i) => `${month}-${String(i + 1).padStart(2, '0')}`);
+    const none = branch_id === 'none';
+    const bf = none ? ' AND t.branch_id IS NULL' : branch_id ? ' AND t.branch_id = ?' : '';
+    const bp = branch_id && !none ? [branch_id] : [];
+    let branchName = none ? 'No Branch' : 'All Branches';
+    if (bp.length) {
+      const { rows: [b] } = await db.execute({ sql: 'SELECT name FROM branches WHERE id = ?', args: bp });
+      if (!b) return res.status(404).json({ error: 'Branch not found' });
+      branchName = b.name;
+    }
+
+    const { rows } = await db.execute({
+      sql: `SELECT x.day, x.department, COUNT(*) as transaction_count, COALESCE(SUM(x.amount), 0) as total
+            FROM (${salesByDepartmentSql(bf)}) x
+            GROUP BY x.day, x.department`,
+      args: [dates[0], dates[dayCount - 1], ...bp],
+    });
+
+    const empty = () => ({ departments: Object.fromEntries(SALES_DEPARTMENTS.map(d => [d, 0])), total: 0, transaction_count: 0 });
+    const days = new Map(dates.map(date => [date, { date, ...empty() }]));
+    const totals = empty();
+    for (const r of rows) {
+      for (const target of [days.get(r.day), totals]) {
+        target.departments[r.department] += r.total;
+        target.total += r.total;
+        target.transaction_count += r.transaction_count;
+      }
+    }
+    const round = n => parseFloat((n || 0).toFixed(2));
+    for (const o of [...days.values(), totals]) {
+      o.total = round(o.total);
+      for (const d of SALES_DEPARTMENTS) o.departments[d] = round(o.departments[d]);
+    }
+    res.json({ month, branch_id: branch_id || null, branch_name: branchName, today: storeToday(), departments: SALES_DEPARTMENTS, days: [...days.values()], totals });
   } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
