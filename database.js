@@ -2346,6 +2346,36 @@ async function _init() {
       updated_at DATETIME
     )` },
     { sql: `CREATE UNIQUE INDEX IF NOT EXISTS idx_tech_targets_period_emp ON technician_incentive_targets(period, COALESCE(employee_id, 0))` },
+    // Sales budgets (lib/salesBudgets.js), excluding GCT, one amount per store
+    // month × branch × revenue category. employee_id 0 = the whole budget for
+    // that cell; a salesperson's id, or -1 (the Sales Department, no rep named
+    // yet), is a share of it — never added on top. Every change is kept in
+    // sales_budget_changes (NULL = no budget).
+    { sql: `CREATE TABLE IF NOT EXISTS sales_budgets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      month TEXT NOT NULL,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      category TEXT NOT NULL,
+      employee_id INTEGER NOT NULL DEFAULT 0,
+      amount REAL NOT NULL,
+      updated_by INTEGER REFERENCES employees(id),
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (month, branch_id, category, employee_id)
+    )` },
+    { sql: `CREATE TABLE IF NOT EXISTS sales_budget_changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      month TEXT NOT NULL,
+      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      category TEXT NOT NULL,
+      employee_id INTEGER NOT NULL DEFAULT 0,
+      old_amount REAL,
+      new_amount REAL,
+      source TEXT NOT NULL DEFAULT 'entry',
+      reason TEXT,
+      changed_by INTEGER REFERENCES employees(id),
+      changed_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
+    { sql: 'CREATE INDEX IF NOT EXISTS idx_sales_budget_changes_month ON sales_budget_changes(month)' },
     // Work done on a work order by an outside technician or company: who did
     // it, what they did and what it cost us (internal cost — not added to
     // the customer's bill, which is the estimate + parts). With a supplier on
@@ -5209,6 +5239,9 @@ async function _init() {
       // Setting technician incentive targets (2026-11-23) starts with
       // whoever does supervisor sign-off on work orders.
       if (!('wo_incentives' in perms)) { perms.wo_incentives = can(perms, 'wo_signoff'); changed = true; }
+      // Entering and changing sales budgets (2026-12-29) — standalone; starts
+      // with Administrator and whoever sets salesperson targets.
+      if (!('sales_budgets' in perms)) { perms.sales_budgets = !!perms.sales_manager || /^administrator$/i.test(String(g.name || '').trim()); changed = true; }
       // Sending/receiving work order items between store, Warehouse and
       // service center (2026-11-23): whoever has full Work Orders, and
       // Warehouse staff, who receive the items there.

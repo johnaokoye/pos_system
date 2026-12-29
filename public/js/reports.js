@@ -41,6 +41,7 @@ Object.assign(App, {
   renderReportsSales() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Sales Reports</h2></div>
+      ${this._reportButtonCard('Sales Budget &amp; Performance', 'Budgeted against actual sales by period, department, branch, revenue category and sales rep, with month and year to date. Set budgets, import them from Excel and see every revision.', 'App.showSalesBudgets()')}
       ${this._reportButtonCard('Sales by Branch &amp; Department', 'Total sales per branch, broken down into Retail, Rental, Repairs, and Special Projects, with daily averages. Click through to daily sales and the transactions behind them; export to Excel.', 'App.showSalesByDepartmentReport()')}
       ${this._reportButtonCard('Hourly Sales by Day', 'For each day of the week, sales and tickets in every hour of the day, with average revenue per ticket — to see when the store is busiest.', 'App.showHourlySalesReport()')}
       ${this._reportButtonCard('Discounts as a % of Sales', 'How much of sales is given away in discounts — overall and by kind (cashier line and ticket discounts, promotions, discount cards, staff, quotes), over time, by location, cashier and category, with the largest discounts.', 'App.showDiscountsReport()')}

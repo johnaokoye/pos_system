@@ -133,6 +133,7 @@ app.use('/api/payables', require('./routes/payables'));
 app.use('/api/transactions',     require('./routes/transactions'));
 app.use('/api/employees',        require('./routes/employees'));
 app.use('/api/reports',          require('./routes/reports'));
+app.use('/api/sales-budgets',    require('./routes/sales-budgets'));
 app.use('/api/settings',         require('./routes/settings'));
 app.use('/api/backups',          require('./routes/backups'));
 app.use('/api/branches',         require('./routes/branches'));

@@ -147,6 +147,7 @@ Object.assign(App, {
       { key: 'quotations_delete', label: 'Delete Quotes (not yet converted)' },
     ]},
     { key: 'sales_manager', label: 'Sales Manager', subs: [] },
+    { key: 'sales_budgets', label: 'Set Sales Budgets (viewing needs Reports)', subs: [] },
     // Independent top-level permissions, not parent/sub — creating a
     // Special Project and approving one are meant to be separable (the
     // parent-checkbox auto-checks-all-subs behavior below would otherwise
