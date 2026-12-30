@@ -1782,9 +1782,16 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
 // Sales by branch & department: summary with daily figures, the sales behind
 // them, and the Excel / CSV export (lib/salesByDepartment.js).
 const salesByDepartment = require('../lib/salesByDepartment');
+const salespersonPerformance = require('../lib/salespersonPerformance');
 router.get('/sales-by-department', requirePermission('reports'), salesByDepartment.summaryHandler);
 router.get('/sales-by-department/transactions', requirePermission('reports'), salesByDepartment.listHandler);
 router.get('/sales-by-department/export', requirePermission('reports'), salesByDepartment.exportHandler);
+
+// Salesperson Performance: quotations, sales by category and the transactions
+// behind them, per sales rep (lib/salespersonPerformance.js).
+router.get('/salesperson-performance', requirePermission('reports'), salespersonPerformance.summaryHandler);
+router.get('/salesperson-performance/transactions', requirePermission('reports'), salespersonPerformance.listHandler);
+router.get('/salesperson-performance/export', requirePermission('reports'), salespersonPerformance.exportHandler);
 
 // Sales by Promotion — completed sales that carried a promotion, per branch
 // per promotion. A promotion is recorded on the ticket as

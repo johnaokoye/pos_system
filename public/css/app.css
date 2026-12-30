@@ -723,3 +723,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .qt-row-labelled { align-items: flex-start !important; }
 .qt-row-labelled > .badge-pill, .qt-row-labelled > .btn { margin-top: 20px; }
 .qt-row-labelled > .qt-note { margin-top: 24px; }
+
+/* Wide report tables: every column on screen, headings wrap */
+.report-compact th, .report-compact td { padding: 8px 7px; font-size: 12px; }
+.report-compact th { white-space: normal; letter-spacing: 0; vertical-align: bottom; }
