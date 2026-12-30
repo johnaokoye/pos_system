@@ -32,9 +32,17 @@ async function customers(page, s, owner) {
 }
 const credit = async (page, id) => { const t = await api(page, 'GET', `/transactions/${id}`); return { to: t.salesperson_id ?? t.created_by ?? t.employee_id, cashier: t.employee_id }; };
 
+// Everyone earns 10%, so a commission paid to the wrong person would show.
+async function plans(page, s, ids) {
+  const plan = await api(page, 'POST', '/commissions/plans', { name: `Ten ${s}`, type: 'percentage', rate: 10, apply_to: 'all', min_sale_amount: 0 });
+  for (const employee_id of ids) await api(page, 'POST', '/commissions/assignments', { employee_id, plan_id: plan.id, effective_from: '2020-01-01' });
+}
+const commissions = async (page, ...refs) => (await api(page, 'GET', '/commissions/records')).filter(r => refs.includes(r.source_ref)).map(r => ({ to: r.employee_id, type: r.source_type, amount: r.commission_amount }));
+
 test('rentals go to the arranging rep unless the customer has a salesperson', async ({ page }) => {
   const s = `${Date.now()}`, [owner, arranger, other] = await people(page, s), who = await customers(page, s, owner);
   const cashier = await page.evaluate(() => App.currentUser.id);
+  await plans(page, s, [owner, arranger, other, cashier]);
   const item = await api(page, 'POST', '/products', { sku: `ARR-${s}`, name: `Arranged Saw ${s}`, is_rental: 1, rental_rate: 40, branch_id: 1, stock_qty: 9 });
   const due = await page.evaluate(() => App._storeDay(new Date(Date.now() + 2 * 86400000)));
   const items = [{ product_id: item.id, quantity: 1 }];
@@ -44,7 +52,8 @@ test('rentals go to the arranging rep unless the customer has a salesperson', as
   };
   const rent = customer_id => api(page, 'POST', '/rentals/agreements', { customer_id, employee_id: arranger, branch_id: 1, due_date: due, items });
   expect(await pay((await rent(who.free)).id)).toEqual({ to: arranger, cashier });
-  expect(await pay((await rent(who.owned)).id)).toEqual({ to: owner, cashier });
+  const owned = await rent(who.owned);
+  expect(await pay(owned.id)).toEqual({ to: owner, cashier });
 
   // From a quotation: its rep, whoever converts it or took it over.
   const q = await api(page, 'POST', '/quotations', { quote_type: 'rental', customer_id: who.free, employee_id: arranger, branch_id: 1, due_date: due, items });
@@ -68,6 +77,30 @@ test('rentals go to the arranging rep unless the customer has a salesperson', as
   expect((await giveBack(owing.id, 5000)).settlement_transaction_id).toBeNull();
   await api(page, 'PATCH', `/rentals/agreements/${owing.id}/collect-balance`, { payment_method: 'cash', amount_tendered: 100000, employee_id: cashier });
   expect(await credit(page, (await api(page, 'GET', `/rentals/agreements/${owing.id}`)).settlement_transaction_id)).toEqual({ to: arranger, cashier });
+
+  // Commission goes to the same person, once a rental, never to the cashier.
+  const only = async (ag, to) => {
+    const full = await api(page, 'GET', `/rentals/agreements/${ag.id}`), numbers = [];
+    for (const id of [full.checkout_transaction_id, full.settlement_transaction_id].filter(Boolean)) numbers.push((await api(page, 'GET', `/transactions/${id}`)).transaction_number);
+    const got = await commissions(page, full.agreement_number, ...numbers);
+    expect(got.map(({ to, type }) => ({ to, type }))).toEqual(to ? [{ to, type: 'rental' }] : []);
+    return got[0]?.amount;
+  };
+  const earned = await only(a, arranger);
+  await only(owing, arranger);
+  const checkoutOf = async ag => (await api(page, 'GET', `/rentals/agreements/${ag.id}`)).checkout_transaction_id;
+  const move = async (ids, salesperson_id) => api(page, 'PATCH', '/transactions/salesperson', { ids, salesperson_id, reason: 'test' });
+  // Credited to someone else afterwards: it moves, for the same amount.
+  const both = [await checkoutOf(a), (await api(page, 'GET', `/rentals/agreements/${a.id}`)).settlement_transaction_id];
+  expect((await move(both, other)).commissions_moved).toBe(1);
+  expect(await only(a, other)).toBe(earned);
+  await move(both, arranger);
+  expect(await only(a, arranger)).toBe(earned);
+  // Before it's returned nothing is earned yet; the return then pays the new person, once.
+  await move([await checkoutOf(owned)], other);
+  await only(owned, null);
+  await giveBack(owned.id, 1);
+  await only(owned, other);
 
   // Three rentals, five tickets: counted as three.
   const today = await page.evaluate(() => App._storeDay(new Date()));

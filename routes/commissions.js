@@ -69,6 +69,9 @@ module.exports.calcCommission = calcCommission;
 // the agreement's whole lifetime, so calling this twice (e.g. a credit
 // payment trigger firing after a return trigger already did, in some future
 // edge case) is a safe no-op rather than a duplicate commission_records row.
+// It goes to whoever the checkout is credited to (CREDITED_SQL's rule: the
+// customer's salesperson, else whoever arranged the rental — lib/salesCredit.js),
+// not agreement.employee_id, which checkout sets to the cashier.
 async function calcRentalCommission(agreement, checkoutTx) {
   if (!agreement.checkout_transaction_id) return null;
   const { rows: [existing] } = await db.execute({ sql: "SELECT id FROM commission_records WHERE source_type='rental' AND source_id=?", args: [agreement.checkout_transaction_id] });
@@ -88,7 +91,8 @@ async function calcRentalCommission(agreement, checkoutTx) {
     (agreement.tax_adjustment_total || 0)
   ).toFixed(2));
 
-  return calcCommission(agreement.employee_id, revenueAmount, 'rental', agreement.checkout_transaction_id, agreement.agreement_number);
+  const creditedTo = checkoutTx.salesperson_id || checkoutTx.created_by || checkoutTx.employee_id || agreement.employee_id;
+  return calcCommission(creditedTo, revenueAmount, 'rental', agreement.checkout_transaction_id, agreement.agreement_number);
 }
 
 router.use(requirePermission('commissions'));

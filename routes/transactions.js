@@ -90,26 +90,34 @@ const CREDITED_SQL = 'COALESCE(t.salesperson_id, t.created_by, t.employee_id)';
 // and worked out again for the new one — their plan as of the sale date,
 // counted in the sale's month, as a new pending record. Paid commission is
 // never touched — the sale is listed back so it can be settled by hand —
-// the same rule a void follows. Rental commission (source_type 'rental')
-// stays with the rental agreement.
+// the same rule a void follows. A rental's commission (source_type 'rental', on
+// its checkout) moves the same way, in the month it was earned; one not earned
+// yet is left to calcRentalCommission, and a settlement never earns its own.
 async function moveSaleCommissions(moved) {
   const result = { commissions_moved: 0, commissions_paid: [] };
   if (!moved.length) return result;
   const ids = moved.map(m => m.id);
-  const { rows: recs } = await db.execute({ sql: `SELECT source_id, status, sale_amount FROM commission_records WHERE source_type = 'transaction' AND source_id IN (${ids.map(() => '?').join(',')})`, args: ids });
+  const { rows: recs } = await db.execute({ sql: `SELECT source_type, source_id, source_ref, status, sale_amount, created_at FROM commission_records WHERE source_type IN ('transaction', 'rental') AND source_id IN (${ids.map(() => '?').join(',')})`, args: ids });
+  // A Special Project's rentals are on its invoice, an ordinary sale.
+  const { rows: agreements } = await db.execute({ sql: `SELECT checkout_transaction_id, settlement_transaction_id, quotation_id FROM rental_agreements WHERE checkout_transaction_id IN (${ids.map(() => '?').join(',')}) OR settlement_transaction_id IN (${ids.map(() => '?').join(',')})`, args: [...ids, ...ids] });
+  const checkouts = new Set(agreements.filter(a => !a.quotation_id).map(a => Number(a.checkout_transaction_id)));
+  const settlements = new Set(agreements.map(a => Number(a.settlement_transaction_id)));
   const { rows: txs } = await db.execute({ sql: `SELECT id, total, created_at FROM transactions WHERE id IN (${ids.map(() => '?').join(',')})`, args: ids });
   const txById = Object.fromEntries(txs.map(t => [Number(t.id), t]));
   // Only employees with a commission plan can earn one — skip the rest.
   const { rows: planned } = await db.execute({ sql: 'SELECT DISTINCT employee_id FROM employee_commission_plans', args: [] });
   const hasPlan = new Set(planned.map(p => Number(p.employee_id)));
   for (const m of moved) {
-    const own = recs.filter(r => Number(r.source_id) === Number(m.id));
+    if (settlements.has(Number(m.id))) continue;
+    const kind = checkouts.has(Number(m.id)) ? 'rental' : 'transaction';
+    const own = recs.filter(r => r.source_type === kind && Number(r.source_id) === Number(m.id));
+    if (kind === 'rental' && !own.length) continue;
     if (own.some(r => r.status === 'paid')) { result.commissions_paid.push(m.transaction_number); continue; }
     try {
-      if (own.length) await db.execute({ sql: "DELETE FROM commission_records WHERE source_type = 'transaction' AND source_id = ? AND status != 'paid'", args: [m.id] });
+      if (own.length) await db.execute({ sql: "DELETE FROM commission_records WHERE source_type = ? AND source_id = ? AND status != 'paid'", args: [kind, m.id] });
       const tx = txById[Number(m.id)];
       const amount = own.length ? Number(own[0].sale_amount) : Number(tx?.total) || 0;
-      const rec = hasPlan.has(Number(m.after)) ? await calcCommission(m.after, amount, 'transaction', m.id, m.transaction_number, tx?.created_at) : null;
+      const rec = hasPlan.has(Number(m.after)) ? await calcCommission(m.after, amount, kind, m.id, kind === 'rental' ? own[0].source_ref : m.transaction_number, kind === 'rental' ? own[0].created_at : tx?.created_at) : null;
       if (own.length || rec) result.commissions_moved++;
     } catch (e) { console.error('[salesperson] commission move failed for', m.transaction_number, e.message); }
   }
