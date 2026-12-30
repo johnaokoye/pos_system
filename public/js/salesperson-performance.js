@@ -130,7 +130,7 @@ Object.assign(App, {
   },
 
   _sppNoteHtml() {
-    return `<p style="font-size:11px;color:var(--text-muted)">Sales are completed sales less refunds and credit notes, on the day each was processed. Voided sales, cancelled rentals and rental deposits are left out, and an exchange counts only its difference. A rental counts as one transaction; its return settlement only changes the value. Repairs are work order assessment fees, deposits and final payments as collected, each a transaction. Quotations are those made in the period, by the rep they belong to; converted are those that have since become a sale. A sale is credited to the salesperson, or whoever made it if none was picked.</p>`;
+    return `<p style="font-size:11px;color:var(--text-muted)">Sales are completed sales less refunds and credit notes, on the day each was processed. Voided sales, cancelled rentals and rental deposits are left out, and an exchange counts only its difference. A rental counts as one transaction; its return settlement only changes the value. Repairs are work order assessment fees, deposits and final payments as collected, each a transaction. Quotations are those made in the period, by the rep they belong to; converted are those that have since become a sale. A sale is credited to the salesperson, or whoever made it if none was picked; a rental or repair to the customer's salesperson, or whoever arranged it.</p>`;
   },
 
   _sppCardsHtml({ d, s }) {
