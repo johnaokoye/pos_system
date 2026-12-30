@@ -74,6 +74,8 @@ module.exports.calcCommission = calcCommission;
 // not agreement.employee_id, which checkout sets to the cashier.
 async function calcRentalCommission(agreement, checkoutTx) {
   if (!agreement.checkout_transaction_id) return null;
+  // A Special Project's rentals earned theirs on the project invoice, as an ordinary sale.
+  if (agreement.quotation_id) return null;
   const { rows: [existing] } = await db.execute({ sql: "SELECT id FROM commission_records WHERE source_type='rental' AND source_id=?", args: [agreement.checkout_transaction_id] });
   if (existing) return null;
 
