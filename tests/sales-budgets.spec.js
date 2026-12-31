@@ -26,43 +26,52 @@ async function sale(page, rep) {
 }
 const put = (page, entries, reason) => api(page, 'PUT', '/sales-budgets', { entries, reason });
 
-test('budgets roll up once, and compare with sales net of GCT and returns', async ({ page }) => {
+test('the Sales Department has its own budget beside the stores, compared with sales net of GCT and returns', async ({ page }) => {
   const today = await page.evaluate(() => App._storeDay(new Date())), month = today.slice(0, 7), end = lastDay(month), days = Number(end.slice(8));
   const rep = await newRep(page);
   const cell = { month, branch_id: 1, category: 'retail' };
-  // A rep's share can't be more than the branch's budget.
-  await expect(put(page, [{ ...cell, amount: 1000 }, { ...cell, employee_id: rep.id, amount: 1500 }])).rejects.toThrow("can't be more than it");
-  await put(page, [{ ...cell, amount: 31000 }, { ...cell, employee_id: rep.id, amount: 3100 }, { ...cell, employee_id: -1, amount: 1000 }, { ...cell, category: 'rental', amount: 5000 }], 'First draft');
-  const q = { start: `${month}-01`, end, branch_id: 1 };
-  const before = await report(page, q), beforeRep = await report(page, { ...q, employee_id: rep.id });
-  expect(before.total.budget).toBe(36000);
+  const dept = { ...cell, branch_id: 0 };
+  // A rep's share comes out of the department's budget, never a store's.
+  await expect(put(page, [{ ...dept, amount: 1000 }, { ...dept, employee_id: rep.id, amount: 1500 }])).rejects.toThrow("can't be more than it");
+  await expect(put(page, [{ ...cell, employee_id: rep.id, amount: 1 }])).rejects.toThrow("not a store's");
+  await put(page, [{ ...cell, amount: 31000 }, { ...cell, category: 'rental', amount: 5000 }, { ...dept, amount: 4100 }, { ...dept, employee_id: rep.id, amount: 3100 }], 'First draft');
+  const q = { start: `${month}-01`, end }, store = { ...q, branch_id: 1 }, sales = { ...q, section: 'sales' };
+  const before = await report(page, q), beforeStore = await report(page, store), beforeSales = await report(page, sales), beforeRep = await report(page, { ...q, employee_id: rep.id });
+  expect(before.total.budget).toBe(40100);
+  expect(beforeStore.total.budget).toBe(36000);
+  expect(beforeSales.total.budget).toBe(4100);
   expect(beforeRep.total).toMatchObject({ budget: 3100, actual: 0 });
 
   const mine = await sale(page, rep), other = await sale(page);
   let d = await report(page, q);
   expect(d.total.actual - before.total.actual).toBeCloseTo(mine.net + other.net, 2);
   expect((await report(page, { ...q, employee_id: rep.id })).total.actual).toBeCloseTo(mine.net, 2);
+  // The rep's sale counts for the department, not for the store it was made at.
+  expect((await report(page, store)).total.actual - beforeStore.total.actual).toBeCloseTo(other.net, 2);
+  expect((await report(page, sales)).total.actual - beforeSales.total.actual).toBeCloseTo(mine.net, 2);
+  const there = (await report(page, { ...store, employee_id: rep.id })).total;
+  expect(there.budget).toBe(0);
+  expect(there.actual).toBeCloseTo(mine.net, 2);
   // Every breakdown adds up to the same budget and the same sales.
-  for (const list of [d.periods, d.by.section, d.by.category, d.by.rep]) {
-    expect(sum(list, 'budget')).toBeCloseTo(36000, 1);
+  for (const list of [d.periods, d.by.section, d.by.branch, d.by.category, d.by.rep]) {
+    expect(sum(list, 'budget')).toBeCloseTo(40100, 1);
     expect(sum(list, 'actual')).toBeCloseTo(d.total.actual, 1);
   }
   const row = (k, id) => d.by[k].find(x => x.id === id);
   expect(row('section', 'sales').budget).toBe(4100);
-  expect(row('section', 'branch_ops').budget).toBe(31900);
+  expect(row('section', 'branch_ops').budget).toBe(36000);
+  expect(row('branch', 0)).toMatchObject({ label: 'Sales Department', budget: 4100 });
+  expect(row('branch', 1).budget).toBe(36000);
   expect(row('rep', rep.id)).toMatchObject({ budget: 3100 });
-  const company = await report(page, { start: q.start, end });
-  expect(sum(company.by.branch, 'budget')).toBeCloseTo(company.total.budget, 1);
-  expect(sum(company.by.branch, 'actual')).toBeCloseTo(company.total.actual, 1);
 
   // Days, what's still needed, and to date.
   const day = await report(page, { ...q, start: today, end: today, group: 'day' });
-  expect(day.total.budget).toBeCloseTo(36000 / days, 1);
-  expect(d.outstanding).toBeCloseTo(Math.max(0, 36000 - d.total.actual), 1);
+  expect(day.total.budget).toBeCloseTo(40100 / days, 1);
+  expect(d.outstanding).toBeCloseTo(Math.max(0, 40100 - d.total.actual), 1);
   expect(d.days_left).toBe(days - Number(today.slice(8)) + 1);
   if (d.outstanding) expect(d.daily_required).toBeCloseTo(d.outstanding / d.days_left, 1);
-  expect(d.mtd.budget).toBeCloseTo(36000 / days * Number(today.slice(8)), 1);
-  expect(d.total.variance).toBeCloseTo(d.total.actual - 36000, 1);
+  expect(d.mtd.budget).toBeCloseTo(40100 / days * Number(today.slice(8)), 1);
+  expect(d.total.variance).toBeCloseTo(d.total.actual - 40100, 1);
 
   // A refund comes off the day it's made, under the same rep.
   const item = mine.items[0];
@@ -78,10 +87,10 @@ test('budgets roll up once, and compare with sales net of GCT and returns', asyn
   await put(page, [{ ...cell, amount: 40000, was: 31000 }], 'Raised');
   await expect(put(page, [{ ...cell, amount: 1, was: 31000 }])).rejects.toThrow('changed by someone else');
   const [last] = await api(page, 'GET', `/sales-budgets/history?year=${month.slice(0, 4)}&category=retail`);
-  expect(last).toMatchObject({ old_amount: 31000, new_amount: 40000, reason: 'Raised', month, for_name: 'Whole branch' });
+  expect(last).toMatchObject({ old_amount: 31000, new_amount: 40000, reason: 'Raised', month, for_name: 'Store' });
   expect(last.changed_by_name && last.changed_at).toBeTruthy();
   await expect(put(page, [{ ...cell, amount: -5 }])).rejects.toThrow('zero or more');
-  await put(page, [{ ...cell, employee_id: rep.id, amount: null }, { ...cell, employee_id: -1, amount: null }, { ...cell, amount: null }, { ...cell, category: 'rental', amount: null }]);
+  await put(page, [{ ...dept, employee_id: rep.id, amount: null }, { ...dept, amount: null }, { ...cell, amount: null }, { ...cell, category: 'rental', amount: null }]);
   expect((await report(page, q)).total.budget).toBe(0);
 });
 
@@ -107,7 +116,10 @@ test('on screen: spread, share, save, drill down, import, export', async ({ page
   const branch = (await api(page, 'GET', '/branches')).find(b => b.id === 1).name;
   await page.evaluate(() => App.showSalesBudgets());
   await page.getByRole('button', { name: 'Set Budgets' }).click();
+  // A store has no share-out; the Sales Department does.
   await page.locator('#sb-b-branch').selectOption('1');
+  await expect(page.locator('#sb-b-for')).toHaveCount(0);
+  await page.locator('#sb-b-branch').selectOption({ label: 'Sales Department' });
   await page.locator('#sb-fill-cat').selectOption('retail');
   await page.locator('#sb-fill-amount').fill('1,200,000');
   await page.getByRole('button', { name: 'Spread Evenly by Month' }).click();
@@ -116,7 +128,7 @@ test('on screen: spread, share, save, drill down, import, export', async ({ page
   await expect(page.locator('[data-sb-sum="y|retail"]')).toHaveText('1,200,000.00');
   await page.locator('#sb-b-for').selectOption(String(rep.id));
   await box.fill('150000'); await box.press('Tab');
-  await expect(page.locator(`[data-sb-note="${year}-01|retail"]`)).toHaveText('Over the branch by 50,000.00');
+  await expect(page.locator(`[data-sb-note="${year}-01|retail"]`)).toHaveText('Over the department by 50,000.00');
   await page.locator('#sb-save').click();
   await expect(page.locator('#sb-problem')).toContainText("can't be more than it");
   await box.fill('30000'); await box.press('Tab');
@@ -139,6 +151,10 @@ test('on screen: spread, share, save, drill down, import, export', async ({ page
   await expect(page.locator('#sb-periods tbody tr')).toHaveCount(5);
   await page.locator('#sb-by-branch').getByRole('link', { name: branch, exact: true }).click();
   await expect(page.locator('#sb-branch')).toHaveValue('1');
+  await expect(page.locator('#rpt-modal-content')).toContainText(`${branch} — Branch Operations`);
+  await page.locator('#sb-back').click();
+  await page.locator('#sb-by-branch').getByRole('link', { name: 'Sales Department', exact: true }).click();
+  await expect(page.locator('#sb-section')).toHaveValue('sales');
   await page.locator('#sb-by-category').getByRole('link', { name: 'Retail', exact: true }).click();
   await page.locator('#sb-by-rep').getByRole('link', { name: rep.name, exact: true }).click();
   const fmt = n => page.evaluate(v => App.fmt(v), n);
@@ -153,7 +169,7 @@ test('on screen: spread, share, save, drill down, import, export', async ({ page
   await page.getByRole('button', { name: 'Back to Report' }).click();
   await expect(list).toContainText(made.transaction_number);
   for (let i = 0; i < 4; i++) await page.locator('#sb-back').click();
-  await expect(page.locator('#sb-branch')).toHaveValue('');
+  await expect(page.locator('#sb-section')).toHaveValue('');
 
   // Excel out, and a workbook back in: preview first, then saved.
   const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Export Excel' }).click()]);
@@ -162,18 +178,19 @@ test('on screen: spread, share, save, drill down, import, export', async ({ page
   await page.getByRole('button', { name: 'Set Budgets' }).click();
   await expect(page.locator('#sb-grid')).toBeVisible();
   const file = test.info().outputPath('budget.csv');
-  writeFileSync(file, `Year,Branch,Revenue Category,Sales Representative,Q1,Q2,Q3,Q4\n${year},${branch},Repairs,,"$300,000.00",,,\n${year},${branch},Repairs,${rep.name},30000,,,\n`);
+  writeFileSync(file, `Year,Branch,Revenue Category,Sales Representative,Q1,Q2,Q3,Q4\n${year},${branch},Repairs,,"$300,000.00",,,\n${year},Sales Department,Repairs,,60000,,,\n${year},Sales Department,Repairs,${rep.name},30000,,,\n`);
   await page.locator('#sb-import').setInputFiles(file);
-  await expect(page.locator('#sb-preview tbody tr')).toHaveCount(6);
+  await expect(page.locator('#sb-preview tbody tr')).toHaveCount(9);
   const repairs = () => api(page, 'GET', `/sales-budgets?year=${year}`).then(r => r.budgets.filter(b => b.category === 'work_order'));
   expect(await repairs()).toEqual([]);
-  await page.getByRole('button', { name: 'Import 6 Amounts' }).click();
+  await page.getByRole('button', { name: 'Import 9 Amounts' }).click();
   await expect(page.locator('#sb-grid')).toBeVisible();
-  expect((await repairs()).map(b => b.amount).sort((a, b) => a - b)).toEqual([10000, 10000, 10000, 100000, 100000, 100000]);
-  writeFileSync(file, `Year,Branch,Revenue Category,Annual\n${year},Nowhere,Repairs,5\n${year},${branch},Snacks,5\n`);
+  expect((await repairs()).map(b => b.amount).sort((a, b) => a - b)).toEqual([10000, 10000, 10000, 20000, 20000, 20000, 100000, 100000, 100000]);
+  writeFileSync(file, `Year,Branch,Revenue Category,Annual\n${year},Nowhere,Repairs,5\n${year},${branch},Snacks,5\n`.replace('Annual\n', 'Annual,Sales Representative\n') + `${year},${branch},Repairs,5,${rep.name}\n`);
   await page.locator('#sb-import').setInputFiles(file);
   await expect(page.locator('#sb-problem')).toContainText('Row 2: no selling branch is called "Nowhere"');
   await expect(page.locator('#sb-problem')).toContainText('Row 3: the Revenue Category must be');
+  await expect(page.locator('#sb-problem')).toContainText('Row 4: put "Sales Department" in the Branch column');
 
   await page.getByRole('button', { name: 'Revision History' }).click();
   await expect(page.locator('#sb-history tbody tr').first()).toContainText('Imported: budget.csv');

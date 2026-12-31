@@ -1,6 +1,7 @@
 // Lodgments: money collected, taken to the bank and checked against the
 // statement. What there is to lodge comes from lib/lodgments.js; nothing here
-// touches sales, payments, drawers or RetailPOS Books.
+// touches sales, payments or drawers. RetailPOS Books reads the verified ones
+// from the feed below, posts them and answers with its entry number.
 //   draft → lodged → verified, or void (its money can be lodged again).
 // Whoever prepared or lodged one can't verify it.
 const express = require('express');
@@ -34,7 +35,7 @@ async function inTx(fn) {
 }
 
 // Every step is somebody's: an API key can't prepare or verify a lodgment.
-router.use((req, res, next) => req.apiKey && req.method !== 'GET' ? res.status(403).json({ error: 'Lodgments are recorded by a signed-in person' }) : next());
+router.use((req, res, next) => req.apiKey && req.method !== 'GET' && req.path !== '/postings-ack' ? res.status(403).json({ error: 'Lodgments are recorded by a signed-in person' }) : next());
 
 const text = (v, max = 500) => String(v ?? '').trim().slice(0, max) || null;
 const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '') && !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().slice(0, 10) === v;
@@ -67,6 +68,50 @@ router.put('/start-date', canVerify, wrap(async (req, res) => {
   if (!isDate(d)) refuse('Choose a valid date');
   await db.execute({ sql: "INSERT INTO settings (key, value) VALUES ('lodgment_start_date', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", args: [d] });
   res.json({ start_date: d });
+}));
+
+// ── RetailPOS Books ─────────────────────────────────────────────────────────
+// Verified lodgments not posted yet (API key lodgments:read), from the
+// lodgment date Books starts at, and voided ones it may have posted. What
+// failed or is waiting for an account comes back each sync.
+router.get('/postings-feed', canVerify, wrap(async (req, res) => {
+  if (!isDate(req.query.start)) refuse('start is required');
+  const { rows } = await db.execute({ sql: `SELECT g.*, b.name AS bank_account_name, b.gl_code AS bank_gl_code FROM lodgments g LEFT JOIN ap_bank_accounts b ON b.id = g.bank_account_id
+    WHERE (g.lodgment_date >= ? OR g.gl_status = 'posted') AND ((g.status = 'verified' AND COALESCE(g.gl_status, '') != 'posted') OR (g.status = 'void' AND g.verified_at IS NOT NULL AND COALESCE(g.gl_status, '') != 'reversed')) ORDER BY g.id LIMIT 500`, args: [req.query.start] });
+  const out = [];
+  for (const g of rows) {
+    const head = { id: g.id, external_id: `lodgment:${g.id}`, action: g.status === 'void' ? 'reverse' : 'post', status: g.gl_status, lodgment_number: g.lodgment_number };
+    if (g.status === 'void') { out.push(head); continue; }
+    try {
+      out.push({ ...head, kind: g.kind, date: g.lodgment_date, reference: g.reference, bank_account: g.bank_account_name, bank_gl_code: g.bank_gl_code, actual: g.actual_amount, bank_charges: g.bank_charges,
+        variance: L.variance(g), variance_reason: g.variance_reason, ...await L.bookPosting(db, g) });
+    } catch (e) { out.push({ ...head, problem: e.message }); }
+  }
+  res.json(out);
+}));
+
+// { id, status: 'posted' | 'reversed', external_ref } or { id, status:
+// 'waiting' | 'failed', error } (API key lodgments:write).
+router.post('/postings-ack', requirePermission('settings'), wrap(async (req, res) => {
+  const { rows: [g] } = await db.execute({ sql: 'SELECT * FROM lodgments WHERE id = ?', args: [Number(req.body.id) || 0] });
+  if (!g || !g.verified_at) refuse('Lodgment posting not found', 'not_found', 404);
+  const status = req.body.status, ref = text(req.body.external_ref, 100);
+  if (!['posted', 'reversed', 'waiting', 'failed'].includes(status)) refuse("status must be 'posted', 'reversed', 'waiting' or 'failed'");
+  if (status === 'reversed') {
+    if (g.status !== 'void') refuse('This lodgment is not void', 'not_void', 409);
+    await db.execute({ sql: "UPDATE lodgments SET gl_status = 'reversed', gl_error = NULL WHERE id = ?", args: [g.id] });
+    return res.json({ success: true });
+  }
+  if (g.gl_status === 'posted') {
+    if (status !== 'posted') refuse('Already posted', 'posted', 409);
+    if (g.gl_ref !== ref) refuse(`Already posted as ${g.gl_ref} — duplicate entry ${ref} refused`, 'duplicate', 409);
+    return res.json({ success: true, already: true });
+  }
+  if (status === 'posted') {
+    if (!ref) refuse('external_ref is required');
+    await db.execute({ sql: "UPDATE lodgments SET gl_status = 'posted', gl_ref = ?, gl_error = NULL, gl_posted_at = CURRENT_TIMESTAMP WHERE id = ?", args: [ref, g.id] });
+  } else await db.execute({ sql: 'UPDATE lodgments SET gl_status = ?, gl_error = ? WHERE id = ?', args: [status, text(req.body.error, 1000) || 'Posting failed', g.id] });
+  res.json({ success: true });
 }));
 
 // What can be lodged now, and the drawers still to be counted. `except` adds

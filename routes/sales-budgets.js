@@ -36,7 +36,7 @@ router.get('/export', view, route(async (req, res) => {
   const line = x => [m(x.budget), x.state === 'future' ? null : m(x.actual), x.state === 'future' ? null : m(x.variance), x.achievement, m(x.budget_to_date), status[x.status] || null];
   const heads = ['Budgeted sales', 'Actual sales', 'Variance', 'Achievement %', 'Budget to date', 'Status'];
   const table = (name, first, rows) => ({ name, headers: [first, ...heads], rows: [...rows.map(r => [r.label, ...line(r)]), ['Total', ...line(p.total)]] });
-  const names = { section: ['By department', 'Department'], branch: ['By branch', 'Branch'], category: ['By revenue category', 'Revenue category'], rep: ['By sales rep', 'Sales representative'] };
+  const names = { section: ['By department', 'Department'], branch: ['By store and department', 'Store'], category: ['By revenue category', 'Revenue category'], rep: ['By sales rep', 'Sales representative'] };
   const net = list.reduce((n, r) => n + r.net, 0), tax = list.reduce((n, r) => n + r.tax, 0);
   sendXlsx(res, `sales-budget-${f.start}-to-${f.end}`, [
     table('Budget vs actual', 'Reporting period', p.periods),

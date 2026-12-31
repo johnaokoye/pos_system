@@ -684,6 +684,8 @@ Object.assign(App, {
       { value: 'payables:write',   label: 'Contra Postings — Acknowledge' },
       { value: 'petty_cash:read',  label: 'Petty Cash Postings — Read' },
       { value: 'petty_cash:write', label: 'Petty Cash Postings — Acknowledge' },
+      { value: 'lodgments:read',   label: 'Lodgment Postings — Read' },
+      { value: 'lodgments:write',  label: 'Lodgment Postings — Acknowledge' },
       { value: 'consignment:read',  label: 'Consignment Postings — Read' },
       { value: 'consignment:write', label: 'Consignment Postings — Acknowledge' },
       { value: 'rentals:read',      label: 'Rental Availability — Read (e-commerce site)' },

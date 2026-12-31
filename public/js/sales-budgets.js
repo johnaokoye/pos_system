@@ -164,7 +164,7 @@ Object.assign(App, {
     const rep = r => r.id > 0 ? { rep: String(r.id) } : null;
     const breakdowns = [
       ['section', 'By Department', 'Department', r => ({ section: r.id })],
-      ['branch', 'By Branch', 'Branch', r => ({ branch: r.id === null ? 'none' : String(r.id) })],
+      ['branch', 'By Store and Sales Department', 'Store', r => r.id === 0 ? { section: 'sales' } : { branch: r.id === null ? 'none' : String(r.id) }],
       ['category', 'By Revenue Category', 'Revenue Category', r => ({ category: r.id })],
       ['rep', 'By Sales Representative', 'Sales Representative', r => rep(r) || (r.id === 0 ? { section: 'branch_ops' } : null)],
     ];
@@ -183,7 +183,7 @@ Object.assign(App, {
       ${this._sbChart(d)}
       ${table('sb-periods', 'Budget vs Actual', 'Reporting Period', d.periods, r => d.group === 'day' ? '' : `App._sbOpenPeriod('${r.start}', '${r.end}')`, r => ({ start: r.start, end: r.end }), 'Click a period to open it, or actual sales for the transactions')}
       ${breakdowns.filter(([k]) => d.by[k]).map(([k, title, first, f]) => table(`sb-by-${k}`, title, first, d.by[k], r => { const c = f(r); return c ? go(c) : ''; }, r => f(r) || {}, 'Click a name to drill into it')).join('')}
-      <p style="font-size:11px;color:var(--text-muted)">Budgets and actual sales both exclude GCT. Actual sales are completed sales less refunds and credit notes, without rental security deposits; they update as sales are completed. Part of a month counts its share of the budget by calendar day. Status compares sales so far with the budget up to today: ▲ 100% or more, ● 90% to 99.9%, ▼ below 90%. Sales reps' budgets are part of their branch's, so nothing is counted twice; the Sales Department is everyone marked as a Salesperson, Branch Operations is the rest.</p>`;
+      <p style="font-size:11px;color:var(--text-muted)">Budgets and actual sales both exclude GCT. Actual sales are completed sales less refunds and credit notes, without rental security deposits; they update as sales are completed. Part of a month counts its share of the budget by calendar day. Status compares sales so far with the budget up to today: ▲ 100% or more, ● 90% to 99.9%, ▼ below 90%. The Sales Department is everyone marked as a Salesperson, whichever branch they sell at. Its budget and sales are separate from the stores', so a store shows only sales not credited to a salesperson, and nothing is counted twice. Sales reps' budgets are part of the Sales Department's.</p>`;
   },
 
   // Budget and actual columns side by side; the tables under it hold every figure.
@@ -262,13 +262,13 @@ Object.assign(App, {
     this._sbYear = year;
     const d = this._sbSetup = await this.api('GET', `/sales-budgets?year=${year}`);
     this._sbNow = new Map(d.budgets.map(r => [[r.month, r.branch_id, r.category, r.employee_id].join('|'), Number(r.amount)]));
-    if (!d.branches.some(b => String(b.id) === String(this._sbBranch))) this._sbBranch = String(d.branches[0]?.id ?? '');
+    // '0' = the Sales Department, which has its own budget beside the stores'.
+    if (this._sbBranch !== '0' && !d.branches.some(b => String(b.id) === String(this._sbBranch))) { this._sbBranch = '0'; this._sbFor = '0'; }
     if (!this._sbFor) this._sbFor = '0';
   },
   _sbAmount(key) { return this._sbEdits.has(key) ? this._sbEdits.get(key) : this._sbNow.get(key) ?? null; },
   _sbShares(month, category) {
-    const ids = new Set(['-1', ...this._sbSetup.reps.map(r => String(r.id))]);
-    return [...ids].reduce((n, id) => n + (this._sbAmount([month, this._sbBranch, category, id].join('|')) || 0), 0);
+    return this._sbSetup.reps.map(r => String(r.id)).reduce((n, id) => n + (this._sbAmount([month, this._sbBranch, category, id].join('|')) || 0), 0);
   },
   _sbMonths() { return Array.from({ length: 12 }, (_, i) => `${this._sbYear}-${String(i + 1).padStart(2, '0')}`); },
 
@@ -276,17 +276,17 @@ Object.assign(App, {
     const d = this._sbSetup, esc = v => this.escapeAttr(v ?? ''), cats = Object.entries(d.categories);
     const thisYear = Number(this._storeDay(new Date()).slice(0, 4)), years = [...new Set([thisYear - 1, thisYear, thisYear + 1, thisYear + 2, Number(this._sbYear)])].sort();
     const opt = (v, l, on) => `<option value="${esc(v)}"${String(v) === String(on) ? ' selected' : ''}>${esc(l)}</option>`;
-    const who = [['0', 'Whole branch budget'], ['-1', 'Sales Department (no rep named)'], ...d.reps.filter(r => r.active || d.budgets.some(b => Number(b.employee_id) === r.id)).map(r => [r.id, r.name])];
+    const who = [['0', 'Whole department'], ...d.reps.filter(r => r.active || d.budgets.some(b => Number(b.employee_id) === r.id)).map(r => [r.id, r.name])];
     const names = m => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' });
     const field = (id, label, html) => `<div><label for="${id}" style="font-size:12px">${label}</label>${html}</div>`;
     const sumRow = (label, id) => `<tr style="background:var(--bg)"><td class="fw-600">${label}</td>${cats.map(([c]) => `<td class="fw-600" style="text-align:right" data-sb-sum="${id}|${c}"></td>`).join('')}<td class="fw-600" style="text-align:right" data-sb-sum="${id}|"></td></tr>`;
     setTimeout(() => this._sbSums(), 0);
     return `
-      <p style="margin-bottom:12px;color:var(--text-muted)">Amounts <strong>exclude GCT</strong>. Set each branch's budget first, then share it out to the Sales Department or to each rep. Shares are part of the branch's budget, not added to it; whatever isn't shared out belongs to Branch Operations.</p>
+      <p style="margin-bottom:12px;color:var(--text-muted)">Amounts <strong>exclude GCT</strong>. The Sales Department has its own budget, separate from the stores: it covers sales credited to a salesperson at any branch, and each store's budget covers the rest of that store's sales. You can share the Sales Department's budget out to its reps; their shares are part of it, not added to it.</p>
       <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap;align-items:flex-end">
         ${field('sb-b-year', 'Year', `<select id="sb-b-year" style="width:90px" onchange="App._sbPickYear(this.value)">${years.map(y => opt(y, y, this._sbYear)).join('')}</select>`)}
-        ${field('sb-b-branch', 'Branch', `<select id="sb-b-branch" style="width:180px" onchange="App._sbBranch=this.value;App._sbRedraw()">${d.branches.map(b => opt(b.id, b.name, this._sbBranch)).join('')}</select>`)}
-        ${field('sb-b-for', 'Budget for', `<select id="sb-b-for" style="width:240px" onchange="App._sbFor=this.value;App._sbRedraw()">${who.map(([v, l]) => opt(v, l, this._sbFor)).join('')}</select>`)}
+        ${field('sb-b-branch', 'Budget for', `<select id="sb-b-branch" style="width:200px" onchange="App._sbBranch=this.value;App._sbFor='0';App._sbRedraw()">${opt('0', 'Sales Department', this._sbBranch)}<optgroup label="Stores">${d.branches.map(b => opt(b.id, b.name, this._sbBranch)).join('')}</optgroup></select>`)}
+        ${this._sbBranch === '0' ? field('sb-b-for', 'Department or sales rep', `<select id="sb-b-for" style="width:220px" onchange="App._sbFor=this.value;App._sbRedraw()">${who.map(([v, l]) => opt(v, l, this._sbFor)).join('')}</select>`) : ''}
         <button class="btn btn-outline" onclick="App._sbDownload('template', new URLSearchParams({ year: App._sbYear }))" title="This year's budgets in the layout Import reads">⬇ Download Excel</button>
         ${d.can_edit ? `<label class="btn btn-outline" style="cursor:pointer;margin:0;text-transform:none;letter-spacing:normal">⬆ Import Excel<input type="file" id="sb-import" accept=".xlsx,.xls,.csv" style="display:none" onchange="App._sbImport(this)"></label>` : ''}
       </div>
@@ -330,10 +330,11 @@ Object.assign(App, {
       el.textContent = this._n2(parts[part].reduce((n, m) => n + (c ? [c] : cats).reduce((k, x) => k + at(m, x), 0), 0));
     });
     grid.querySelectorAll('[data-sb-note]').forEach(el => {
+      if (this._sbBranch !== '0') return;
       const [m, c] = el.dataset.sbNote.split('|');
       const whole = this._sbAmount([m, this._sbBranch, c, '0'].join('|')) || 0, given = this._sbShares(m, c), over = given > whole + 0.005;
       el.style.color = over ? '#C62828' : '';
-      el.textContent = over ? `Over the branch by ${this._n2(given - whole)}` : this._sbFor === '0' ? (given ? `${this._n2(given)} to the Sales Dept` : '') : whole ? `${this._n2(whole - given)} left to share` : '';
+      el.textContent = over ? `Over the department by ${this._n2(given - whole)}` : this._sbFor === '0' ? (given ? `${this._n2(given)} given to reps` : '') : whole ? `${this._n2(whole - given)} left to share` : '';
     });
     const n = this._sbEdits.size, save = document.getElementById('sb-save');
     if (save) { save.disabled = !n; save.textContent = n ? `Save ${n} Change${n === 1 ? '' : 's'}` : 'Save'; document.getElementById('sb-discard').disabled = !n; }
@@ -427,12 +428,12 @@ Object.assign(App, {
     return `
       <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap;align-items:center">
         <select aria-label="Budget year" style="width:140px" onchange="App._sbHist.year=this.value;App.loadSalesBudgets()">${opt('', 'All years', f.year)}${[year - 1, year, year + 1, year + 2].map(y => opt(y, y, f.year)).join('')}</select>
-        <select aria-label="Branch" style="width:180px" onchange="App._sbHist.branch_id=this.value;App.loadSalesBudgets()">${opt('', 'All branches', f.branch_id)}${this._sbSetup.branches.map(b => opt(b.id, b.name, f.branch_id)).join('')}</select>
+        <select aria-label="Branch" style="width:180px" onchange="App._sbHist.branch_id=this.value;App.loadSalesBudgets()">${opt('', 'All budgets', f.branch_id)}${opt('0', 'Sales Department', f.branch_id)}${this._sbSetup.branches.map(b => opt(b.id, b.name, f.branch_id)).join('')}</select>
         <button class="btn btn-outline" onclick="App._sbDownload('history/export', new URLSearchParams(App._sbHist))">⬇ Export Excel</button>
         ${list.length === 500 ? '<span style="color:var(--text-muted);font-size:12px">Latest 500 shown; the export has more</span>' : ''}
       </div>
       ${!list.length ? '<div class="empty-state"><p>No budget changes yet.</p></div>' : `<div class="table-wrap"><table id="sb-history">
-        <thead><tr><th>Changed</th><th>By</th><th>Month</th><th>Branch</th><th>Category</th><th>For</th><th style="text-align:right">Previous</th><th style="text-align:right">Revised</th><th>Reason</th></tr></thead>
+        <thead><tr><th>Changed</th><th>By</th><th>Month</th><th>Budget</th><th>Category</th><th>For</th><th style="text-align:right">Previous</th><th style="text-align:right">Revised</th><th>Reason</th></tr></thead>
         <tbody>${list.map(r => `<tr><td style="white-space:nowrap">${this.fmtDateTime(r.changed_at)}</td><td>${esc(r.changed_by_name || '—')}</td><td style="white-space:nowrap">${esc(r.month_label)}</td><td>${esc(r.branch_name)}</td><td>${esc(r.category_label)}</td><td>${esc(r.for_name)}</td><td style="text-align:right">${show(r.old_amount)}</td><td class="fw-600" style="text-align:right">${show(r.new_amount)}</td><td>${r.source === 'import' ? `Imported${r.reason ? `: ${esc(r.reason)}` : ''}` : esc(r.reason || '')}</td></tr>`).join('')}</tbody>
       </table></div>`}`;
   },

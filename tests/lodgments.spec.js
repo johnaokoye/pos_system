@@ -158,6 +158,37 @@ test('money received outside the POS', async ({ page }) => {
   expect((await api(page, 'GET', '/lodgments/funds')).funds.some(x => x.source_ref === r.receipt_number)).toBe(false);
 });
 
+test('RetailPOS Books reads verified lodgments, posts them once and reverses voided ones', async ({ page }) => {
+  const { bank } = await setup(page);
+  const today = await page.evaluate(() => App._storeDay(new Date())), s = stamp();
+  const receipt = (category, books_reference) => api(page, 'POST', '/lodgments/receipts', { category, method: 'cash', amount: 500, received_from: `Tenant ${s}`, received_date: today, branch_id: 1, books_reference });
+  const rent = await receipt('property_rental'), known = await receipt('accounts', 'JE-9');
+  const g = await api(page, 'POST', '/lodgments', { bank_account_id: bank.id, lodgment_date: today, reference: `BK-${s}`, actual_amount: 990, variance_reason: 'Torn note', lodge: true, lines: [{ key: `receipt:${rent.id}:cash:${bank.currency}` }, { key: `receipt:${known.id}:cash:${bank.currency}` }] });
+  const feed = async () => (await api(page, 'GET', `/lodgments/postings-feed?start=${today}`)).find(x => x.id === g.id);
+  const ack = b => attempt(page, 'POST', '/lodgments/postings-ack', { id: g.id, ...b });
+  expect(await feed()).toBeUndefined();
+  expect(await ack({ status: 'posted', external_ref: 'JE-1' })).toContain('not found');
+  const admin = (await api(page, 'GET', '/security-groups')).find(x => x.name === 'Administrator').permissions;
+  await login(page, (await person(page, admin)).username, 'pw-123456');
+  await api(page, 'POST', `/lodgments/${g.id}/verify`, { statement_date: today, statement_amount: 990 });
+  // Only the rent was never posted; the other receipt is already in Books.
+  expect(await feed()).toMatchObject({ action: 'post', external_id: `lodgment:${g.id}`, actual: 990, variance: -10, bank_charges: 0, expected: 1000, rate: 1, outside: { property_rental: 500 }, payments: [] });
+  await ack({ status: 'waiting', error: 'Set the property rent account' });
+  await page.evaluate(id => App.viewLodgment(id), g.id);
+  await expect(page.locator('#ldg-print')).toContainText('Not posted yet — Set the property rent account');
+  expect((await feed()).status).toBe('waiting');
+  expect(await ack({ status: 'posted', external_ref: 'JE-1' })).toBe('accepted');
+  expect(await ack({ status: 'posted', external_ref: 'JE-1' })).toBe('accepted');
+  expect(await ack({ status: 'posted', external_ref: 'JE-2' })).toContain('duplicate entry JE-2 refused');
+  expect(await feed()).toBeUndefined();
+  await page.evaluate(id => App.viewLodgment(id), g.id);
+  await expect(page.locator('#ldg-print')).toContainText('Posted as JE-1');
+  await api(page, 'POST', `/lodgments/${g.id}/void`, { reason: 'Wrong account' });
+  expect(await feed()).toMatchObject({ action: 'reverse' });
+  expect(await ack({ status: 'reversed' })).toBe('accepted');
+  expect(await feed()).toBeUndefined();
+});
+
 test('a deposit refund paid from the office till comes off the cash to lodge', async ({ page }) => {
   const { bank } = await setup(page);
   const s = stamp(), PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', SIG = `data:image/png;base64,${PNG}`;

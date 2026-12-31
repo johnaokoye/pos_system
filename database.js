@@ -2354,7 +2354,7 @@ async function _init() {
     { sql: `CREATE TABLE IF NOT EXISTS sales_budgets (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       month TEXT NOT NULL,
-      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      branch_id INTEGER NOT NULL,
       category TEXT NOT NULL,
       employee_id INTEGER NOT NULL DEFAULT 0,
       amount REAL NOT NULL,
@@ -2365,7 +2365,7 @@ async function _init() {
     { sql: `CREATE TABLE IF NOT EXISTS sales_budget_changes (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       month TEXT NOT NULL,
-      branch_id INTEGER NOT NULL REFERENCES branches(id),
+      branch_id INTEGER NOT NULL,
       category TEXT NOT NULL,
       employee_id INTEGER NOT NULL DEFAULT 0,
       old_amount REAL,
@@ -2745,8 +2745,9 @@ async function _init() {
       branch_name TEXT
     )` },
     // Money received outside the POS (by Accounts, property rent, other), so
-    // it can be lodged. A record only: nothing is posted to Books.
-    // books_reference is the entry it's already under there, if any.
+    // it can be lodged. Posted to Books with its lodgment, to the account set
+    // there for its category; books_reference is the entry it's already under,
+    // if any, and then it isn't posted again.
     { sql: `CREATE TABLE IF NOT EXISTS lodgment_receipts (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       receipt_number TEXT NOT NULL UNIQUE,
@@ -3121,6 +3122,12 @@ async function _init() {
     // count from before the split; card_counted stays their sum.
     'ALTER TABLE drawer_reconciliations ADD COLUMN debit_card_counted REAL',
     'ALTER TABLE drawer_reconciliations ADD COLUMN credit_card_counted REAL',
+    // RetailPOS Books' answer for a verified lodgment: posted (gl_ref = its
+    // entry), waiting / failed (gl_error, tried again each sync), reversed.
+    'ALTER TABLE lodgments ADD COLUMN gl_status TEXT',
+    'ALTER TABLE lodgments ADD COLUMN gl_ref TEXT',
+    'ALTER TABLE lodgments ADD COLUMN gl_error TEXT',
+    'ALTER TABLE lodgments ADD COLUMN gl_posted_at DATETIME',
     'ALTER TABLE products ADD COLUMN online_available INTEGER DEFAULT 0',
     'ALTER TABLE products ADD COLUMN web_allotment INTEGER',
     "ALTER TABLE transactions ADD COLUMN source TEXT DEFAULT 'pos'",
@@ -5702,6 +5709,36 @@ async function _init() {
   // the purchase_order_items/purchase_request_items rebuild blocks above —
   // those DROP and recreate those two tables, which would silently wipe out
   // any index created on them earlier in this function.
+  // The Sales Department's budget is its own, not part of a branch's (owner,
+  // 2026-12-31): kept under branch_id 0, so the tables are rebuilt without the
+  // branches foreign key. Shares given out of branch budgets move to it, each
+  // branch keeps what was left, and the totals don't change. All or nothing.
+  try {
+    const { rows: [old] } = await db.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sales_budgets'");
+    if (/REFERENCES branches/.test(old?.sql || '')) {
+      const why = "'split', 'Sales Department budget separated from the stores'";
+      await db.batch([
+        `CREATE TABLE sales_budgets_new (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, branch_id INTEGER NOT NULL, category TEXT NOT NULL, employee_id INTEGER NOT NULL DEFAULT 0,
+          amount REAL NOT NULL, updated_by INTEGER REFERENCES employees(id), updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, UNIQUE (month, branch_id, category, employee_id))`,
+        `CREATE TABLE sales_budget_changes_new (id INTEGER PRIMARY KEY AUTOINCREMENT, month TEXT NOT NULL, branch_id INTEGER NOT NULL, category TEXT NOT NULL, employee_id INTEGER NOT NULL DEFAULT 0,
+          old_amount REAL, new_amount REAL, source TEXT NOT NULL DEFAULT 'entry', reason TEXT, changed_by INTEGER REFERENCES employees(id), changed_at DATETIME DEFAULT CURRENT_TIMESTAMP)`,
+        `INSERT INTO sales_budgets_new (month, branch_id, category, employee_id, amount, updated_by, updated_at)
+          SELECT w.month, w.branch_id, w.category, 0, ROUND(w.amount - COALESCE((SELECT SUM(s.amount) FROM sales_budgets s WHERE s.month = w.month AND s.branch_id = w.branch_id AND s.category = w.category AND s.employee_id != 0), 0), 2), w.updated_by, w.updated_at
+          FROM sales_budgets w WHERE w.employee_id = 0`,
+        `INSERT INTO sales_budgets_new (month, branch_id, category, employee_id, amount) SELECT month, 0, category, 0, ROUND(SUM(amount), 2) FROM sales_budgets WHERE employee_id != 0 GROUP BY month, category`,
+        `INSERT INTO sales_budgets_new (month, branch_id, category, employee_id, amount) SELECT month, 0, category, employee_id, ROUND(SUM(amount), 2) FROM sales_budgets WHERE employee_id > 0 GROUP BY month, category, employee_id`,
+        'INSERT INTO sales_budget_changes_new SELECT id, month, branch_id, category, employee_id, old_amount, new_amount, source, reason, changed_by, changed_at FROM sales_budget_changes',
+        `INSERT INTO sales_budget_changes_new (month, branch_id, category, employee_id, old_amount, new_amount, source, reason)
+          SELECT o.month, o.branch_id, o.category, o.employee_id, o.amount, n.amount, ${why} FROM sales_budgets o LEFT JOIN sales_budgets_new n ON n.month = o.month AND n.branch_id = o.branch_id AND n.category = o.category AND n.employee_id = o.employee_id
+          WHERE n.amount IS NOT o.amount`,
+        `INSERT INTO sales_budget_changes_new (month, branch_id, category, employee_id, old_amount, new_amount, source, reason) SELECT month, 0, category, employee_id, NULL, amount, ${why} FROM sales_budgets_new WHERE branch_id = 0`,
+        'DROP TABLE sales_budgets', 'DROP TABLE sales_budget_changes',
+        'ALTER TABLE sales_budgets_new RENAME TO sales_budgets', 'ALTER TABLE sales_budget_changes_new RENAME TO sales_budget_changes',
+        'CREATE INDEX IF NOT EXISTS idx_sales_budget_changes_month ON sales_budget_changes(month)',
+      ], 'write');
+    }
+  } catch (e) { console.error('[db] separating the Sales Department budget failed:', e.message); }
+
   // Money collected before lodgments existed isn't listed as not lodged: they
   // start the day this first runs (changed on the Lodgments screen).
   try { await db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('lodgment_start_date', date('now', '-300 minutes'))"); } catch (e) {}

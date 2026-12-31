@@ -249,6 +249,15 @@ Object.assign(App, {
         </tbody></table></div>` : '<div class="empty-state"><p>No lodgments here yet. Tick money under To Lodge to record one.</p></div>'}`;
   },
 
+  // How the posting stands in RetailPOS Books (it reads verified lodgments).
+  _ldgBooks(g) {
+    const ref = this.escapeAttr(g.gl_ref || ''), why = g.gl_error ? ` — ${this.escapeAttr(g.gl_error)}` : '';
+    if (g.gl_status === 'posted') return g.status === 'void' ? `Entry ${ref} will be reversed at the next sync` : `Posted as ${ref} · ${this.fmtDateTime(g.gl_posted_at)}`;
+    if (g.gl_status === 'reversed') return ref ? `Entry ${ref} reversed` : 'Never posted';
+    if (g.gl_status) return `<span class="color-danger">Not posted yet${why}</span>`;
+    return g.status === 'void' ? 'Not posted' : 'Not posted yet';
+  },
+
   async viewLodgment(id) {
     let g;
     try { g = await this.api('GET', `/lodgments/${id}`); } catch (e) { this.alert(e.message, 'error'); return; }
@@ -262,6 +271,7 @@ Object.assign(App, {
       g.variance ? ['Over / short', `<span class="color-danger">${this._ldgAmt(g.variance, g.currency)}</span> — ${esc(g.variance_reason || 'no reason given yet')}`] : null,
       ['Prepared by', who(g.prepared_by_name, g.created_at)], g.lodged_by && g.lodged_by !== g.prepared_by ? ['Recorded by', who(g.lodged_by_name, g.lodged_at)] : null,
       g.verified_by ? ['Verified by', `${who(g.verified_by_name, g.verified_at)} — on the statement ${this.fmtDate(g.statement_date)}`] : null,
+      g.gl_status || g.status === 'verified' ? ['RetailPOS Books', this._ldgBooks(g)] : null,
       g.voided_by ? ['Voided by', `${who(g.voided_by_name, g.voided_at)}${g.void_reason ? ` — ${esc(g.void_reason)}` : ''}`] : null, g.remarks ? ['Remarks', esc(g.remarks)] : null,
     ].filter(Boolean);
     this.showModal(`
@@ -368,7 +378,7 @@ Object.assign(App, {
   async _ldgLoadReceipts() {
     const list = await this.api('GET', '/lodgments/receipts'), esc = v => this.escapeAttr(v ?? ''), body = document.getElementById('ldg-body');
     if (!body) return;
-    body.innerHTML = `<p style="font-size:13px;color:var(--text-muted);margin-top:0">Money that isn't recorded anywhere else in the POS, so it can be lodged and followed to the bank. This is a record only — it posts nothing to the books.</p>
+    body.innerHTML = `<p style="font-size:13px;color:var(--text-muted);margin-top:0">Money that isn't recorded anywhere else in the POS, so it can be lodged and followed to the bank. If it's already entered in RetailPOS Books, add that entry number so it isn't posted twice.</p>
       ${list.length ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>Receipt #</th><th>Date</th><th>Type</th><th>Branch</th><th>Received From</th><th>Method</th><th>Reference</th><th>Books Entry</th><th style="text-align:right">Amount</th><th>Lodgment</th><th></th></tr></thead><tbody>
         ${list.map(x => `<tr${x.voided_at ? ' style="opacity:.55"' : ''}><td><strong>${esc(x.receipt_number)}</strong></td><td>${this.fmtDate(x.received_date)}</td><td>${esc(x.category_label)}</td><td>${esc(x.branch_name)}</td><td>${esc(x.received_from)}${x.description ? `<div style="font-size:11px;color:var(--text-muted)">${esc(x.description)}</div>` : ''}</td><td>${esc(x.method_label)}</td><td>${esc(x.reference || '—')}</td><td>${esc(x.books_reference || '—')}</td><td style="text-align:right">${this._ldgAmt(x.amount, x.currency)}</td><td>${esc(x.lodgments || '—')}</td>
           <td>${x.voided_at ? `<span class="badge-pill badge-danger" title="${esc(`${x.voided_by_name}: ${x.void_reason}`)}">Void</span>` : !x.lodgments && this.can('lodgments_receipts') ? `<button class="btn btn-sm btn-secondary" onclick="App._ldgVoidReceipt(${x.id}, '${esc(x.receipt_number)}')">Void</button>` : ''}</td></tr>`).join('')}
