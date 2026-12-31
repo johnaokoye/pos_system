@@ -2742,4 +2742,13 @@ router.get('/receivables', requireReport('report_receivables'), async (req, res)
 });
 
 
+// Lodgments (lib/lodgments.js): every collection from the drawer to the bank —
+// lodged, verified or still to lodge — with totals per currency.
+router.get('/lodgments', requireReport('report_lodgments'), async (req, res) => {
+  try {
+    const { lodgmentReport } = require('../lib/lodgments');
+    res.json(await lodgmentReport(db, req.query));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 module.exports = router;

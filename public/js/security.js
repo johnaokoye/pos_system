@@ -95,6 +95,7 @@ Object.assign(App, {
       { key: 'report_rental_deposits', label: 'Rental Deposits', group: 'Accounts' },
       { key: 'report_gift_me', label: 'Gift Me Transactions', group: 'Accounts' },
       { key: 'report_gross_margin', label: 'Gross Margin (COGS)', group: 'Accounts' },
+      { key: 'report_lodgments', label: 'Lodgments', group: 'Accounts' },
       { key: 'report_supplier_item_sales', label: 'Supplier Item Sales', group: 'Purchasing' },
       { key: 'report_po_by_department', label: 'Purchase Orders by Department', group: 'Purchasing' },
       { key: 'report_items_sold', label: 'Items Sold', group: 'Inventory' },
@@ -205,6 +206,12 @@ Object.assign(App, {
     // Its own checkbox for the same reason as Approve Special Projects —
     // whoever raises a payment request shouldn't get to sign it off.
     { key: 'payables_approve', label: 'Approve Payment Requests', subs: [] },
+    { key: 'lodgments', label: 'Lodgments', subs: [
+      { key: 'lodgments_prepare', label: 'Prepare & Record Lodgments' },
+      { key: 'lodgments_receipts', label: 'Record Money Received Outside the POS' },
+      { key: 'lodgments_void', label: 'Void Lodgments' },
+    ]},
+    { key: 'lodgments_verify', label: 'Verify Lodgments Against the Bank Statement (not your own) & Set Their Start Date', subs: [] },
     { key: 'consignment_finance', label: 'Consignment — Finance (revenue/GCT treatment, approve agreements, reconciliations and settlements)', subs: [] },
     { key: 'shop_use', label: 'Shop Use', subs: [
       { key: 'shop_use_request', label: 'Raise Requests' },
@@ -289,6 +296,7 @@ Object.assign(App, {
     report_sales_budgets: ['sales_budgets'],
     report_salesperson_targets: ['sales_manager'],
     report_gift_me: ['accounts_gift_me'],
+    report_lodgments: ['lodgments', 'lodgments_verify'],
     report_sp_rentals: ['special_projects', 'special_projects_approve', 'rentals_view_agreements'],
   },
   _canReport(key) { return [key, ...(this._reportAlso[key] || [])].some(k => this.can(k)); },

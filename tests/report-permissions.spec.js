@@ -70,7 +70,7 @@ test('existing groups start with the reports they had', async () => {
   expect(on({ inventory_view: true })).toEqual(['report_items_sold', 'report_items_returned', 'report_item_history', 'report_zero_stock']);
   expect(on({ accounts: true })).toEqual(['report_receivables']);
   expect(on({ special_projects_approve: true })).toEqual(['report_sp_margin']);
-  expect(KEYS.filter(k => !on({ reports: true }).includes(k))).toEqual(['report_sp_margin', 'report_writeoffs']);
+  expect(KEYS.filter(k => !on({ reports: true }).includes(k))).toEqual(['report_sp_margin', 'report_writeoffs', 'report_lodgments']);
   expect(on({ reports: true, accounts: true, special_projects: true })).toEqual(KEYS);
   // Once set they're left alone, however many are off.
   expect(reportKeysFor({ reports: true, report_items_sold: true })).toEqual({});

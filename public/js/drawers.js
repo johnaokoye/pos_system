@@ -595,7 +595,7 @@ Object.assign(App, {
           <h3 style="font-size:13px;margin:12px 0 6px">3. Other tenders</h3>
           <table class="table" style="margin-bottom:12px">
             <thead><tr><th>Tender</th><th>Expected</th><th>Amount Received</th><th>Variance</th></tr></thead>
-            <tbody>${nonCash.map(t => `
+            <tbody>${nonCash.map(t => t.key === 'card' ? this._cardCountRows(t, rec, inputStyle) : `
               <tr>
                 <td>${this.escapeAttr(t.label)}</td>
                 <td>${m(t.expected)}</td>
@@ -629,6 +629,33 @@ Object.assign(App, {
       </div>`);
     this._updateDenomTotal();
     this._updateReconcileSummary();
+  },
+
+  // Debit and credit cards are typed apart (they're lodged separately); the
+  // Card line is their sum. Card refunds don't say which, so they come off credit.
+  _cardCountRows(t, rec, inputStyle) {
+    const m = n => this._drawerMoney(n);
+    const debit = t.debit_sales || 0, credit = Math.round((t.expected - debit) * 100) / 100;
+    const line = (key, label, expected) => `
+      <tr>
+        <td style="padding-left:22px">${label}</td>
+        <td>${m(expected)}</td>
+        <td><input type="number" id="rc-${key}" step="0.01" min="0" value="${Number(rec[`${key}_counted`] ?? expected).toFixed(2)}" oninput="App._updateCardCount(${t.expected})" style="${inputStyle}"></td>
+        <td></td>
+      </tr>`;
+    const counted = Number(rec.card_counted ?? t.expected);
+    return `<tr>
+        <td>Card</td>
+        <td>${m(t.expected)}</td>
+        <td><input type="number" id="rc-card" readonly tabindex="-1" title="Debit + credit below" value="${counted.toFixed(2)}" style="${inputStyle};background:var(--bg)"></td>
+        <td id="rcv-card" style="font-weight:600">${this._calcVariance(counted, t.expected)}</td>
+      </tr>${line('debit_card', 'Debit card', debit)}${line('credit_card', 'Credit card', credit)}`;
+  },
+
+  _updateCardCount(expected) {
+    const val = id => Math.round((parseFloat(document.getElementById(id)?.value) || 0) * 100);
+    document.getElementById('rc-card').value = ((val('rc-debit_card') + val('rc-credit_card')) / 100).toFixed(2);
+    this.updateReconcileVariance('card', expected);
   },
 
   _updateFloatVariance(opening) {
@@ -719,6 +746,8 @@ Object.assign(App, {
       float_returned:         parseFloat(floatVal) || 0,
       cash_counted:           parseFloat(document.getElementById('rc-cash')?.value)           || 0,
       card_counted:           parseFloat(document.getElementById('rc-card')?.value)           || 0,
+      debit_card_counted:     parseFloat(document.getElementById('rc-debit_card')?.value)     || 0,
+      credit_card_counted:    parseFloat(document.getElementById('rc-credit_card')?.value)    || 0,
       check_counted:          parseFloat(document.getElementById('rc-check')?.value)          || 0,
       gift_card_counted:      parseFloat(document.getElementById('rc-gift_card')?.value)      || 0,
       credit_counted:         parseFloat(document.getElementById('rc-credit')?.value)         || 0,

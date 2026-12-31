@@ -65,6 +65,7 @@ Object.assign(App, {
       <div class="section-header"><h2>Accounts Reports</h2></div>
       ${this._reportButtonCard('Cash Drawer Variance Trend', 'Over/short by employee and branch across reconciliations, to catch a pattern before it\'s a problem.', 'App.showCashVarianceReport()', 'report_cash_variance')}
       ${this._reportButtonCard('Credit Risk / Exposure', 'Customers near or over their credit limit, blocked accounts, and days remaining before an unpaid balance auto-blocks.', 'App.showCreditRiskReport()', 'report_credit_risk')}
+      ${this._reportButtonCard('Lodgment Report', 'Every collection from the cashier or elsewhere to the bank: what was lodged, verified or is still outstanding, card settlements and charges, and discrepancies.', 'App.showLodgmentReport()', 'report_lodgments')}
       ${this._reportButtonCard('Tax Collected', 'Taxable sales and tax collected by day and branch, sized for filing.', 'App.showTaxCollectedReport()', 'report_tax_collected')}
       ${this._reportButtonCard('Write-Off / Bad Debt', 'Every balance written off, by customer and branch, over a period.', 'App.showWriteoffReport()', 'report_writeoffs')}
       ${this._reportButtonCard('Rental Deposits', 'Deposits taken on rentals and where they went — used against fees/damage, refunded (by method), issued as credit notes, or still held.', 'App.showRentalDepositReport()', 'report_rental_deposits')}

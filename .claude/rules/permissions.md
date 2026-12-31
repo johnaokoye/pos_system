@@ -26,6 +26,7 @@ The `security_groups.permissions` JSON blob uses these keys (all boolean). Modul
 - `transfers` → `transfers_create`, `transfers_approve`, `transfers_pickup`, `transfers_dropoff`, `transfers_receive`, `transfers_quick`
 - `quotations` → `quotations_create`, `quotations_approve`, `quotations_convert`, `quotations_delete` (`DELETE /quotations/:id`, backfilled from `quotations_approve`; refused once converted or with a live PR/PO line/transfer/non-pending rental agreement from it; snapshot in `deleted_documents`)
 - `accounts` → `accounts_create`, `accounts_payments`, `accounts_writeoff`, `accounts_gift_me`
+- `lodgments` → `lodgments_prepare`, `lodgments_receipts`, `lodgments_void`; `lodgments_verify` is a standalone sibling (all on full-access groups only until ticked; `report_lodgments` started on groups with Reports and Accounts)
 - `payables` → `payables_bills`, `payables_requests`, `payables_payments`, `payables_void`
 - `crm` → `crm_leads`, `crm_opportunities`
 - `shop_use` → `shop_use_request`, `shop_use_issue`, `shop_use_finance`, `shop_use_routing`, `shop_use_reports`

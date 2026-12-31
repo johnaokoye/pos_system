@@ -2699,6 +2699,91 @@ async function _init() {
       uploaded_by INTEGER REFERENCES employees(id),
       uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP
     )` },
+    // Lodgments (lib/lodgments.js): money taken to the bank. A line points at
+    // where the money was collected (a counted drawer, a sale with no drawer,
+    // an other receipt…) and how much of it this lodgment covers.
+    { sql: `CREATE TABLE IF NOT EXISTS lodgments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lodgment_number TEXT NOT NULL UNIQUE,
+      kind TEXT NOT NULL DEFAULT 'deposit',
+      status TEXT NOT NULL DEFAULT 'draft',
+      bank_account_id INTEGER NOT NULL REFERENCES ap_bank_accounts(id),
+      currency TEXT NOT NULL,
+      lodgment_date TEXT NOT NULL,
+      reference TEXT,
+      expected_amount REAL NOT NULL,
+      actual_amount REAL,
+      bank_charges REAL NOT NULL DEFAULT 0,
+      variance_reason TEXT,
+      remarks TEXT,
+      statement_date TEXT,
+      prepared_by INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      lodged_by INTEGER REFERENCES employees(id),
+      lodged_at DATETIME,
+      verified_by INTEGER REFERENCES employees(id),
+      verified_at DATETIME,
+      voided_by INTEGER REFERENCES employees(id),
+      voided_at DATETIME,
+      void_reason TEXT
+    )` },
+    { sql: `CREATE TABLE IF NOT EXISTS lodgment_lines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lodgment_id INTEGER NOT NULL REFERENCES lodgments(id) ON DELETE CASCADE,
+      source_type TEXT NOT NULL,
+      source_id INTEGER NOT NULL,
+      method TEXT NOT NULL,
+      currency TEXT NOT NULL,
+      amount REAL NOT NULL,
+      fund_amount REAL NOT NULL,
+      source TEXT,
+      source_ref TEXT,
+      cashier TEXT,
+      received_from TEXT,
+      collection_date TEXT,
+      branch_id INTEGER,
+      branch_name TEXT
+    )` },
+    // Money received outside the POS (by Accounts, property rent, other), so
+    // it can be lodged. A record only: nothing is posted to Books.
+    // books_reference is the entry it's already under there, if any.
+    { sql: `CREATE TABLE IF NOT EXISTS lodgment_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      receipt_number TEXT NOT NULL UNIQUE,
+      category TEXT NOT NULL,
+      received_date TEXT NOT NULL,
+      branch_id INTEGER REFERENCES branches(id),
+      received_from TEXT NOT NULL,
+      method TEXT NOT NULL,
+      currency TEXT NOT NULL,
+      amount REAL NOT NULL,
+      reference TEXT,
+      description TEXT,
+      books_reference TEXT,
+      created_by INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      voided_by INTEGER REFERENCES employees(id),
+      voided_at DATETIME,
+      void_reason TEXT
+    )` },
+    { sql: `CREATE TABLE IF NOT EXISTS lodgment_attachments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lodgment_id INTEGER NOT NULL REFERENCES lodgments(id) ON DELETE CASCADE,
+      original_name TEXT NOT NULL,
+      stored_name TEXT NOT NULL,
+      mime_type TEXT,
+      file_size INTEGER,
+      uploaded_by INTEGER REFERENCES employees(id),
+      uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
+    { sql: `CREATE TABLE IF NOT EXISTS lodgment_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      lodgment_id INTEGER NOT NULL REFERENCES lodgments(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      detail TEXT,
+      employee_id INTEGER REFERENCES employees(id),
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )` },
     { sql: `CREATE TABLE IF NOT EXISTS supplier_import_batch_items (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       batch_id INTEGER NOT NULL REFERENCES supplier_import_batches(id),
@@ -3032,6 +3117,10 @@ async function _init() {
     // foreign notes counted, so the report keeps the rate of that day.
     'ALTER TABLE drawer_reconciliations ADD COLUMN fx_rates TEXT',
     'ALTER TABLE drawer_reconciliations ADD COLUMN tax_exempt_tender_counted REAL DEFAULT 0',
+    // card_counted by kind, for lodgments (they settle separately). NULL = a
+    // count from before the split; card_counted stays their sum.
+    'ALTER TABLE drawer_reconciliations ADD COLUMN debit_card_counted REAL',
+    'ALTER TABLE drawer_reconciliations ADD COLUMN credit_card_counted REAL',
     'ALTER TABLE products ADD COLUMN online_available INTEGER DEFAULT 0',
     'ALTER TABLE products ADD COLUMN web_allotment INTEGER',
     "ALTER TABLE transactions ADD COLUMN source TEXT DEFAULT 'pos'",
@@ -5145,6 +5234,12 @@ async function _init() {
       let changed = false;
       const reportKeys = reportKeysFor(perms);
       if (Object.keys(reportKeys).length) { Object.assign(perms, reportKeys); changed = true; }
+      // Lodgments (2026-12-31): new, so full-access groups only until ticked
+      // in Security Groups. Its report starts on groups with both Reports and
+      // Accounts, stored either way (an absent sub-key inherits `reports`).
+      if (!('report_lodgments' in perms)) { perms.report_lodgments = can(perms, 'reports') && can(perms, 'accounts'); changed = true; }
+      if (!('lodgments' in perms)) { perms.lodgments = can(perms, 'security') && can(perms, 'settings'); changed = true; }
+      if (!('lodgments_verify' in perms)) { perms.lodgments_verify = can(perms, 'security') && can(perms, 'settings'); changed = true; }
       if (!('user-sessions' in perms)) { perms['user-sessions'] = can(perms, 'security'); changed = true; }
       if (!('sessions_logout' in perms)) { perms.sessions_logout = can(perms, 'security_manage'); changed = true; }
       if (!('assessment' in perms)) { perms.assessment = can(perms, 'employees'); changed = true; }
@@ -5607,7 +5702,15 @@ async function _init() {
   // the purchase_order_items/purchase_request_items rebuild blocks above —
   // those DROP and recreate those two tables, which would silently wipe out
   // any index created on them earlier in this function.
+  // Money collected before lodgments existed isn't listed as not lodged: they
+  // start the day this first runs (changed on the Lodgments screen).
+  try { await db.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('lodgment_start_date', date('now', '-300 minutes'))"); } catch (e) {}
+
   const indexes = [
+    'CREATE INDEX IF NOT EXISTS idx_lodgment_lines_lodgment ON lodgment_lines(lodgment_id)',
+    'CREATE INDEX IF NOT EXISTS idx_lodgment_lines_source ON lodgment_lines(source_type, source_id)',
+    'CREATE INDEX IF NOT EXISTS idx_transactions_drawer_session ON transactions(drawer_session_id)',
+    'CREATE INDEX IF NOT EXISTS idx_account_payments_drawer_session ON account_payments(drawer_session_id)',
     'CREATE INDEX IF NOT EXISTS idx_transactions_customer_id ON transactions(customer_id)',
     'CREATE INDEX IF NOT EXISTS idx_drawer_payouts_session ON drawer_payouts(session_id)',
     'CREATE INDEX IF NOT EXISTS idx_drawer_payouts_gl ON drawer_payouts(gl_status)',
