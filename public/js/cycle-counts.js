@@ -259,9 +259,10 @@ Object.assign(App, {
     });
     if (!rows.length) return this.alert('No rows found in the file','error');
     let summary;
-    try { summary = await this.api('POST',`/warehouse/cycle-counts/${sessionId}/import`,{ rows, dry_run: true }); }
+    try { summary = await this.api('POST',`/warehouse/cycle-counts/${sessionId}/import`,{ rows, dry_run: true, skip_zeros: true }); }
     catch(e) { return this.alert(e.message,'error'); }
-    this._ccImport = { sessionId, fileName: file.name, rows };
+    const zeros = summary.zero_items || 0, zeroStock = summary.zero_with_stock || [];
+    this._ccImport = { sessionId, fileName: file.name, rows, counted: summary.matched_items, zeros };
 
     let lastDevice = '';
     try { lastDevice = localStorage.getItem('pos_cc_device') || ''; } catch(e) {}
@@ -270,7 +271,12 @@ Object.assign(App, {
       <div class="modal" style="max-width:620px">
         <div class="modal-header"><span class="modal-title">Import Counts — ${this.escapeAttr(file.name)}</span><button class="modal-close">✕</button></div>
         <div class="modal-body">
-          <p style="margin:0 0 10px"><strong>${summary.matched_rows}</strong> row${summary.matched_rows!==1?'s':''} matched to <strong>${summary.matched_items}</strong> count line${summary.matched_items!==1?'s':''}, total quantity <strong>${summary.total_qty}</strong>.${summary.skipped_blank?` <span style="color:var(--text-muted)">${summary.skipped_blank} row${summary.skipped_blank!==1?'s':''} with a blank Counted Qty skipped.</span>`:''}</p>
+          <p style="margin:0 0 10px"><strong>${summary.matched_rows}</strong> row${summary.matched_rows!==1?'s':''} matched to <strong>${summary.matched_items+zeros}</strong> count line${summary.matched_items+zeros!==1?'s':''}, total quantity <strong>${summary.total_qty}</strong>.${summary.skipped_blank?` <span style="color:var(--text-muted)">${summary.skipped_blank} row${summary.skipped_blank!==1?'s':''} with a blank Counted Qty skipped.</span>`:''}</p>
+          ${zeros?`<div id="cc-imp-zeros" style="border:1px solid #d97706;border-radius:6px;padding:8px 10px;margin-bottom:10px;font-size:12px">
+            <strong style="color:#d97706">${zeros} item${zeros!==1?'s have':' has'} a count of 0 in this file</strong>${zeroStock.length?`, and the system has stock for ${zeroStock.length} of them:
+            <ul style="margin:6px 0;padding-left:18px;max-height:140px;overflow:auto">${zeroStock.slice(0,100).map(z=>`<li>${this.escapeAttr(z.sku||'')} — ${this.escapeAttr(z.product_name)}${z.bin_code?` (bin ${this.escapeAttr(z.bin_code)})`:''}: ${z.on_hand} in system</li>`).join('')}${zeroStock.length>100?`<li>…and ${zeroStock.length-100} more</li>`:''}</ul>`:'. The system has no stock for any of them.'}
+            <label style="display:flex;gap:8px;align-items:flex-start;font-weight:400;text-transform:none;margin:6px 0 0"><input type="checkbox" id="cc-imp-zeros-real" style="margin-top:2px;width:auto;flex:0 0 auto" onchange="App._ccImportZerosChanged()"> <span style="text-align:left"><strong>These were really counted as 0</strong> — import the zeros. Leave unticked to skip them: they stay uncounted and keep their stock in the system.</span></label>
+          </div>`:''}
           ${um.length?`<div style="border:1px solid #f44336;border-radius:6px;padding:8px 10px;margin-bottom:10px;font-size:12px;max-height:180px;overflow:auto">
             <strong style="color:#f44336">${um.length} row${um.length!==1?'s':''} won't be imported:</strong>
             <ul style="margin:6px 0 0;padding-left:18px">${um.slice(0,100).map(u=>`<li>Row ${u.line} — ${this.escapeAttr(u.ref)}: ${this.escapeAttr(u.reason)}</li>`).join('')}${um.length>100?`<li>…and ${um.length-100} more</li>`:''}</ul>
@@ -284,9 +290,17 @@ Object.assign(App, {
         </div>
         <div class="modal-footer">
           <button class="btn btn-secondary" onclick="App.closeModal()">Cancel</button>
-          <button class="btn btn-primary" ${summary.matched_items?'':'disabled'} onclick="App._confirmCycleCountImport()">Import ${summary.matched_items} Count${summary.matched_items!==1?'s':''}</button>
+          <button class="btn btn-primary" id="cc-imp-go" ${summary.matched_items?'':'disabled'} onclick="App._confirmCycleCountImport()">Import ${summary.matched_items} Count${summary.matched_items!==1?'s':''}</button>
         </div>
       </div>`);
+  },
+
+  _ccImportZerosChanged() {
+    const imp = this._ccImport, btn = document.getElementById('cc-imp-go');
+    if (!imp || !btn) return;
+    const n = imp.counted + (document.getElementById('cc-imp-zeros-real')?.checked ? imp.zeros : 0);
+    btn.disabled = !n;
+    btn.textContent = `Import ${n} Count${n!==1?'s':''}`;
   },
 
   async _confirmCycleCountImport(allowDuplicate) {
@@ -294,12 +308,13 @@ Object.assign(App, {
     if (!imp) return;
     const device_label = document.getElementById('cc-imp-device')?.value.trim() || '';
     const mode = document.querySelector('input[name="cc-imp-mode"]:checked')?.value || 'add';
+    const skip_zeros = !document.getElementById('cc-imp-zeros-real')?.checked;
     try { localStorage.setItem('pos_cc_device', device_label); } catch(e) {}
     try {
-      const r = await this.api('POST',`/warehouse/cycle-counts/${imp.sessionId}/import`,{ rows: imp.rows, mode, device_label, file_name: imp.fileName, allow_duplicate: !!allowDuplicate });
+      const r = await this.api('POST',`/warehouse/cycle-counts/${imp.sessionId}/import`,{ rows: imp.rows, mode, device_label, file_name: imp.fileName, skip_zeros, allow_duplicate: !!allowDuplicate });
       this.closeModal();
       this._ccImport = null;
-      this.alert(`Imported ${r.matched_items} count${r.matched_items!==1?'s':''} (total qty ${r.total_qty})${r.unmatched.length?` — ${r.unmatched.length} row${r.unmatched.length!==1?'s':''} skipped`:''}`, r.unmatched.length?'warning':'success');
+      this.alert(`Imported ${r.matched_items} count${r.matched_items!==1?'s':''} (total qty ${r.total_qty})${r.zeros_skipped?` — ${r.zeros_skipped} zero${r.zeros_skipped!==1?'s':''} left uncounted`:''}${r.unmatched.length?` — ${r.unmatched.length} row${r.unmatched.length!==1?'s':''} skipped`:''}`, r.unmatched.length?'warning':'success');
       this.viewCycleCount(imp.sessionId);
     } catch(e) {
       if (/adding them again would double/.test(e.message) && confirm(`${e.message}.\n\nImport it anyway?`)) return this._confirmCycleCountImport(true);

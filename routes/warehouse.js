@@ -900,6 +900,9 @@ async function insertUpload(tx, { sessionId, branchId, deviceLabel, fileName, mo
 // file_name, dry_run?, allow_duplicate? }. The older { items: [{ item_id,
 // counted_qty }] } shape is still accepted. dry_run returns the match summary
 // without saving, which the import screen shows before the user confirms.
+// skip_zeros leaves out lines the file totals to 0 (they stay uncounted): some
+// scanner apps write 0 against every item nobody scanned. The import screen
+// sends it unless the user says the zeros were really counted.
 router.post('/cycle-counts/:id/import', requirePermission('cycle-counts'), async (req, res) => {
   try {
     const sessionId = Number(req.params.id);
@@ -913,18 +916,29 @@ router.post('/cycle-counts/:id/import', requirePermission('cycle-counts'), async
     const deviceLabel = String(req.body.device_label || '').trim().slice(0, 100) || null;
     const fileName = String(req.body.file_name || '').trim().slice(0, 255) || null;
 
-    const { rows: items } = await db.execute({ sql: 'SELECT ci.id, ci.sku, ci.bin_code, p.barcode FROM cycle_count_items ci LEFT JOIN products p ON p.id = ci.product_id WHERE ci.session_id = ?', args: [sessionId] });
+    const { rows: items } = await db.execute({ sql: 'SELECT ci.id, ci.sku, ci.product_name, ci.bin_code, p.barcode FROM cycle_count_items ci LEFT JOIN products p ON p.id = ci.product_id WHERE ci.session_id = ?', args: [sessionId] });
     const { totals, unmatched, skipped, matchedRows } = matchCountRows(items, rows);
-    const lines = [...totals].sort((a, b) => a[0] - b[0]);
+    const zeroIds = new Set([...totals].filter(([, q]) => q === 0).map(([id]) => id));
+    const skipZeros = !!req.body.skip_zeros;
+    const lines = [...totals].filter(([id]) => !skipZeros || !zeroIds.has(id)).sort((a, b) => a[0] - b[0]);
+    // Zero lines the system has stock for: the ones a wrong 0 would wipe out.
+    let zeroWithStock = [];
+    if (req.body.dry_run && zeroIds.size) {
+      const oh = onHandSql(session.branch_id);
+      const { rows: onHand } = await db.execute({ sql: `SELECT ci.id, ${oh.sql} AS on_hand FROM cycle_count_items ci WHERE ci.session_id = ?`, args: [...oh.args, sessionId] });
+      const qtyById = new Map(onHand.map(r => [Number(r.id), Number(r.on_hand)]));
+      zeroWithStock = items.filter(i => zeroIds.has(Number(i.id)) && qtyById.get(Number(i.id)) > 0)
+        .map(i => ({ sku: i.sku, product_name: i.product_name, bin_code: i.bin_code, on_hand: qtyById.get(Number(i.id)) }));
+    }
     const contentHash = crypto.createHash('sha256').update(lines.map(([id, q]) => `${id}:${q}`).join(',')).digest('hex');
     let duplicateOf = null;
     if (lines.length) {
       const { rows: [dup] } = await db.execute({ sql: 'SELECT id, device_label, file_name, created_at FROM cycle_count_uploads WHERE session_id = ? AND content_hash = ? AND undone_at IS NULL ORDER BY id DESC LIMIT 1', args: [sessionId, contentHash] });
       duplicateOf = dup || null;
     }
-    const summary = { mode, matched_rows: matchedRows, matched_items: lines.length, total_qty: lines.reduce((s, [, q]) => s + q, 0), skipped_blank: skipped, unmatched, duplicate_of: duplicateOf };
+    const summary = { mode, matched_rows: matchedRows, matched_items: lines.length, total_qty: lines.reduce((s, [, q]) => s + q, 0), skipped_blank: skipped, zero_items: zeroIds.size, zero_with_stock: zeroWithStock, zeros_skipped: skipZeros ? zeroIds.size : 0, unmatched, duplicate_of: duplicateOf };
     if (req.body.dry_run) return res.json(summary);
-    if (!lines.length) return res.status(400).json({ ...summary, error: unmatched.length ? `None of the rows matched this count session (${unmatched.length} unmatched)` : 'No counts entered' });
+    if (!lines.length) return res.status(400).json({ ...summary, error: skipZeros && zeroIds.size ? 'Every matched item in the file is 0, and zeros are being skipped' : unmatched.length ? `None of the rows matched this count session (${unmatched.length} unmatched)` : 'No counts entered' });
     // Adding the same file twice would double every count in it.
     if (mode === 'add' && duplicateOf && !req.body.allow_duplicate) {
       return res.status(409).json({ ...summary, error: `These counts are identical to upload #${duplicateOf.id}${duplicateOf.device_label ? ` (${duplicateOf.device_label})` : ''} — adding them again would double them` });
