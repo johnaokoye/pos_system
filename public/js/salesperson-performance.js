@@ -1,21 +1,39 @@
 // Reports → Salesperson Performance: quotations, sales by category and the transactions behind them, per sales rep.
 Object.assign(App, {
+  // Whose figures the signed-in person may see: 'all', 'own' or null. The
+  // server decides (performanceScope in lib/salespersonPerformance.js).
+  _sppScope() {
+    if (this.can('sales_manager')) return 'all';
+    if (this.currentUser?.is_salesperson) return 'own';
+    return this.can('reports') ? 'all' : null;
+  },
+
+  // Sales → Sales Performance: how a rep without Reports gets to the report.
+  renderSalespersonPerformance() {
+    document.getElementById('content').innerHTML = `
+      <div class="section-header"><h2>Sales Performance</h2></div>
+      ${this._sppScope() === 'own'
+        ? this._reportButtonCard('My Performance', 'Your quotations and conversion rate, sales with and without a quotation, and sales by category net of returns, with the transactions behind them.', 'App.showSalespersonPerformanceReport()')
+        : this._reportButtonCard('Salesperson Performance', 'Every sales rep\'s quotations, conversion rate and sales, with the transactions behind them.', 'App.showSalespersonPerformanceReport()')}`;
+    return this.showSalespersonPerformanceReport();
+  },
+
   // The filter boxes hold the state, _sppView the level shown, _sppBack where
   // Back returns to (the same way Sales by Branch & Department works).
   async showSalespersonPerformanceReport(state) {
     let branches = [];
     try { branches = await this.api('GET', '/branches'); } catch(e) { /* the filter just offers All Branches */ }
-    const today = this._storeDay(new Date());
+    const today = this._storeDay(new Date()), own = this._sppScope() === 'own', me = this.currentUser;
     const box = (id, label, html) => `<div><label for="${id}" style="font-size:12px">${label}</label>${html}</div>`;
     const load = 'onchange="App.loadSalespersonPerformanceReport()"';
     this.showModal(`
       <div class="modal" style="max-width:1200px;width:96vw">
-        <div class="modal-header"><span class="modal-title">Salesperson Performance</span><button class="modal-close">✕</button></div>
+        <div class="modal-header"><span class="modal-title">${own ? 'My Performance' : 'Salesperson Performance'}</span><button class="modal-close">✕</button></div>
         <div class="modal-body" style="max-height:68vh;overflow-y:auto">
           <div style="display:flex;gap:10px;margin-bottom:12px;flex-wrap:wrap;align-items:flex-end">
             ${box('spp-start', 'From', `<input type="date" id="spp-start" style="width:145px" ${load}>`)}
             ${box('spp-end', 'To', `<input type="date" id="spp-end" style="width:145px" ${load}>`)}
-            ${box('spp-rep', 'Sales Representative', `<select id="spp-rep" style="width:200px" ${load}></select>`)}
+            ${box('spp-rep', 'Sales Representative', `<select id="spp-rep" style="width:200px" ${own ? 'disabled' : ''} ${load}></select>`)}
             ${box('spp-dept', 'Sales Category', `<select id="spp-dept" style="width:150px" ${load}><option value="">All Categories</option><option value="retail">Retail</option><option value="rental">Rental</option><option value="work_order">Repairs</option><option value="special_project">Special Projects</option></select>`)}
             ${box('spp-branch', 'Branch', `<select id="spp-branch" style="width:170px" ${load}><option value="">All Branches</option>${this._reportBranchOptions(branches)}<option value="none">No Branch</option></select>`)}
             ${box('spp-basis', 'Sales shown', `<select id="spp-basis" style="width:140px" ${load}><option value="total">Including GCT</option><option value="net">Excluding GCT</option></select>`)}
@@ -34,8 +52,9 @@ Object.assign(App, {
         </div>
       </div>`);
     this._sppBack = state?.back || [];
-    this._sppFillReps(this._sppStaff || []);
-    this._sppSet(state?.at || { view: 'summary', start: `${today.slice(0, 7)}-01`, end: today, rep: '', dept: '', branch: '', basis: 'total' });
+    if (own) document.getElementById('spp-rep').add(new Option(`${me.first_name || ''} ${me.last_name || ''}`.trim() || me.username, me.id));
+    else this._sppFillReps(this._sppStaff || []);
+    this._sppSet(state?.at || { view: 'summary', start: `${today.slice(0, 7)}-01`, end: today, rep: own ? String(me.id) : '', dept: '', branch: '', basis: 'total' });
   },
 
   // The rep list comes with the figures, so it fills in once they arrive.
@@ -114,7 +133,7 @@ Object.assign(App, {
     }
     if (seq !== this._sppSeq || !content.isConnected) return;
     if (error) { content.innerHTML = `<div class="empty-state"><p>${this.escapeAttr(error.message)}</p></div>`; return; }
-    if (!this._sppStaff?.length) this._sppFillReps(d.staff);
+    if (this._sppScope() !== 'own' && !this._sppStaff?.length) this._sppFillReps(d.staff);
 
     const day = date => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
     const title = ['Salesperson Performance', d.employee_id ? this.escapeAttr(d.rep_name) : '', d.department ? d.labels[d.department] : '', d.branch_id ? this.escapeAttr(d.branch_name) : '',

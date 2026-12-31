@@ -115,3 +115,70 @@ test('drill down to a rep, open a sale and come back, export', async ({ page }) 
   await page.locator('#spp-back').click();
   await expect(page.locator('#spp-summary')).toBeVisible();
 });
+
+test('a sales rep sees only their own figures; managers see everyone', async ({ page }) => {
+  const s = String(Date.now()).slice(-8), p = await product(page), other = await newRep(page);
+  const staff = async (tag, permissions, is_salesperson) => {
+    const g = await api(page, 'POST', '/security-groups', { name: `SPP ${tag} ${s}`, permissions });
+    const pin = String(Math.floor(Math.random() * 900000) + 100000);
+    const e = await api(page, 'POST', '/employees', { first_name: tag, last_name: `Spp${s}`, username: `${tag}${s}`.toLowerCase(), pin, password: 'pw-123456', must_change_password: 0, security_group_id: g.id, active: 1, is_salesperson });
+    return { id: e.id, name: `${tag} Spp${s}`, username: `${tag}${s}`.toLowerCase() };
+  };
+  const rep = await staff('Rep', { pos: true, quotations: true }, 1);
+  const repWithReports = await staff('Repr', { reports: true }, 1);
+  const manager = await staff('Mgr', { reports: true, sales_manager: true }, 1);
+  const nobody = await staff('Csh', { pos: true }, 0);
+  const mine = await sale(page, rep, p), theirs = await sale(page, other, p);
+  await quote(page, other, p);
+
+  const login = async who => {
+    await page.goto('about:blank'); await page.context().clearCookies(); await page.goto('/');
+    await page.fill('#login-user', who.username); await page.fill('#login-pass', 'pw-123456');
+    await page.click('button.login-btn');
+    await page.waitForFunction(() => App.currentUser && document.querySelector('#content').innerHTML.length > 0);
+  };
+
+  await login(rep);
+  // Asking for someone else, all reps or everyone still gives their own.
+  for (const id of ['', 'salespeople', other.id]) {
+    const d = await api(page, 'GET', `${BASE}?employee_id=${id}`);
+    expect(d.reps.map(r => r.employee_id)).toEqual([rep.id]);
+    expect(d.staff.map(e => e.id)).toEqual([rep.id]);
+    expect(d.totals).toMatchObject({ total: mine.total, quotes_created: 0 });
+    const t = await api(page, 'GET', `${BASE}/transactions?employee_id=${id}`);
+    expect(t.transactions.map(x => x.transaction_number)).toEqual([mine.transaction_number]);
+    const csv = await page.evaluate(u => fetch(u).then(r => r.text()), `/api${BASE}/export?format=csv&employee_id=${id}`);
+    expect(csv).toContain(mine.transaction_number);
+    expect(csv).not.toContain(theirs.transaction_number);
+  }
+  // From the Sales hub: their name fixed, and their sale opens.
+  await page.evaluate(() => App.showSection('sales-hub'));
+  await page.locator('.hub-tile[data-section="salesperson-performance"]').click();
+  await expect(page.locator('.modal-title')).toHaveText('My Performance');
+  await expect(page.locator('#spp-rep')).toBeDisabled();
+  await expect(page.locator('#spp-rep option')).toHaveText([rep.name]);
+  await expect(page.locator('#spp-summary tbody tr')).toHaveCount(1);
+  await page.screenshot({ path: test.info().outputPath('own.png') });
+  await page.locator('#spp-summary').getByRole('link', { name: rep.name }).click();
+  await page.locator('#spp-transactions').getByRole('link', { name: mine.transaction_number }).click();
+  await page.getByRole('button', { name: 'Back to Report' }).click();
+  await expect(page.locator('#spp-transactions')).toContainText(mine.transaction_number);
+
+  // Reports in the group doesn't open the others to a rep.
+  await login(repWithReports);
+  expect((await api(page, 'GET', `${BASE}?employee_id=${other.id}`)).reps.map(r => r.employee_id)).toEqual([repWithReports.id]);
+
+  await login(nobody);
+  await expect(api(page, 'GET', BASE)).rejects.toThrow('Missing permission');
+
+  // A manager, even one flagged Salesperson, filters and drills into anyone.
+  await login(manager);
+  const all = await api(page, 'GET', BASE);
+  expect(all.reps.map(r => r.employee_id)).toEqual(expect.arrayContaining([rep.id, other.id]));
+  await page.evaluate(() => App.showSection('reports-sales'));
+  await page.locator('[onclick="App.showSalespersonPerformanceReport()"]').first().click();
+  await expect(page.locator('#spp-rep')).toBeEnabled();
+  await page.locator('#spp-summary').getByRole('link', { name: other.name }).click();
+  await expect(page.locator('#spp-rep')).toHaveValue(String(other.id));
+  await expect(page.locator('#spp-transactions')).toContainText(theirs.transaction_number);
+});

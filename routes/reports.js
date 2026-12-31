@@ -1788,10 +1788,11 @@ router.get('/sales-by-department/transactions', requirePermission('reports'), sa
 router.get('/sales-by-department/export', requirePermission('reports'), salesByDepartment.exportHandler);
 
 // Salesperson Performance: quotations, sales by category and the transactions
-// behind them, per sales rep (lib/salespersonPerformance.js).
-router.get('/salesperson-performance', requirePermission('reports'), salespersonPerformance.summaryHandler);
-router.get('/salesperson-performance/transactions', requirePermission('reports'), salespersonPerformance.listHandler);
-router.get('/salesperson-performance/export', requirePermission('reports'), salespersonPerformance.exportHandler);
+// behind them, per sales rep (lib/salespersonPerformance.js). A sales rep gets
+// their own figures only; managers and Reports users everyone's.
+router.get('/salesperson-performance', salespersonPerformance.requirePerformance, salespersonPerformance.summaryHandler);
+router.get('/salesperson-performance/transactions', salespersonPerformance.requirePerformance, salespersonPerformance.listHandler);
+router.get('/salesperson-performance/export', salespersonPerformance.requirePerformance, salespersonPerformance.exportHandler);
 
 // Sales by Promotion — completed sales that carried a promotion, per branch
 // per promotion. A promotion is recorded on the ticket as
