@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../database');
-const { requireAuth, requirePermission, can } = require('../lib/permissions');
+const { requireAuth, requirePermission, canReport } = require('../lib/permissions');
 const { sumSalesByPeriod } = require('../lib/salesCredit');
 const { refreshStoreTz, toDate } = require('../lib/storeTime');
 
@@ -19,13 +19,13 @@ const CURRENT_SALES_SELECT = `
   FROM transactions
   WHERE status = 'completed' AND COALESCE(salesperson_id, created_by, employee_id) IS NOT NULL AND date(created_at) >= date('now', '-32 days')`;
 
-// Who sees whose targets: sales_manager or reports see every salesperson; a
+// Who sees whose targets: sales_manager or the Salesperson Targets report see every salesperson; a
 // Salesperson without them sees only their own numbers, whatever they ask
 // for (same "mine" scoping as routes/reports.js's /dashboard); anyone else
 // sees none. Returns 'all', an employee id, or null for none.
 function targetScope(req) {
   const perms = req.employee && req.employee.permissions;
-  if (can(perms, 'sales_manager') || can(perms, 'reports')) return 'all';
+  if (canReport(perms, 'report_salesperson_targets')) return 'all';
   if (req.employee && req.employee.is_salesperson) return req.employee.id;
   return null;
 }

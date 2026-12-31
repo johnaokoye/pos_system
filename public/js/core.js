@@ -735,8 +735,8 @@ const App = {
     // Staff Purchases (staff accounts' limit use) is read by A/R and HR alike.
     if (section === 'staff-purchases') return this.can('accounts') || this.can('employees');
     if (section === 'gift-me') return this.can('accounts_gift_me');
-    // A sales rep's own figures; anyone with Reports opens the report there.
-    if (section === 'salesperson-performance') return this._sppScope() === 'own' || (this._sppScope() === 'all' && !this.can('reports'));
+    // A sales rep's own figures; managers open the report under Reports → Sales.
+    if (section === 'salesperson-performance') return this._sppScope() === 'own';
     if (section === 'online-orders') return this.can('transactions');
     if (section === 'rentals') return this._canManageRentals();
     if (section === 'rental-items') return this._canManageRentals();
@@ -755,14 +755,13 @@ const App = {
     if (section === 'shop-use') return this._suCanOpen();
     if (section === 'consignment') return this._consCanOpen();
     if (section === 'special-orders') return this._canSeeSpecialOrders();
-    // The three report category tiles all gate on the same `reports`
-    // permission every other report endpoint already uses — none of them
-    // expose anything more sensitive than what's already visible elsewhere
-    // (CRM, Customers, Transactions).
-    if (section === 'reports-marketing' || section === 'reports-sales' || section === 'reports-accounts' || section === 'reports-purchasing') return this.can('reports');
-    // Inventory Reports is also opened from the Reports button on Retail
-    // Inventory, so inventory staff get it without the full `reports` grant.
-    if (section === 'reports-inventory') return this.can('reports') || this.can('inventory');
+    // Each report has its own permission; a category shows with any of its reports.
+    if (section === 'reports-marketing') return this._canReportGroup('Marketing');
+    if (section === 'reports-sales') return this._canReportGroup('Sales');
+    if (section === 'reports-accounts') return this._canReportGroup('Accounts');
+    if (section === 'reports-purchasing') return this._canReportGroup('Purchasing');
+    if (section === 'reports-inventory') return this._canReportGroup('Inventory');
+    if (section === 'reports') return this.can('report_analytics');
     return this.can(section);
   },
 
@@ -817,7 +816,7 @@ const App = {
     // Warehouse hub gets a dashboard-style reports panel above the tiles —
     // Top Selling Products + Inventory Snapshot, filterable the same way the
     // full Reports screen is (location, category, date range).
-    const showReports = hubKey === 'warehouse-hub' && this.can('reports');
+    const showReports = hubKey === 'warehouse-hub' && this.can('report_analytics');
     let reportsPanel = '';
     if (showReports) {
       const [branches, categories] = await Promise.all([
@@ -975,7 +974,7 @@ const App = {
       if (!confirm('You have unsaved changes in Settings. Leave without saving them?')) return;
       this._settingsDirty = false;
     }
-    const sectionAllowed = name === 'home' || name === 'forwarder-orders' ? true : (name === 'staff-purchases' || name === 'gift-me' || name === 'salesperson-performance') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver && this._hasSecurityGroup() : name === 'guard-dashboard' ? !!this.currentUser?.is_security && this._hasSecurityGroup() : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports-marketing' || name === 'reports-sales' || name === 'reports-accounts' || name === 'reports-purchasing') ? this.can('reports') : name === 'reports-inventory' ? (this.can('reports') || this.can('inventory')) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
+    const sectionAllowed = name === 'home' || name === 'forwarder-orders' ? true : (name === 'staff-purchases' || name === 'gift-me' || name === 'salesperson-performance') ? this._hubTileAllowed(name) : name === 'driver-dashboard' ? !!this.currentUser?.is_driver && this._hasSecurityGroup() : name === 'guard-dashboard' ? !!this.currentUser?.is_security && this._hasSecurityGroup() : name === 'online-orders' ? this.can('transactions') : name === 'rentals' ? this._canManageRentals() : name === 'rental-items' ? this._canManageRentals() : name === 'rental-deposits' ? this._canSeeRentalDeposits() : name === 'rental-dispatch' ? this._canManageRentals() : name === 'transfer-dispatch' ? this._hubTileAllowed('transfer-dispatch') : name === 'transfers' ? this._canManageTransfers() : name === 'purchase-requests' ? this.can('purchase_requests') : name === 'work-orders' ? this.can('work_orders') : name === 'wo-schedule' ? this.can('work_orders') : name === 'special-projects' ? (this.can('special_projects') || this.can('special_projects_approve')) : name === 'payables' ? (this.can('payables') || this.can('payables_approve')) : name === 'shop-use' ? this._suCanOpen() : name === 'consignment' ? this._consCanOpen() : name === 'special-orders' ? this._canSeeSpecialOrders() : (name === 'reports' || name.startsWith('reports-')) && !this._hubGroups[name] ? this._hubTileAllowed(name) : this._hubGroups[name] ? this.canAccessHub(name) : this.can(name);
     if (this.currentUser && !sectionAllowed) return;
     this.section = name;
     this._reportSection(name);

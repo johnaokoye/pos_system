@@ -548,6 +548,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
 .perm-module-header input[type=checkbox] { width: auto; cursor: pointer; flex-shrink: 0; }
 .perm-subs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 6px 10px 8px 30px; background: #fff; }
 .perm-sub-item { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 5px; background: #f9f9f9; border: 1px solid var(--border); font-size: 12px; cursor: pointer; }
+.perm-sub-group { grid-column: 1 / -1; font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--text-muted); margin-top: 6px; }
+.perm-sub-note { grid-column: 1 / -1; font-size: 12px; color: var(--text-muted); }
 .perm-sub-item input[type=checkbox] { width: auto; cursor: pointer; flex-shrink: 0; }
 .po-receive-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
 .po-receive-row:last-child { border-bottom: none; }

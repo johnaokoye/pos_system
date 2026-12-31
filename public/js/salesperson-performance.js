@@ -4,17 +4,14 @@ Object.assign(App, {
   // server decides (performanceScope in lib/salespersonPerformance.js).
   _sppScope() {
     if (this.can('sales_manager')) return 'all';
-    if (this.currentUser?.is_salesperson) return 'own';
-    return this.can('reports') ? 'all' : null;
+    return this.currentUser?.is_salesperson && this._hasSecurityGroup() ? 'own' : null;
   },
 
-  // Sales → Sales Performance: how a rep without Reports gets to the report.
+  // Sales → Sales Performance: a rep's way to their own figures.
   renderSalespersonPerformance() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Sales Performance</h2></div>
-      ${this._sppScope() === 'own'
-        ? this._reportButtonCard('My Performance', 'Your quotations and conversion rate, sales with and without a quotation, and sales by category net of returns, with the transactions behind them.', 'App.showSalespersonPerformanceReport()')
-        : this._reportButtonCard('Salesperson Performance', 'Every sales rep\'s quotations, conversion rate and sales, with the transactions behind them.', 'App.showSalespersonPerformanceReport()')}`;
+      ${this._reportButtonCard('My Performance', 'Your quotations and conversion rate, sales with and without a quotation, and sales by category net of returns, with the transactions behind them.', 'App.showSalespersonPerformanceReport()')}`;
     return this.showSalespersonPerformanceReport();
   },
 

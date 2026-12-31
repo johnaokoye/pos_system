@@ -16,7 +16,9 @@ Object.assign(App, {
   // Marketing category is the first one broken out into its own dedicated,
   // purpose-built reports.
 
-  _reportButtonCard(title, description, onclick) {
+  // key: the report's permission; no card without it.
+  _reportButtonCard(title, description, onclick, key) {
+    if (key && !this._canReport(key)) return '';
     return `<div class="card" style="margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;gap:16px;padding:16px 18px">
       <div>
         <div style="font-weight:600;font-size:15px;margin-bottom:3px">${title}</div>
@@ -29,63 +31,63 @@ Object.assign(App, {
   renderReportsMarketing() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Marketing Reports</h2></div>
-      ${this._reportButtonCard('Lead Source Performance', 'Conversion rate from lead source (Website, Referral, Bid, etc.) through to won opportunities.', 'App.showLeadSourceReport()')}
-      ${this._reportButtonCard('Customer Segment Report', 'Sales and margin by Customer Category, to see whether each category\'s auto-discount is driving volume.', 'App.showCustomerSegmentReport()')}
-      ${this._reportButtonCard('Loyalty & Cash-Back Engagement', 'Points issued vs. redeemed, redemption rate, and top point earners.', 'App.showLoyaltyEngagementReport()')}
-      ${this._reportButtonCard('Discount Card Utilization', 'Active discount cards vs. actually used in a sale, to spot cards issued but never redeemed.', 'App.showDiscountCardReport()')}
-      ${this._reportButtonCard('New vs. Repeat Customer Rate', 'New vs. returning customers over a period, and the revenue split between them.', 'App.showCustomerRetentionReport()')}
-      ${this._reportButtonCard('Sales by Promotion', 'Sales made under each promotion, broken down by branch, with the discount given.', 'App.showSalesByPromotionReport()')}
-      ${this._reportButtonCard('Customers per Day', 'Average number of customers served a day over a period — per day and per trading day, by weekday and day by day, with named customers, walk-ins and first-time buyers.', 'App.showCustomersPerDayReport()')}`;
+      ${this._reportButtonCard('Lead Source Performance', 'Conversion rate from lead source (Website, Referral, Bid, etc.) through to won opportunities.', 'App.showLeadSourceReport()', 'report_lead_sources')}
+      ${this._reportButtonCard('Customer Segment Report', 'Sales and margin by Customer Category, to see whether each category\'s auto-discount is driving volume.', 'App.showCustomerSegmentReport()', 'report_customer_segments')}
+      ${this._reportButtonCard('Loyalty & Cash-Back Engagement', 'Points issued vs. redeemed, redemption rate, and top point earners.', 'App.showLoyaltyEngagementReport()', 'report_loyalty')}
+      ${this._reportButtonCard('Discount Card Utilization', 'Active discount cards vs. actually used in a sale, to spot cards issued but never redeemed.', 'App.showDiscountCardReport()', 'report_discount_cards')}
+      ${this._reportButtonCard('New vs. Repeat Customer Rate', 'New vs. returning customers over a period, and the revenue split between them.', 'App.showCustomerRetentionReport()', 'report_customer_retention')}
+      ${this._reportButtonCard('Sales by Promotion', 'Sales made under each promotion, broken down by branch, with the discount given.', 'App.showSalesByPromotionReport()', 'report_sales_by_promotion')}
+      ${this._reportButtonCard('Customers per Day', 'Average number of customers served a day over a period — per day and per trading day, by weekday and day by day, with named customers, walk-ins and first-time buyers.', 'App.showCustomersPerDayReport()', 'report_customers_per_day')}`;
   },
 
   renderReportsSales() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Sales Reports</h2></div>
-      ${this._reportButtonCard('Sales Budget &amp; Performance', 'Budgeted against actual sales by period, department, branch, revenue category and sales rep, with month and year to date. Set budgets, import them from Excel and see every revision.', 'App.showSalesBudgets()')}
-      ${this._reportButtonCard('Salesperson Performance', 'Every sales rep\'s quotations and conversion rate, sales with and without a quotation, and Retail, Rental and Repairs sales net of returns. Click through to the transactions; export to Excel.', 'App.showSalespersonPerformanceReport()')}
-      ${this._reportButtonCard('Sales by Branch &amp; Department', 'Total sales per branch, broken down into Retail, Rental, Repairs, and Special Projects, with daily averages. Click through to daily sales and the transactions behind them; export to Excel.', 'App.showSalesByDepartmentReport()')}
-      ${this._reportButtonCard('Hourly Sales by Day', 'For each day of the week, sales and tickets in every hour of the day, with average revenue per ticket — to see when the store is busiest.', 'App.showHourlySalesReport()')}
-      ${this._reportButtonCard('Discounts as a % of Sales', 'How much of sales is given away in discounts — overall and by kind (cashier line and ticket discounts, promotions, discount cards, staff, quotes), over time, by location, cashier and category, with the largest discounts.', 'App.showDiscountsReport()')}
-      ${this._reportButtonCard('Staff Purchases', 'Everything employees bought on their staff accounts — by employee (with where each stands on their limit), payment, branch, cashier and day, top items, every transaction and the returns on them.', 'App.showStaffSalesReport()')}
-      ${this._reportButtonCard('Accounts Receivable', 'Every invoice on a customer account — what was billed, paid and is still owing, how old and how overdue — by customer, sales agent, status, age, location and date, with totals per customer and per agent.', 'App.showReceivablesReport()')}
-      ${this._reportButtonCard('Online Sales', 'Orders from the website and WooCommerce — by channel, branch, fulfillment status and day, with top-selling products.', 'App.showOnlineSalesReport()')}
-      ${this._reportButtonCard('Salesperson Leaderboard', 'Quotes created/converted, win rate, and total credited sales per salesperson.', 'App.showSalesLeaderboardReport()')}
-      ${this._reportButtonCard('Quote Funnel &amp; Cycle Time', 'How many quotes sit in each status, and the average days spent between Draft, Sent, Accepted, and Converted.', 'App.showQuoteFunnelReport()')}
-      ${(this.can('special_projects') || this.can('special_projects_approve')) ? this._reportButtonCard('Special Projects Margin Report', "Realized markup per Special Project, from each line's Cost vs. Price.", 'App.showSpecialProjectsMarginReport()') : ''}
-      ${this._reportButtonCard('CRM Pipeline / Weighted Forecast', 'Open opportunities by stage, weighted by close probability.', 'App.showCrmPipelineReport()')}
-      ${this._reportButtonCard('Rental Utilization', "Bookings and revenue per rental item, to spot under-used equipment vs. what's always out.", 'App.showRentalUtilizationReport()')}
-      ${this._reportButtonCard('Salesperson Targets', 'Hourly, daily, weekly, and monthly targets vs. current sales for every salesperson — see also CRM &amp; Sales → Targets.', 'App.showSalespersonTargetsReport()')}
-      <p style="font-size:11px;color:var(--text-muted);margin-top:10px">Sales Summary, Top Products, and By Category still live on the general <a href="#" onclick="event.preventDefault();App.showSection('reports')">Reports &amp; Analytics</a> screen.</p>`;
+      ${this._reportButtonCard('Sales Budget &amp; Performance', 'Budgeted against actual sales by period, department, branch, revenue category and sales rep, with month and year to date. Set budgets, import them from Excel and see every revision.', 'App.showSalesBudgets()', 'report_sales_budgets')}
+      ${this._sppScope() ? this._reportButtonCard('Salesperson Performance', 'Every sales rep\'s quotations and conversion rate, sales with and without a quotation, and Retail, Rental and Repairs sales net of returns. Click through to the transactions; export to Excel.', 'App.showSalespersonPerformanceReport()') : ''}
+      ${this._reportButtonCard('Sales by Branch &amp; Department', 'Total sales per branch, broken down into Retail, Rental, Repairs, and Special Projects, with daily averages. Click through to daily sales and the transactions behind them; export to Excel.', 'App.showSalesByDepartmentReport()', 'report_sales_by_department')}
+      ${this._reportButtonCard('Hourly Sales by Day', 'For each day of the week, sales and tickets in every hour of the day, with average revenue per ticket — to see when the store is busiest.', 'App.showHourlySalesReport()', 'report_hourly_sales')}
+      ${this._reportButtonCard('Discounts as a % of Sales', 'How much of sales is given away in discounts — overall and by kind (cashier line and ticket discounts, promotions, discount cards, staff, quotes), over time, by location, cashier and category, with the largest discounts.', 'App.showDiscountsReport()', 'report_discounts')}
+      ${this._reportButtonCard('Staff Purchases', 'Everything employees bought on their staff accounts — by employee (with where each stands on their limit), payment, branch, cashier and day, top items, every transaction and the returns on them.', 'App.showStaffSalesReport()', 'report_staff_purchases')}
+      ${this._reportButtonCard('Accounts Receivable', 'Every invoice on a customer account — what was billed, paid and is still owing, how old and how overdue — by customer, sales agent, status, age, location and date, with totals per customer and per agent.', 'App.showReceivablesReport()', 'report_receivables')}
+      ${this._reportButtonCard('Online Sales', 'Orders from the website and WooCommerce — by channel, branch, fulfillment status and day, with top-selling products.', 'App.showOnlineSalesReport()', 'report_online_sales')}
+      ${this._reportButtonCard('Salesperson Leaderboard', 'Quotes created/converted, win rate, and total credited sales per salesperson.', 'App.showSalesLeaderboardReport()', 'report_leaderboard')}
+      ${this._reportButtonCard('Quote Funnel &amp; Cycle Time', 'How many quotes sit in each status, and the average days spent between Draft, Sent, Accepted, and Converted.', 'App.showQuoteFunnelReport()', 'report_quote_funnel')}
+      ${this._reportButtonCard('Special Projects Margin Report', "Realized markup per Special Project, from each line's Cost vs. Price.", 'App.showSpecialProjectsMarginReport()', 'report_sp_margin')}
+      ${this._reportButtonCard('CRM Pipeline / Weighted Forecast', 'Open opportunities by stage, weighted by close probability.', 'App.showCrmPipelineReport()', 'report_crm_pipeline')}
+      ${this._reportButtonCard('Rental Utilization', "Bookings and revenue per rental item, to spot under-used equipment vs. what's always out.", 'App.showRentalUtilizationReport()', 'report_rental_utilization')}
+      ${this._reportButtonCard('Salesperson Targets', 'Hourly, daily, weekly, and monthly targets vs. current sales for every salesperson — see also CRM &amp; Sales → Targets.', 'App.showSalespersonTargetsReport()', 'report_salesperson_targets')}
+      ${this.can('report_analytics') ? `<p style="font-size:11px;color:var(--text-muted);margin-top:10px">Sales Summary, Top Products, and By Category still live on the general <a href="#" onclick="event.preventDefault();App.showSection('reports')">Reports &amp; Analytics</a> screen.</p>` : ''}`;
   },
 
   renderReportsAccounts() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Accounts Reports</h2></div>
-      ${this._reportButtonCard('Cash Drawer Variance Trend', 'Over/short by employee and branch across reconciliations, to catch a pattern before it\'s a problem.', 'App.showCashVarianceReport()')}
-      ${this._reportButtonCard('Credit Risk / Exposure', 'Customers near or over their credit limit, blocked accounts, and days remaining before an unpaid balance auto-blocks.', 'App.showCreditRiskReport()')}
-      ${this._reportButtonCard('Tax Collected', 'Taxable sales and tax collected by day and branch, sized for filing.', 'App.showTaxCollectedReport()')}
-      ${this.can('accounts_writeoff') ? this._reportButtonCard('Write-Off / Bad Debt', 'Every balance written off, by customer and branch, over a period.', 'App.showWriteoffReport()') : ''}
-      ${this._reportButtonCard('Rental Deposits', 'Deposits taken on rentals and where they went — used against fees/damage, refunded (by method), issued as credit notes, or still held.', 'App.showRentalDepositReport()')}
-      ${this._reportButtonCard('Gift Me Transactions', 'Every sale paid wholly or partly with Gift Me — card, Gift Me ref, amount, the other tenders, branch and cashier, returns, and whether Gift Me has been claimed for and has paid — by branch, cashier, day and card.', 'App.showGiftMeReport()')}
-      ${this._reportButtonCard('Gross Margin (COGS)', 'Store-wide cost vs. price on completed sales, by category and branch — the sibling of the Special Projects margin report.', 'App.showGrossMarginReport()')}
-      <p style="font-size:11px;color:var(--text-muted);margin-top:10px">AR Collections still lives on the general <a href="#" onclick="event.preventDefault();App.showSection('reports')">Reports &amp; Analytics</a> screen; Customer Balances / Aging / Payment History are on the <a href="#" onclick="event.preventDefault();App.showSection('accounts')">Accounts</a> screen.</p>`;
+      ${this._reportButtonCard('Cash Drawer Variance Trend', 'Over/short by employee and branch across reconciliations, to catch a pattern before it\'s a problem.', 'App.showCashVarianceReport()', 'report_cash_variance')}
+      ${this._reportButtonCard('Credit Risk / Exposure', 'Customers near or over their credit limit, blocked accounts, and days remaining before an unpaid balance auto-blocks.', 'App.showCreditRiskReport()', 'report_credit_risk')}
+      ${this._reportButtonCard('Tax Collected', 'Taxable sales and tax collected by day and branch, sized for filing.', 'App.showTaxCollectedReport()', 'report_tax_collected')}
+      ${this._reportButtonCard('Write-Off / Bad Debt', 'Every balance written off, by customer and branch, over a period.', 'App.showWriteoffReport()', 'report_writeoffs')}
+      ${this._reportButtonCard('Rental Deposits', 'Deposits taken on rentals and where they went — used against fees/damage, refunded (by method), issued as credit notes, or still held.', 'App.showRentalDepositReport()', 'report_rental_deposits')}
+      ${this._reportButtonCard('Gift Me Transactions', 'Every sale paid wholly or partly with Gift Me — card, Gift Me ref, amount, the other tenders, branch and cashier, returns, and whether Gift Me has been claimed for and has paid — by branch, cashier, day and card.', 'App.showGiftMeReport()', 'report_gift_me')}
+      ${this._reportButtonCard('Gross Margin (COGS)', 'Store-wide cost vs. price on completed sales, by category and branch — the sibling of the Special Projects margin report.', 'App.showGrossMarginReport()', 'report_gross_margin')}
+      ${this.can('report_analytics') ? `<p style="font-size:11px;color:var(--text-muted);margin-top:10px">AR Collections still lives on the general <a href="#" onclick="event.preventDefault();App.showSection('reports')">Reports &amp; Analytics</a> screen; Customer Balances / Aging / Payment History are on the <a href="#" onclick="event.preventDefault();App.showSection('accounts')">Accounts</a> screen.</p>` : ''}`;
   },
 
   renderReportsPurchasing() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Purchasing Reports</h2></div>
-      ${this._reportButtonCard('Supplier Item Sales', "What each supplier's items sold — units, sales net of returns, cost and margin — by day, week, month, quarter or year, with a per-item breakdown for one supplier.", 'App.showSupplierItemSalesReport()')}
-      ${this._reportButtonCard('Purchase Orders by Department', 'What each department and branch ordered — or received — over a period: PO value, GCT, received so far and still to come, with every PO or receipt listed.', 'App.showPoDepartmentReport()')}`;
+      ${this._reportButtonCard('Supplier Item Sales', "What each supplier's items sold — units, sales net of returns, cost and margin — by day, week, month, quarter or year, with a per-item breakdown for one supplier.", 'App.showSupplierItemSalesReport()', 'report_supplier_item_sales')}
+      ${this._reportButtonCard('Purchase Orders by Department', 'What each department and branch ordered — or received — over a period: PO value, GCT, received so far and still to come, with every PO or receipt listed.', 'App.showPoDepartmentReport()', 'report_po_by_department')}`;
   },
 
   renderReportsInventory() {
     document.getElementById('content').innerHTML = `
       <div class="section-header"><h2>Inventory Reports</h2>${this.can('inventory') ? `<button class="btn btn-outline btn-sm" onclick="App.showSection('inventory')">← Retail Inventory</button>` : ''}</div>
-      ${this._reportButtonCard('Items Sold', 'Every item sold over a period — units sold and returned, net sales, cost, margin and what\'s on hand now — filterable by location, category, brand or item.', 'App.showItemsSoldReport()')}
-      ${this._reportButtonCard('Items Returned', 'Every item returned over a period — how often, how many, the value, the return rate against what sold, and which customers returned it (with their last reason).', 'App.showItemsReturnedReport()')}
-      ${this._reportButtonCard('Item Transaction History', 'Every transaction for one item at a location over a period — sales, returns, transfers out and in, receipts, adjustments and counts, layaways and shipments — with units in and out and what\'s on hand now.', 'App.showItemHistoryReport()')}
-      ${this._reportButtonCard('Zero &amp; Negative Stock', 'Every inventory item at or below zero on hand, per location — negative counts to investigate and zero counts to reorder — with cost value, last sold and last received.', 'App.showZeroStockReport()')}
-      ${this._canSeeSpRentalsReport() ? this._reportButtonCard('Special Project Rentals', 'Every rental item on a Special Project — held, ready to go, out, overdue or back — with the project, customer, agreement, location, hire dates, who signed it out and in, days out and any charges at check-in.', 'App.showSpRentalsReport()') : ''}`;
+      ${this._reportButtonCard('Items Sold', 'Every item sold over a period — units sold and returned, net sales, cost, margin and what\'s on hand now — filterable by location, category, brand or item.', 'App.showItemsSoldReport()', 'report_items_sold')}
+      ${this._reportButtonCard('Items Returned', 'Every item returned over a period — how often, how many, the value, the return rate against what sold, and which customers returned it (with their last reason).', 'App.showItemsReturnedReport()', 'report_items_returned')}
+      ${this._reportButtonCard('Item Transaction History', 'Every transaction for one item at a location over a period — sales, returns, transfers out and in, receipts, adjustments and counts, layaways and shipments — with units in and out and what\'s on hand now.', 'App.showItemHistoryReport()', 'report_item_history')}
+      ${this._reportButtonCard('Zero &amp; Negative Stock', 'Every inventory item at or below zero on hand, per location — negative counts to investigate and zero counts to reorder — with cost value, last sold and last received.', 'App.showZeroStockReport()', 'report_zero_stock')}
+      ${this._reportButtonCard('Special Project Rentals', 'Every rental item on a Special Project — held, ready to go, out, overdue or back — with the project, customer, agreement, location, hire dates, who signed it out and in, days out and any charges at check-in.', 'App.showSpRentalsReport()', 'report_sp_rentals')}`;
   },
 
   // ─── Special Project Rentals ────────────────────────────────────────────
@@ -94,7 +96,7 @@ Object.assign(App, {
   // (🚚 Rentals Report, or a project's Rental Items cell) and Rentals.
 
   _canSeeSpRentalsReport() {
-    return ['reports', 'special_projects', 'special_projects_approve', 'rentals_view_agreements'].some(k => this.can(k));
+    return this._canReport('report_sp_rentals');
   },
 
   _spRentalStateLabels: {

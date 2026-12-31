@@ -70,7 +70,7 @@ Object.assign(App, {
           <option value="0">No consignment stock</option>
         </select>
         <div style="flex:1"></div>
-        ${this.can('reports') || this._canSeeInventoryCost() ? `<button class="btn btn-secondary btn-sm" onclick="App.showSection('reports-inventory')" title="Inventory reports — items sold over a period">📊 Reports</button>` : ''}
+        ${this._canReportGroup('Inventory') ? `<button class="btn btn-secondary btn-sm" onclick="App.showSection('reports-inventory')" title="Inventory reports — items sold over a period">📊 Reports</button>` : ''}
         ${this.can('inventory_export') ? `<button class="btn btn-secondary btn-sm" onclick="App.exportInventoryCsv()" title="Export filtered products to CSV">&#8659; Export CSV</button>` : ''}
         ${this.can('inventory_export') ? `<button class="btn btn-secondary btn-sm" onclick="App.showCatalogues()" title="Build and download PDF product catalogues by category or brand">📘 Catalogues</button>` : ''}
         ${this.can('inventory_missing_data') ? `<a class="btn btn-secondary btn-sm" href="/api/products/export/issues" download title="Export active products with $0 price, negative stock, or missing category/supplier/barcode">&#8659; Missing Data</a>` : ''}

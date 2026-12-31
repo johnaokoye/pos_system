@@ -127,7 +127,7 @@ test('a sales rep sees only their own figures; managers see everyone', async ({ 
   const rep = await staff('Rep', { pos: true, quotations: true }, 1);
   const repWithReports = await staff('Repr', { reports: true }, 1);
   const manager = await staff('Mgr', { reports: true, sales_manager: true }, 1);
-  const nobody = await staff('Csh', { pos: true }, 0);
+  const nobody = await staff('Csh', { pos: true, reports: true }, 0);
   const mine = await sale(page, rep, p), theirs = await sale(page, other, p);
   await quote(page, other, p);
 
@@ -168,8 +168,12 @@ test('a sales rep sees only their own figures; managers see everyone', async ({ 
   await login(repWithReports);
   expect((await api(page, 'GET', `${BASE}?employee_id=${other.id}`)).reps.map(r => r.employee_id)).toEqual([repWithReports.id]);
 
+  // Nor does Reports open it to anyone who isn't a manager.
   await login(nobody);
   await expect(api(page, 'GET', BASE)).rejects.toThrow('Missing permission');
+  await page.evaluate(() => App.showSection('reports-sales'));
+  await expect(page.locator('#content')).toContainText('Hourly Sales by Day');
+  await expect(page.locator('#content')).not.toContainText('Salesperson Performance');
 
   // A manager, even one flagged Salesperson, filters and drills into anyone.
   await login(manager);

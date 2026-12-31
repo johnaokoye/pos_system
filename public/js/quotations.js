@@ -180,7 +180,7 @@ Object.assign(App, {
       <div class="section-header">
         <h2>Special Projects</h2>
         <div style="display:flex;gap:8px">
-          <button class="btn btn-secondary" onclick="App.showSpecialProjectsMarginReport()">📊 Margin Report</button>
+          ${this.can('report_sp_margin') ? `<button class="btn btn-secondary" onclick="App.showSpecialProjectsMarginReport()">📊 Margin Report</button>` : ''}
           <button class="btn btn-secondary" onclick="App.showSpRentalsReport()">🚚 Rentals Report</button>
           ${this.can('special_projects') ? `<button class="btn btn-primary" onclick="App.showQuoteForm(null,'special_project')">+ New Quotation</button>` : ''}
         </div>

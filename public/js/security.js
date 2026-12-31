@@ -64,9 +64,44 @@ Object.assign(App, {
       { key: 'transactions_credit_note', label: 'Issue Credit Notes' },
       { key: 'transactions_returns', label: 'Process Returns' },
     ]},
-    { key: 'reports', label: 'Reports', subs: [
-      { key: 'reports_export', label: 'Export Reports' },
-      { key: 'reports_financial', label: 'View Financial Data' },
+    { key: 'reports', label: 'Reports', note: 'Tick the reports this group may open. Salesperson Performance isn\'t listed: Sales Manager opens it for every rep, and each salesperson sees only their own.', subs: [
+      { key: 'reports_export', label: 'Export Reports', group: 'General' },
+      { key: 'reports_financial', label: 'View Financial Data', group: 'General' },
+      { key: 'report_analytics', label: 'Reports & Analytics screen (sales summary, top products, categories, inventory, promotions, A/R collections)', group: 'General' },
+      { key: 'report_lead_sources', label: 'Lead Source Performance', group: 'Marketing' },
+      { key: 'report_customer_segments', label: 'Customer Segments', group: 'Marketing' },
+      { key: 'report_loyalty', label: 'Loyalty & Cash-Back Engagement', group: 'Marketing' },
+      { key: 'report_discount_cards', label: 'Discount Card Utilization', group: 'Marketing' },
+      { key: 'report_customer_retention', label: 'New vs. Repeat Customers', group: 'Marketing' },
+      { key: 'report_sales_by_promotion', label: 'Sales by Promotion', group: 'Marketing' },
+      { key: 'report_customers_per_day', label: 'Customers per Day', group: 'Marketing' },
+      { key: 'report_sales_budgets', label: 'Sales Budget & Performance (view)', group: 'Sales' },
+      { key: 'report_sales_by_department', label: 'Sales by Branch & Department', group: 'Sales' },
+      { key: 'report_hourly_sales', label: 'Hourly Sales by Day', group: 'Sales' },
+      { key: 'report_discounts', label: 'Discounts as a % of Sales', group: 'Sales' },
+      { key: 'report_staff_purchases', label: 'Staff Purchases', group: 'Sales' },
+      { key: 'report_receivables', label: 'Accounts Receivable', group: 'Sales' },
+      { key: 'report_online_sales', label: 'Online Sales', group: 'Sales' },
+      { key: 'report_leaderboard', label: 'Salesperson Leaderboard (every rep)', group: 'Sales' },
+      { key: 'report_quote_funnel', label: 'Quote Funnel & Cycle Time', group: 'Sales' },
+      { key: 'report_sp_margin', label: 'Special Projects Margin', group: 'Sales' },
+      { key: 'report_crm_pipeline', label: 'CRM Pipeline / Weighted Forecast', group: 'Sales' },
+      { key: 'report_rental_utilization', label: 'Rental Utilization', group: 'Sales' },
+      { key: 'report_salesperson_targets', label: 'Salesperson Targets (every rep)', group: 'Sales' },
+      { key: 'report_cash_variance', label: 'Cash Drawer Variance Trend', group: 'Accounts' },
+      { key: 'report_credit_risk', label: 'Credit Risk / Exposure', group: 'Accounts' },
+      { key: 'report_tax_collected', label: 'Tax Collected', group: 'Accounts' },
+      { key: 'report_writeoffs', label: 'Write-Off / Bad Debt', group: 'Accounts' },
+      { key: 'report_rental_deposits', label: 'Rental Deposits', group: 'Accounts' },
+      { key: 'report_gift_me', label: 'Gift Me Transactions', group: 'Accounts' },
+      { key: 'report_gross_margin', label: 'Gross Margin (COGS)', group: 'Accounts' },
+      { key: 'report_supplier_item_sales', label: 'Supplier Item Sales', group: 'Purchasing' },
+      { key: 'report_po_by_department', label: 'Purchase Orders by Department', group: 'Purchasing' },
+      { key: 'report_items_sold', label: 'Items Sold', group: 'Inventory' },
+      { key: 'report_items_returned', label: 'Items Returned', group: 'Inventory' },
+      { key: 'report_item_history', label: 'Item Transaction History', group: 'Inventory' },
+      { key: 'report_zero_stock', label: 'Zero & Negative Stock', group: 'Inventory' },
+      { key: 'report_sp_rentals', label: 'Special Project Rentals', group: 'Inventory' },
     ]},
     { key: 'employees', label: 'Employees', subs: [
       { key: 'employees_add', label: 'Add Employees' },
@@ -249,6 +284,22 @@ Object.assign(App, {
     return !!perms[key];
   },
 
+  // Reports another screen also needs — mirrors REPORT_ALSO in lib/permissions.js.
+  _reportAlso: {
+    report_sales_budgets: ['sales_budgets'],
+    report_salesperson_targets: ['sales_manager'],
+    report_gift_me: ['accounts_gift_me'],
+    report_sp_rentals: ['special_projects', 'special_projects_approve', 'rentals_view_agreements'],
+  },
+  _canReport(key) { return [key, ...(this._reportAlso[key] || [])].some(k => this.can(k)); },
+
+  // A Reports category opens with any of its reports ticked; the other
+  // permissions in _reportAlso open their report from their own screen only.
+  _canReportGroup(group) {
+    if (group === 'Sales' && this._sppScope() === 'all') return true;
+    return this._permissionTree.find(m => m.key === 'reports').subs.some(s => s.group === group && s.key.startsWith('report_') && this.can(s.key));
+  },
+
   async showSecurityGroupForm(id) {
     let g = { permissions: {} };
     if (id) g = await this.api('GET', `/security-groups/${id}`);
@@ -264,7 +315,8 @@ Object.assign(App, {
     const moduleRows = this._permissionTree.map(mod => {
       const subsHtml = mod.subs.length ? `
         <div class="perm-subs">
-          ${mod.subs.map(s => `
+          ${mod.note ? `<div class="perm-sub-note">${mod.note}</div>` : ''}
+          ${mod.subs.map((s, i) => `${s.group && s.group !== mod.subs[i - 1]?.group ? `<div class="perm-sub-group">${s.group}</div>` : ''}
             <label class="perm-sub-item">
               <input type="checkbox" id="perm-${s.key}" ${subChecked(mod, s.key) ? 'checked' : ''}>
               <span>${s.label}</span>

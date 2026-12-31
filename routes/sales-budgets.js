@@ -1,14 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const { db } = require('../database');
-const { requirePermission, requireAnyPermission, can } = require('../lib/permissions');
+const { requirePermission, requireReport, can } = require('../lib/permissions');
 const { refreshStoreTz, storeToday } = require('../lib/storeTime');
 const { toXlsx } = require('../lib/spreadsheet');
 const B = require('../lib/salesBudgets');
 
-// Reading needs Reports (or the budgets key); entering, importing and changing
+// Reading needs this report's key (or the budgets key); entering, importing and changing
 // budgets needs sales_budgets alone.
-const view = requireAnyPermission('reports', 'sales_budgets'), edit = requirePermission('sales_budgets');
+const view = requireReport('report_sales_budgets'), edit = requirePermission('sales_budgets');
 const LIST_LIMIT = 1000;
 router.use(async (req, res, next) => { await refreshStoreTz(); next(); });
 const route = fn => async (req, res) => {

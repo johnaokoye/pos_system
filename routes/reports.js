@@ -2,7 +2,7 @@ const express = require('express');
 const { SALE_TOTAL_SQL, saleTotalSql } = require('../lib/rentalDeposits');
 const router = express.Router();
 const { db } = require('../database');
-const { requireAuth, requirePermission, requireAnyPermission } = require('../lib/permissions');
+const { requireAuth, requireReport } = require('../lib/permissions');
 const { SERIAL_NUMBER_SKU } = require('../lib/serialNumber');
 const { refreshStoreTz, storeToday, storeOffsetModifier, storeDay } = require('../lib/storeTime');
 const { oldestOpenLegacySql, oldestUnpaidSaleSql, earliestDate } = require('../lib/legacyInvoices');
@@ -15,7 +15,7 @@ const sd = col => `date(${col}, '${storeOffsetModifier()}')`;
 router.use(async (req, res, next) => { await refreshStoreTz(); next(); });
 
 // Sales summary for a date range
-router.get('/sales', requirePermission('reports'), async (req, res) => {
+router.get('/sales', requireReport('report_analytics'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -70,7 +70,7 @@ router.get('/sales', requirePermission('reports'), async (req, res) => {
 });
 
 // Top selling products — by number of transactions (frequency)
-router.get('/top-products', requirePermission('reports'), async (req, res) => {
+router.get('/top-products', requireReport('report_analytics'), async (req, res) => {
   try {
     const { start, end, limit = 10, branch_id, category_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -112,7 +112,7 @@ router.get('/top-products', requirePermission('reports'), async (req, res) => {
 });
 
 // Sales by category — SN serial-number lines (the $0 SN carrier item) left out
-router.get('/by-category', requirePermission('reports'), async (req, res) => {
+router.get('/by-category', requireReport('report_analytics'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -126,7 +126,7 @@ router.get('/by-category', requirePermission('reports'), async (req, res) => {
 });
 
 // Inventory value report
-router.get('/inventory', requirePermission('reports'), async (req, res) => {
+router.get('/inventory', requireReport('report_analytics'), async (req, res) => {
   try {
     const { branch_id, category_id } = req.query;
     const bf = branch_id ? ' AND bi.branch_id = ?' : '';
@@ -298,7 +298,7 @@ router.get('/dashboard', requireAuth, async (req, res) => {
 });
 
 // AR Collections report
-router.get('/ar-collections', requirePermission('reports'), async (req, res) => {
+router.get('/ar-collections', requireReport('report_analytics'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -316,7 +316,7 @@ router.get('/ar-collections', requirePermission('reports'), async (req, res) => 
 });
 
 // Promotions report
-router.get('/promotions', requirePermission('reports'), async (req, res) => {
+router.get('/promotions', requireReport('report_analytics'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -336,7 +336,7 @@ router.get('/promotions', requirePermission('reports'), async (req, res) => {
 // by special_projects/special_projects_approve, not the general `reports`
 // permission — cost data on individually-negotiated deals is exactly what
 // Special Projects is meant to keep restricted, same as the module itself.
-router.get('/special-projects-margin', requireAnyPermission('special_projects', 'special_projects_approve'), async (req, res) => {
+router.get('/special-projects-margin', requireReport('report_sp_margin'), async (req, res) => {
   try {
     const { start, end, branch_id, status } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -422,7 +422,7 @@ router.get('/special-projects-margin', requireAnyPermission('special_projects', 
 // Lead source performance — crm_leads.source through to crm_opportunities.won.
 // crm_leads has no converted_to_opportunity link of its own; the join runs
 // the other way (crm_opportunities.lead_id -> crm_leads.id).
-router.get('/lead-source-performance', requirePermission('reports'), async (req, res) => {
+router.get('/lead-source-performance', requireReport('report_lead_sources'), async (req, res) => {
   try {
     const { start, end } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -462,7 +462,7 @@ router.get('/lead-source-performance', requirePermission('reports'), async (req,
 // and cost are queried separately (not one item-joined query) because
 // joining transaction_items would fan out the transaction-level subtotal/
 // discount figures once per line — see the two-query-merge pattern below.
-router.get('/customer-segments', requirePermission('reports'), async (req, res) => {
+router.get('/customer-segments', requireReport('report_customer_segments'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -536,7 +536,7 @@ router.get('/customer-segments', requirePermission('reports'), async (req, res) 
 // reconstructed by re-applying the same 0.5-point-per-$1 rate POST
 // /transactions itself uses (routes/transactions.js) over completed sales
 // in range — accurate for what's actually stored, but not a true audit log.
-router.get('/loyalty-engagement', requirePermission('reports'), async (req, res) => {
+router.get('/loyalty-engagement', requireReport('report_loyalty'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -591,7 +591,7 @@ router.get('/loyalty-engagement', requirePermission('reports'), async (req, res)
 // public/js/pos.js's checkout flow) — a card's use is recorded by
 // repurposing transactions.promotion_name to "{type} Discount Card", so
 // usage here is detected the same way, not via a real foreign key.
-router.get('/discount-card-utilization', requirePermission('reports'), async (req, res) => {
+router.get('/discount-card-utilization', requireReport('report_discount_cards'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -657,7 +657,7 @@ router.get('/discount-card-utilization', requirePermission('reports'), async (re
 // over trading days (days with at least one sale), and by weekday. Revenue
 // is net of rental deposits (SALE_TOTAL_SQL), before returns.
 // `start`/`end` store days (default the last 30), `branch_id`.
-router.get('/customers-per-day', requirePermission('reports'), async (req, res) => {
+router.get('/customers-per-day', requireReport('report_customers_per_day'), async (req, res) => {
   try {
     await refreshStoreTz();
     const s = req.query.start || storeDay(Date.now() - 29 * 86400000);
@@ -735,7 +735,7 @@ router.get('/customers-per-day', requirePermission('reports'), async (req, res) 
 // New vs. repeat customer rate. "New" = a customer's first-ever completed
 // transaction falls inside the selected range; "repeat" = they transacted
 // in-range but their first-ever purchase was earlier.
-router.get('/customer-retention', requirePermission('reports'), async (req, res) => {
+router.get('/customer-retention', requireReport('report_customer_retention'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -793,7 +793,7 @@ router.get('/customer-retention', requirePermission('reports'), async (req, res)
 // lookup in routes/transactions.js already use). Covers every quote_type;
 // "credited sales" is the quote's own quoted total, not the possibly-edited
 // final transaction amount — a performance view, not a financial reconciliation.
-router.get('/salesperson-leaderboard', requirePermission('reports'), async (req, res) => {
+router.get('/salesperson-leaderboard', requireReport('report_leaderboard'), async (req, res) => {
   try {
     const { start, end, quote_type } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -833,7 +833,7 @@ router.get('/salesperson-leaderboard', requirePermission('reports'), async (req,
 // migration) — only stamped going forward, so older quotes and any quote
 // that skipped a stage (e.g. converted straight from Draft) simply aren't
 // counted in that specific stage's average, not treated as 0 days.
-router.get('/quote-funnel', requirePermission('reports'), async (req, res) => {
+router.get('/quote-funnel', requireReport('report_quote_funnel'), async (req, res) => {
   try {
     const { start, end, quote_type } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -888,7 +888,7 @@ router.get('/quote-funnel', requirePermission('reports'), async (req, res) => {
 // lost_reason) by stage, weighted by probability. Opportunities with no
 // expected_close date are always included regardless of the date filter —
 // they're still real open pipeline, just undated.
-router.get('/crm-pipeline', requirePermission('reports'), async (req, res) => {
+router.get('/crm-pipeline', requireReport('report_crm_pipeline'), async (req, res) => {
   try {
     const { start, end } = req.query;
     const s = start || storeToday();
@@ -930,7 +930,7 @@ router.get('/crm-pipeline', requirePermission('reports'), async (req, res) => {
 // Rental utilization — bookings/revenue per rental item. Only top-level
 // lines (parent_item_id IS NULL) count — bundled/optional accessory child
 // rows would otherwise double-count activity against the parent item.
-router.get('/rental-utilization', requirePermission('reports'), async (req, res) => {
+router.get('/rental-utilization', requireReport('report_rental_utilization'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -981,7 +981,7 @@ router.get('/rental-utilization', requirePermission('reports'), async (req, res)
 // payments, less petty cash paid out and cash refunds paid from the drawer
 // (returns.drawer_session_id) — plus the opening float only for
 // older reconciliations that counted it with the cash (float_returned NULL).
-router.get('/cash-variance', requirePermission('reports'), async (req, res) => {
+router.get('/cash-variance', requireReport('report_cash_variance'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1057,7 +1057,7 @@ router.get('/cash-variance', requirePermission('reports'), async (req, res) => {
 // outstanding) days remaining before runCreditCheck (routes/customers.js)
 // would auto-block them, using the exact same aging rule: days since the
 // oldest unpaid credit sale vs. credit_terms_days.
-router.get('/credit-risk', requirePermission('reports'), async (req, res) => {
+router.get('/credit-risk', requireReport('report_credit_risk'), async (req, res) => {
   try {
     const { rows: customers } = await db.execute({
       sql: `SELECT c.id, c.customer_number, c.first_name || ' ' || c.last_name as customer_name,
@@ -1096,7 +1096,7 @@ router.get('/credit-risk', requirePermission('reports'), async (req, res) => {
 // discount on sales where it came off before tax — discount_pre_tax, see
 // lib/ticketDiscount.js) alongside tax actually collected, by day and by branch.
 const TAXABLE_SQL = (t = '') => `COALESCE(SUM(${t}subtotal - CASE WHEN ${t}discount_pre_tax = 1 THEN ${t}discount_amount ELSE 0 END), 0)`;
-router.get('/tax-collected', requirePermission('reports'), async (req, res) => {
+router.get('/tax-collected', requireReport('report_tax_collected'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1131,7 +1131,7 @@ router.get('/tax-collected', requirePermission('reports'), async (req, res) => {
 // Write-off / bad debt — reads account_payments rows recorded via the new
 // POST /accounts/writeoff (payment_method='writeoff'); see that endpoint's
 // comment for why write-offs live in the same table as real payments.
-router.get('/writeoffs', requirePermission('reports'), async (req, res) => {
+router.get('/writeoffs', requireReport('report_writeoffs'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1180,7 +1180,7 @@ router.get('/writeoffs', requirePermission('reports'), async (req, res) => {
 // margin report and the Customer Segment report's margin calc: revenue and
 // cost queried separately (not one item-joined query), so joining
 // transaction_items doesn't fan out a transaction-level total.
-router.get('/gross-margin', requirePermission('reports'), async (req, res) => {
+router.get('/gross-margin', requireReport('report_gross_margin'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1238,7 +1238,7 @@ const SUPPLIER_PERIOD_SQL = {
   quarter: "strftime('%Y', l.at) || '-Q' || ((CAST(strftime('%m', l.at) AS INTEGER) + 2) / 3)",
   year: "strftime('%Y', l.at)",
 };
-router.get('/supplier-item-sales', requirePermission('reports'), async (req, res) => {
+router.get('/supplier-item-sales', requireReport('report_supplier_item_sales'), async (req, res) => {
   try {
     const { start, end, branch_id, supplier_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1339,7 +1339,7 @@ router.get('/supplier-item-sales', requirePermission('reports'), async (req, res
 // Filters: branch_id, department (name, or 'none'), supplier_id.
 const PO_DEPT_SQL = `(SELECT NULLIF(TRIM(pr.department), '') FROM purchase_requests pr WHERE pr.converted_to_po_id = po.id ORDER BY pr.id LIMIT 1)`;
 const PO_RATE_SQL = `(CASE WHEN po.currency IS NOT NULL AND po.currency <> '' THEN COALESCE(po.exchange_rate, 0) ELSE 1 END)`;
-router.get('/po-by-department', requirePermission('reports'), async (req, res) => {
+router.get('/po-by-department', requireReport('report_po_by_department'), async (req, res) => {
   try {
     const s = /^\d{4}-\d{2}-\d{2}$/.test(req.query.start || '') ? req.query.start : storeDay(Date.now() - 30 * 86400000);
     const e = /^\d{4}-\d{2}-\d{2}$/.test(req.query.end || '') ? req.query.end : storeToday();
@@ -1413,7 +1413,7 @@ router.get('/po-by-department', requirePermission('reports'), async (req, res) =
 // Retail Inventory items — no services, rentals or non-inventory — 'all'
 // takes every product. on_hand is the branch's stock when branch_id is set,
 // otherwise the global stock_qty. Reachable from Reports or Inventory.
-router.get('/items-sold', requireAnyPermission('reports', 'inventory'), async (req, res) => {
+router.get('/items-sold', requireReport('report_items_sold'), async (req, res) => {
   try {
     const { start, end, branch_id, category_id, brand, q } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1498,7 +1498,7 @@ router.get('/items-sold', requireAnyPermission('reports', 'inventory'), async (r
 // return date and reason). type 'stock' (default) keeps to Retail Inventory
 // items; resolution refund|credit_note|replacement narrows it; branch_id is
 // the branch the return was processed at.
-router.get('/items-returned', requireAnyPermission('reports', 'inventory'), async (req, res) => {
+router.get('/items-returned', requireReport('report_items_returned'), async (req, res) => {
   try {
     const { start, end, branch_id, category_id, brand, q, resolution } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1589,7 +1589,7 @@ router.get('/items-returned', requireAnyPermission('reports', 'inventory'), asyn
 // overdue / back / cancelled), charges at check-in. Filters: status
 // (a state, current, all), start/end store days (hire overlaps), branch_id,
 // project_id, q. Open to Reports, Special Projects and agreement viewers.
-router.get('/special-project-rentals', requireAnyPermission('reports', 'special_projects', 'special_projects_approve', 'rentals_view_agreements'), async (req, res) => {
+router.get('/special-project-rentals', requireReport('report_sp_rentals'), async (req, res) => {
   try {
     const { status, start, end, branch_id, project_id, q } = req.query;
     const iso = /^\d{4}-\d{2}-\d{2}$/;
@@ -1607,7 +1607,7 @@ router.get('/special-project-rentals', requireAnyPermission('reports', 'special_
 // items only with include_inactive=1. value = on hand × current cost (so a
 // negative row is negative), last_sold / last_received at that location
 // (completed sales; PO receipts and receipts without a PO not reversed).
-router.get('/zero-negative-stock', requireAnyPermission('reports', 'inventory'), async (req, res) => {
+router.get('/zero-negative-stock', requireReport('report_zero_stock'), async (req, res) => {
   try {
     const { branch_id, category_id, brand, q } = req.query;
     const status = ['zero', 'negative'].includes(req.query.status) ? req.query.status : 'all';
@@ -1683,7 +1683,7 @@ router.get('/zero-negative-stock', requireAnyPermission('reports', 'inventory'),
 // taken, i.e. the checkout transaction) or 'settled' (when it was returned).
 // Cancelled agreements are left out — their deposit goes back with the
 // voided checkout transaction, not through this flow.
-router.get('/rental-deposits', requirePermission('reports'), async (req, res) => {
+router.get('/rental-deposits', requireReport('report_rental_deposits'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const basis = req.query.basis === 'settled' ? 'settled' : 'deposit';
@@ -1783,13 +1783,13 @@ router.get('/rental-deposits', requirePermission('reports'), async (req, res) =>
 // them, and the Excel / CSV export (lib/salesByDepartment.js).
 const salesByDepartment = require('../lib/salesByDepartment');
 const salespersonPerformance = require('../lib/salespersonPerformance');
-router.get('/sales-by-department', requirePermission('reports'), salesByDepartment.summaryHandler);
-router.get('/sales-by-department/transactions', requirePermission('reports'), salesByDepartment.listHandler);
-router.get('/sales-by-department/export', requirePermission('reports'), salesByDepartment.exportHandler);
+router.get('/sales-by-department', requireReport('report_sales_by_department'), salesByDepartment.summaryHandler);
+router.get('/sales-by-department/transactions', requireReport('report_sales_by_department'), salesByDepartment.listHandler);
+router.get('/sales-by-department/export', requireReport('report_sales_by_department'), salesByDepartment.exportHandler);
 
 // Salesperson Performance: quotations, sales by category and the transactions
 // behind them, per sales rep (lib/salespersonPerformance.js). A sales rep gets
-// their own figures only; managers and Reports users everyone's.
+// their own figures only, a manager (sales_manager) everyone's.
 router.get('/salesperson-performance', salespersonPerformance.requirePerformance, salespersonPerformance.summaryHandler);
 router.get('/salesperson-performance/transactions', salespersonPerformance.requirePerformance, salespersonPerformance.listHandler);
 router.get('/salesperson-performance/export', salespersonPerformance.requirePerformance, salespersonPerformance.exportHandler);
@@ -1800,7 +1800,7 @@ router.get('/salesperson-performance/export', salespersonPerformance.requirePerf
 // so this keys on the name, unlike /promotions above). Discount Card sales
 // reuse promotion_name as "{type} Discount Card" and are excluded — they
 // have their own report (/discount-card-utilization).
-router.get('/sales-by-promotion', requirePermission('reports'), async (req, res) => {
+router.get('/sales-by-promotion', requireReport('report_sales_by_promotion'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1859,7 +1859,7 @@ router.get('/sales-by-promotion', requirePermission('reports'), async (req, res)
 // Woo sync; same set the Online Orders screen uses). Orders whose
 // fulfillment_status is 'cancelled' are listed in the fulfillment breakdown
 // but kept out of the sales totals.
-router.get('/online-sales', requirePermission('reports'), async (req, res) => {
+router.get('/online-sales', requireReport('report_online_sales'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1894,7 +1894,7 @@ router.get('/online-sales', requirePermission('reports'), async (req, res) => {
 // of the day, in store-local time (settings.store_timezone; created_at is
 // stored in UTC). `days_in_range` counts how many of each weekday the range
 // holds, so the screen can show a per-day average as well as the total.
-router.get('/hourly-sales', requirePermission('reports'), async (req, res) => {
+router.get('/hourly-sales', requireReport('report_hourly_sales'), async (req, res) => {
   try {
     const { start, end, branch_id } = req.query;
     const s = start || storeDay(Date.now() - 30 * 86400000);
@@ -1983,7 +1983,7 @@ const DISCOUNT_TYPE_LABELS = {
   line: 'Line discounts (cashier)', manual: 'Ticket discounts (cashier)', promotion: 'Promotions',
   card: 'Discount cards / customer category', staff: 'Staff discount', quote: 'Quote discounts', online: 'Online coupons',
 };
-router.get('/discounts', requirePermission('reports'), async (req, res) => {
+router.get('/discounts', requireReport('report_discounts'), async (req, res) => {
   try {
     await refreshStoreTz();
     const s = req.query.start || `${storeToday().slice(0, 7)}-01`;
@@ -2132,7 +2132,7 @@ router.get('/discounts', requirePermission('reports'), async (req, res) => {
 // and the returns made on them. Money is shown before tax (limits are
 // pre-tax) with GCT and the amount paid alongside. Voided sales are listed
 // but not counted.
-router.get('/staff-purchases', requirePermission('reports'), async (req, res) => {
+router.get('/staff-purchases', requireReport('report_staff_purchases'), async (req, res) => {
   try {
     await refreshStoreTz();
     const today = storeToday();
@@ -2296,7 +2296,7 @@ router.get('/staff-purchases', requirePermission('reports'), async (req, res) =>
 // total and other tenders, card, Gift Me ref, branch, cashier, claim and
 // where the claim stands, returns on the sale. Voided sales are listed but not
 // counted. The full card number only for accounts_gift_me; else the last 4.
-router.get('/gift-me', requireAnyPermission('reports', 'accounts_gift_me'), async (req, res) => {
+router.get('/gift-me', requireReport('report_gift_me'), async (req, res) => {
   try {
     const today = storeToday();
     const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -2422,7 +2422,7 @@ router.get('/gift-me', requireAnyPermission('reports', 'accounts_gift_me'), asyn
 // pick from. Rows that didn't move stock (voided sales, transfer requests not
 // sent, transfers on their way in, cancelled transfers) come back with
 // `counted: false` so the report can show them without adding them in.
-router.get('/item-history', requireAnyPermission('reports', 'inventory'), async (req, res) => {
+router.get('/item-history', requireReport('report_item_history'), async (req, res) => {
   try {
     await refreshStoreTz();
     const today = storeToday();
@@ -2688,7 +2688,7 @@ router.get('/item-history', requireAnyPermission('reports', 'inventory'), async 
 // match; the invoice list stops at RECEIVABLES_LIMIT. Payments not yet applied
 // to an invoice are the customer's whole, whatever the other filters.
 const RECEIVABLES_LIMIT = 5000;
-router.get('/receivables', requireAnyPermission('reports', 'accounts'), async (req, res) => {
+router.get('/receivables', requireReport('report_receivables'), async (req, res) => {
   try {
     const { allReceivables } = require('../lib/arDetail');
     const { UNAPPLIED_SQL } = require('../lib/customerPayments');

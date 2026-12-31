@@ -5138,11 +5138,13 @@ async function _init() {
   // after the first-run group seed above so a brand-new DB gets them on
   // its first boot too.
   try {
-    const { can } = require('./lib/permissions');
+    const { can, reportKeysFor } = require('./lib/permissions');
     const { rows: groups } = await db.execute({ sql: 'SELECT id, name, permissions FROM security_groups', args: [] });
     for (const g of groups) {
       const perms = JSON.parse(g.permissions || '{}');
       let changed = false;
+      const reportKeys = reportKeysFor(perms);
+      if (Object.keys(reportKeys).length) { Object.assign(perms, reportKeys); changed = true; }
       if (!('user-sessions' in perms)) { perms['user-sessions'] = can(perms, 'security'); changed = true; }
       if (!('sessions_logout' in perms)) { perms.sessions_logout = can(perms, 'security_manage'); changed = true; }
       if (!('assessment' in perms)) { perms.assessment = can(perms, 'employees'); changed = true; }
