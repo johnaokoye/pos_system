@@ -232,7 +232,7 @@ test('a USD quote keeps its rate until it expires, through edit, convert and pay
   await page.evaluate(() => App.closeModal());
 
   // Expired: today's rate, on the ticket and on the sale.
-  const old = await api(page, 'POST', '/quotations', { currency: 'USD', customer_id: c.id, branch_id: 1, employee_id: 1, valid_until: await day(-1), items: [{ product_id: p.id, quantity: 1, unit_price: 1000 }] });
+  const old = await api(page, 'POST', '/quotations', { currency: 'USD', customer_id: c.id, branch_id: 1, employee_id: 1, valid_until: await day(-1), validity_override_pin: '1234', validity_override_reason: 'Expired on purpose', items: [{ product_id: p.id, quantity: 1, unit_price: 1000 }] });
   await setRate(page, 150);
   await page.evaluate(id => App.loadQuoteToCart(id), old.id);
   expect(await page.evaluate(() => App._ticketCurrency)).toEqual({ currency: 'USD', exchange_rate: 150 });

@@ -13,3 +13,4 @@ Test files: `auth.spec.js`, `dashboard.spec.js`, `pos.spec.js`, `inventory.spec.
 - `salesperson-performance.spec.js` — figures, drill-down, exports; a rep sees only their own, managers everyone
 - `cycle-count-zeros.spec.js` — cycle count import: zeros in a file skipped unless confirmed, uncounted items keep their stock after commit
 - `forwarder-portal.spec.js` — supplier / freight forwarder login: only their own POs, everything else refused, items / costs / documents, sources per line, packs, reimbursable, exports, staff panel and list filter, close-short status
+- `quote-validity.spec.js` — quotes valid 30 days; any other date needs a PIN and reason on the server and the form, kept on edits, standalone permission

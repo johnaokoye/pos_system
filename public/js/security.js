@@ -396,6 +396,16 @@ Object.assign(App, {
             </label>
           </div>
           <div class="form-group">
+            <label>Quotations</label>
+            <label class="perm-item" style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin-top:6px">
+              <input type="checkbox" id="sg-quote-validity" ${perms.quotations_validity_override ? 'checked' : ''} style="margin-top:2px;flex-shrink:0">
+              <span>
+                <strong>Authorize Quote Validity Override</strong><br>
+                <span style="font-size:12px;color:var(--text-muted)">Quotes are valid for 30 days; members of this group can allow another period with their PIN. Separate from Quotations access, so it isn't granted with the Quotations module.</span>
+              </span>
+            </label>
+          </div>
+          <div class="form-group">
             <label>Layaway</label>
             <label class="perm-item" style="padding:10px 12px;border:1px solid var(--border);border-radius:6px;display:flex;align-items:flex-start;gap:10px;cursor:pointer;margin-top:6px">
               <input type="checkbox" id="sg-layaway-reverse" ${perms.layaway_reverse ? 'checked' : ''} style="margin-top:2px;flex-shrink:0">
@@ -530,7 +540,7 @@ Object.assign(App, {
     const description = document.getElementById('sg-desc').value.trim();
     if (!name) { this.alert('Name required', 'error'); return; }
     // Start from the stored blob so keys outside _permissionTree survive a save.
-    const permissions = { ...(id ? this._sgEditingPerms : {}), multi_branch_access: document.getElementById('sg-multi-branch')?.checked || false, pos_view_margin: document.getElementById('sg-pos-margin')?.checked || false, customers_credit_block: document.getElementById('sg-credit-block')?.checked || false, customers_assign_salesperson: document.getElementById('sg-assign-salesperson')?.checked || false, customers_discount_category: document.getElementById('sg-discount-category')?.checked || false, pos_receive_payment: document.getElementById('sg-receive-payment')?.checked || false, pos_petty_cash: document.getElementById('sg-petty-cash')?.checked || false, returns_override: document.getElementById('sg-returns-override')?.checked || false, layaway_reverse: document.getElementById('sg-layaway-reverse')?.checked || false, consignment_receive_owned: document.getElementById('sg-consignment-receive-owned')?.checked || false, customers_legacy_credit: document.getElementById('sg-legacy-credit')?.checked || false, customers_legacy_credit_void: document.getElementById('sg-legacy-credit-void')?.checked || false };
+    const permissions = { ...(id ? this._sgEditingPerms : {}), multi_branch_access: document.getElementById('sg-multi-branch')?.checked || false, pos_view_margin: document.getElementById('sg-pos-margin')?.checked || false, customers_credit_block: document.getElementById('sg-credit-block')?.checked || false, customers_assign_salesperson: document.getElementById('sg-assign-salesperson')?.checked || false, customers_discount_category: document.getElementById('sg-discount-category')?.checked || false, pos_receive_payment: document.getElementById('sg-receive-payment')?.checked || false, pos_petty_cash: document.getElementById('sg-petty-cash')?.checked || false, returns_override: document.getElementById('sg-returns-override')?.checked || false, quotations_validity_override: document.getElementById('sg-quote-validity')?.checked || false, layaway_reverse: document.getElementById('sg-layaway-reverse')?.checked || false, consignment_receive_owned: document.getElementById('sg-consignment-receive-owned')?.checked || false, customers_legacy_credit: document.getElementById('sg-legacy-credit')?.checked || false, customers_legacy_credit_void: document.getElementById('sg-legacy-credit-void')?.checked || false };
     this._permissionTree.forEach(mod => {
       permissions[mod.key] = document.getElementById(`perm-${mod.key}`)?.checked || false;
       mod.subs.forEach(s => { permissions[s.key] = document.getElementById(`perm-${s.key}`)?.checked || false; });

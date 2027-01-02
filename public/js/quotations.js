@@ -598,7 +598,7 @@ Object.assign(App, {
           <div class="input-row">
             <div class="form-group" id="qt-valid-group"><label>Valid Until</label>
               <div style="display:flex;gap:6px">
-                <select id="qt-valid-preset" style="width:120px;flex-shrink:0" data-base="${q&&q.created_at?String(q.created_at).slice(0,10):''}" onchange="App._applyQuoteExpiryPreset()" title="Quote expiry, counted from the quote date">
+                <select id="qt-valid-preset" style="width:120px;flex-shrink:0" data-base="${q&&q.created_at?this._storeDay(q.created_at):''}" data-saved="${q&&q.valid_until?String(q.valid_until).slice(0,10):''}" onchange="App._applyQuoteExpiryPreset()" title="Quote expiry, counted from the quote date. 30 days is standard; anything else needs a manager's PIN">
                   <option value="">Custom date</option>
                   <option value="30">30 days</option>
                   <option value="60">60 days</option>
@@ -614,6 +614,13 @@ Object.assign(App, {
               <p id="qt-rate-note" style="font-size:11px;color:var(--text-muted);margin:4px 0 0">${this._quoteRateNote()}</p>
             </div>` : ''}
             <div class="form-group"><label>Discount ($)</label><input id="qt-disc" type="number" step="0.01" value="${q?this._qIn(q.discount_amount):0}" oninput="App.calcQuoteTotal()"></div>
+          </div>
+          <div id="qt-validity-override" style="display:none;border:1px solid var(--warning);border-radius:6px;padding:10px 12px;margin-bottom:12px">
+            <div style="font-size:12px;margin-bottom:8px">Quotes are valid for 30 days. Another period needs a manager's authorization, which is recorded on the quote.</div>
+            <div class="input-row">
+              <div class="form-group" style="flex:0 0 200px;margin-bottom:0"><label>Manager Override PIN *</label><input type="password" id="qt-validity-pin" inputmode="numeric" autocomplete="off" placeholder="Manager enters their PIN"></div>
+              <div class="form-group" style="margin-bottom:0"><label>Reason *</label><input id="qt-validity-reason" maxlength="300" placeholder="e.g. Government tender needs 90 days"></div>
+            </div>
           </div>
           <div class="input-row">
             <div class="form-group" id="qt-po-group" style="flex:0 0 220px"><label>Customer P.O. #</label><input id="qt-po" value="${this.escapeAttr(q&&q.po_number)}" placeholder="Optional — prints on the invoice"></div>
@@ -786,16 +793,11 @@ Object.assign(App, {
     const ratePlanGroup = document.getElementById('qt-rateplan-group');
     if (ratePlanGroup) ratePlanGroup.style.display = type==='rental' ? '' : 'none';
     if (type === 'rental') this._refreshQuoteRatePlan();
-    // Retail quotes default Valid Until to 30 days out when the field hasn't
-    // been touched yet — a fresh new-quote render, or toggling back from
-    // Rental — same idea as the rental Due Date field defaulting to
-    // tomorrow. Never overwrites an already-populated value (editing an
-    // existing quote, or a date the user already entered/cleared-and-kept).
-    if (type === 'retail') {
+    // A new retail or Special Project quote starts at the standard 30 days.
+    // Never overwrites a date already there, or an older quote saved without one.
+    if (type !== 'rental' && !this._editingQuoteId) {
       const validInput = document.getElementById('qt-valid');
-      if (validInput && !validInput.value) {
-        validInput.value = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-      }
+      if (validInput && !validInput.value) validInput.value = this._quoteExpiryAfter(30);
     }
     this._syncQuoteExpiryPreset();
     this._applyQuoteCustomerFilter(type);
@@ -1326,21 +1328,37 @@ Object.assign(App, {
   },
 
   // Valid Until's 30/60/90-day dropdown. Counted from the quote's own date
-  // (data-base — today for a new quote), so re-picking "60 days" on an
+  // (data-base — today for a new quote), on the store clock, so re-picking "60 days" on an
   // older quote doesn't quietly push it further out than intended. The date
   // picker stays fully editable; any other date shows as "Custom date".
+  // Anything but 30 days needs a manager's PIN and a reason
+  // (#qt-validity-override), enforced by lib/quoteValidity.js.
   _quoteExpiryBase() {
     const base = document.getElementById('qt-valid-preset')?.dataset.base;
-    return base || new Date().toISOString().slice(0, 10);
+    return base || this._storeDay(new Date());
+  },
+
+  _quoteExpiryAfter(days) {
+    const d = new Date(`${this._quoteExpiryBase()}T00:00:00Z`);
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  },
+
+  // Mirrors resolveValidity: the standard date, no date (saved as the
+  // standard one) and a saved quote's own date need nothing.
+  _quoteValidityNeedsOverride() {
+    const value = document.getElementById('qt-valid')?.value;
+    if (this._quoteType === 'rental' || !value) return false;
+    return value !== this._quoteExpiryAfter(30) && value !== document.getElementById('qt-valid-preset')?.dataset.saved;
   },
 
   _applyQuoteExpiryPreset() {
     const days = parseInt(document.getElementById('qt-valid-preset')?.value);
     const input = document.getElementById('qt-valid');
-    if (!days || !input) return;
-    const d = new Date(`${this._quoteExpiryBase()}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + days);
-    input.value = d.toISOString().slice(0, 10);
+    if (!input) return;
+    if (!days) { input.focus(); return; }
+    input.value = this._quoteExpiryAfter(days);
+    this._syncQuoteExpiryPreset();
   },
 
   _syncQuoteExpiryPreset() {
@@ -1349,6 +1367,8 @@ Object.assign(App, {
     if (!sel) return;
     const days = value ? Math.round((new Date(`${value}T00:00:00Z`) - new Date(`${this._quoteExpiryBase()}T00:00:00Z`)) / 86400000) : null;
     sel.value = [30, 60, 90].includes(days) ? String(days) : '';
+    const box = document.getElementById('qt-validity-override');
+    if (box) box.style.display = this._quoteValidityNeedsOverride() ? '' : 'none';
   },
 
   // Special Projects only — live cost-vs-price markup readout on a line,
@@ -1809,6 +1829,13 @@ Object.assign(App, {
     }
 
     const valid_until = document.getElementById('qt-valid').value;
+    const validityOverride = {};
+    if (this._quoteValidityNeedsOverride()) {
+      const pin = document.getElementById('qt-validity-pin'), reason = document.getElementById('qt-validity-reason');
+      if (!pin.value.trim()) { this.alert('Quotes are valid for 30 days — a manager must enter their PIN to allow a different date', 'warning'); pin.focus(); return; }
+      if (!reason.value.trim()) { this.alert('Enter why this quote is not valid for the standard 30 days', 'warning'); reason.focus(); return; }
+      Object.assign(validityOverride, { validity_override_pin: pin.value.trim(), validity_override_reason: reason.value.trim() });
+    }
     const items = [];
     let snClash = null, deliveryErr = null;
     document.querySelectorAll('#qt-items > [id^="qt-item-"]').forEach(row => {
@@ -1908,7 +1935,7 @@ Object.assign(App, {
     if (!items.length) { this.alert('Add at least one item', 'error'); return; }
     const isSpecialProject = this._quoteType === 'special_project';
     try {
-      const payload = { customer_id: customer_id||null, branch_id: branch_id||null, currency: this._quoteFx?.currency || '', discount_amount, notes, valid_until: valid_until||null, po_number: document.getElementById('qt-po')?.value.trim() || null, ship_to, items };
+      const payload = { customer_id: customer_id||null, branch_id: branch_id||null, currency: this._quoteFx?.currency || '', discount_amount, notes, valid_until: valid_until||null, ...validityOverride, po_number: document.getElementById('qt-po')?.value.trim() || null, ship_to, items };
       // Only on create — see the matching comment on the rental branch above.
       if (!this._editingQuoteId) payload.employee_id = this.currentUser.id;
       if (!this._editingQuoteId && this._quoteLeadId) payload.lead_id = this._quoteLeadId;
@@ -2080,7 +2107,7 @@ Object.assign(App, {
           ${this._quoteCreditBanner(q)}
           <div class="two-col" style="margin-bottom:14px;font-size:13px">
             <div><strong>Customer:</strong> ${q.customer_name||'Walk-in'}<br><strong>Phone:</strong> ${q.customer_phone||'-'}<br><strong>Email:</strong> ${q.customer_email||'-'}</div>
-            <div><strong>Date:</strong> ${this.fmtDate(q.created_at)}<br><strong>${isRental?'Due Date':'Valid Until'}:</strong> ${(isRental?q.due_date:q.valid_until) ? this.fmtDate(isRental?q.due_date:q.valid_until) : 'N/A'}<br><strong>Branch:</strong> ${q.branch_name||'-'}<br>${isRental ? `<strong>Rate:</strong> ${this._ratePlanLabel(q.rate_plan)}<br>` : ''}<strong>Assigned to:</strong> ${q.employee_name||'-'}${q.original_employee_name && q.employee_name !== q.original_employee_name ? `<br><strong>Sale credited to:</strong> ${q.original_employee_name} <span class="badge-pill badge-info" style="font-size:10px" title="Reassigned for completion — commission still goes to the original salesperson">reassigned</span>` : ''}</div>
+            <div><strong>Date:</strong> ${this.fmtDate(q.created_at)}<br><strong>${isRental?'Due Date':'Valid Until'}:</strong> ${(isRental?q.due_date:q.valid_until) ? this.fmtDate(isRental?q.due_date:q.valid_until) : 'N/A'}${!isRental && q.validity_override_by ? `<div id="qv-validity-override" style="font-size:12px;color:var(--text-muted)">Not the standard 30 days — allowed by ${this.escapeAttr(q.validity_override_by_name)}: ${this.escapeAttr(q.validity_override_reason)}</div>` : '<br>'}<strong>Branch:</strong> ${q.branch_name||'-'}<br>${isRental ? `<strong>Rate:</strong> ${this._ratePlanLabel(q.rate_plan)}<br>` : ''}<strong>Assigned to:</strong> ${q.employee_name||'-'}${q.original_employee_name && q.employee_name !== q.original_employee_name ? `<br><strong>Sale credited to:</strong> ${q.original_employee_name} <span class="badge-pill badge-info" style="font-size:10px" title="Reassigned for completion — commission still goes to the original salesperson">reassigned</span>` : ''}</div>
           </div>
           ${q.ship_to ? `<div style="border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:12px;font-size:13px"><strong>Ship To:</strong> ${this.escapeAttr(q.ship_to.replace(/\n/g, ', '))}</div>` : ''}
           ${itemsTable}

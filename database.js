@@ -4436,6 +4436,11 @@ async function _init() {
     // stay in base; NULL = base currency, rate = base per 1 unit.
     'ALTER TABLE quotations ADD COLUMN currency TEXT',
     'ALTER TABLE quotations ADD COLUMN exchange_rate REAL',
+    // Who allowed a Valid Until other than the standard 30 days, and why
+    // (lib/quoteValidity.js).
+    'ALTER TABLE quotations ADD COLUMN validity_override_by INTEGER REFERENCES employees(id)',
+    'ALTER TABLE quotations ADD COLUMN validity_override_at DATETIME',
+    'ALTER TABLE quotations ADD COLUMN validity_override_reason TEXT',
     'ALTER TABLE transactions ADD COLUMN currency TEXT',
     'ALTER TABLE transactions ADD COLUMN exchange_rate REAL',
     'ALTER TABLE rental_agreements ADD COLUMN currency TEXT',
@@ -5410,6 +5415,13 @@ async function _init() {
       // Administrator and Manager.
       if (!('returns_override' in perms)) {
         perms.returns_override = /^(administrator|manager)$/i.test(String(g.name || '').trim());
+        changed = true;
+      }
+      // Allowing, with a PIN, a quote valid for anything but 30 days —
+      // standalone (not inherited with the Quotations module, which cashiers
+      // have); starts on the groups that already authorize returns.
+      if (!('quotations_validity_override' in perms)) {
+        perms.quotations_validity_override = perms.returns_override === true;
         changed = true;
       }
       // Authorizing, with a PIN, the reopening of a completed layaway (its

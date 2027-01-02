@@ -15,6 +15,7 @@ const { RENT_PERIOD_UNITS, quoteLineForSale } = require('../lib/quoteLines');
 const { attachProjectDeposit } = require('../lib/projectDeposits');
 const docCurrency = require('../lib/docCurrency');
 const { shipToFor } = require('../lib/shipTo');
+const { resolveValidity } = require('../lib/quoteValidity');
 const { storeToday, storeOffsetModifier, storeTodaySql } = require('../lib/storeTime');
 const { projectRentalCountsSql, projectRentalFilterSql } = require('../lib/spRentals');
 const multer = require('multer');
@@ -60,7 +61,7 @@ const canSeeSpecialProjects = req => can(req.employee && req.employee.permission
 router.get('/', async (req, res) => {
   try {
     const { status, customer_id, quote_number, quote_type, types, customer, start, end, special_order, q: search, employee_id, assigned_employee_id, reassigned, branch_id, converted, rentals, limit = 100 } = req.query;
-    let sql = `SELECT q.*, ${projectRentalCountsSql('q')}, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE 1=1`;
+    let sql = `SELECT q.*, ${projectRentalCountsSql('q')}, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, ve.first_name || ' ' || ve.last_name as validity_override_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN employees ve ON q.validity_override_by = ve.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE 1=1`;
     const params = [];
     if (status) { sql += ' AND q.status = ?'; params.push(status); }
     if (quote_type) { sql += ' AND q.quote_type = ?'; params.push(quote_type); }
@@ -285,7 +286,7 @@ router.post('/rental-line-estimate', requirePermission('special_projects'), asyn
 
 router.get('/:id', async (req, res) => {
   try {
-    const { rows: [quote] } = await db.execute({ sql: `SELECT q.*, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, c.email as customer_email, c.phone as customer_phone, c.address as customer_address, c.city as customer_city, c.state as customer_state, c.zip as customer_zip, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE q.id = ?`, args: [req.params.id] });
+    const { rows: [quote] } = await db.execute({ sql: `SELECT q.*, c.first_name || ' ' || c.last_name as customer_name, c.customer_number, c.customer_type, c.email as customer_email, c.phone as customer_phone, c.address as customer_address, c.city as customer_city, c.state as customer_state, c.zip as customer_zip, e.first_name || ' ' || e.last_name as employee_name, oe.first_name || ' ' || oe.last_name as original_employee_name, ae.first_name || ' ' || ae.last_name as approved_by_name, re.first_name || ' ' || re.last_name as rejected_by_name, ve.first_name || ' ' || ve.last_name as validity_override_by_name, b.name as branch_name, t.transaction_number as converted_tx_number, ra.agreement_number as converted_agreement_number, ra.status as converted_agreement_status, ${IS_SPECIAL_ORDER_SQL} as is_special_order, ${CREDIT_COLS} FROM quotations q LEFT JOIN customers c ON q.customer_id = c.id LEFT JOIN employees e ON q.employee_id = e.id LEFT JOIN employees oe ON q.original_employee_id = oe.id LEFT JOIN employees ae ON q.approved_by = ae.id LEFT JOIN employees re ON q.rejected_by = re.id LEFT JOIN employees ve ON q.validity_override_by = ve.id LEFT JOIN branches b ON q.branch_id = b.id LEFT JOIN transactions t ON q.converted_to_tx = t.id LEFT JOIN rental_agreements ra ON q.converted_to_agreement_id = ra.id WHERE q.id = ?`, args: [req.params.id] });
     if (!quote) return res.status(404).json({ error: 'Not found' });
     if (quote.quote_type === 'special_project' && !canSeeSpecialProjects(req)) return res.status(403).json({ error: 'Missing permission: special_projects' });
     const { rows: items } = await db.execute({ sql: QUOTE_ITEMS_SELECT, args: [req.params.id] });
@@ -838,13 +839,13 @@ router.post('/', async (req, res) => {
     if (isSpecialProject && !req.apiKey && !can(req.employee && req.employee.permissions, 'special_projects')) {
       return res.status(403).json({ error: 'Missing permission: special_projects' });
     }
-    // Retail quotes default to a 30-day validity window when the caller
-    // doesn't specify one — the UI already pre-fills this (see
-    // _applyQuoteTypeVisibility in public/js/quotations.js), but this covers any
-    // other caller (an API key, say) that posts a retail quote directly.
-    const retailValidUntil = (!isRental && !isSpecialProject && !valid_until)
-      ? new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10)
-      : valid_until;
+    // 30 days, or a manager's override (lib/quoteValidity.js). A rental quote
+    // has a due date instead.
+    let validity = { valid_until: valid_until || null };
+    if (!isRental) {
+      try { validity = await resolveValidity(db, req.body, { apiKey: !!req.apiKey }); }
+      catch(e) { return res.status(e.status || 500).json({ error: e.message, code: e.code }); }
+    }
 
     const quote_number = await nextNumber(db, 'quotations', 'quote_number', 'QT-', 6);
 
@@ -869,13 +870,13 @@ router.post('/', async (req, res) => {
       // POST /transactions' quote_id handling).
       const result = await tx.execute({ sql: `INSERT INTO quotations
         (quote_number,customer_id,employee_id,original_employee_id,branch_id,subtotal,tax_amount,discount_amount,total,notes,valid_until,quote_type,due_date,
-         delivery_required,delivery_cost,delivery_address,pickup_required,pickup_cost,operator_required,operator_fee,pickup_address,rate_plan,po_number,currency,exchange_rate,ship_to)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        args: [quote_number, customer_id||null, employee_id||req.employee?.id||null, employee_id||req.employee?.id||null, branch_id||null, subtotal, tax_amount, disc, total, notes||null, retailValidUntil||null, isRental ? 'rental' : (isSpecialProject ? 'special_project' : 'retail'), isRental ? due_date : null,
+         delivery_required,delivery_cost,delivery_address,pickup_required,pickup_cost,operator_required,operator_fee,pickup_address,rate_plan,po_number,currency,exchange_rate,ship_to,validity_override_by,validity_override_at,validity_override_reason)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        args: [quote_number, customer_id||null, employee_id||req.employee?.id||null, employee_id||req.employee?.id||null, branch_id||null, subtotal, tax_amount, disc, total, notes||null, validity.valid_until, isRental ? 'rental' : (isSpecialProject ? 'special_project' : 'retail'), isRental ? due_date : null,
           isRental && delivery_required ? 1 : 0, isRental && delivery_required ? parseFloat(delivery_cost||0) : 0, isRental && delivery_required ? (delivery_address||null) : null,
           isRental && pickup_required ? 1 : 0, isRental && pickup_required ? parseFloat(pickup_cost||0) : 0,
           isRental && operator_required ? 1 : 0, isRental && operator_required ? parseFloat(operator_fee||0) : 0,
-          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo] });
+          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo, validity.by || null, validity.at || null, validity.reason || null] });
       const quoteId = Number(result.lastInsertRowid);
       if (isRental) {
         // No sources/branch-split concept for rentals — one location per
@@ -961,6 +962,12 @@ router.put('/:id', async (req, res) => {
     if (isRental && delivery_required && !String(delivery_address || '').trim()) return res.status(400).json({ error: "Enter the delivery address — ask the customer where it's going, even if it's their own address" });
     if (isRental && pickup_required && !String(pickup_address || '').trim()) return res.status(400).json({ error: "Enter the pickup address — ask the customer where it's being collected from, even if it's their own address" });
 
+    let validity = { valid_until: valid_until || null };
+    if (!isRental) {
+      try { validity = await resolveValidity(db, req.body, { quote, apiKey: !!req.apiKey }); }
+      catch(e) { return res.status(e.status || 500).json({ error: e.message, code: e.code }); }
+    }
+
     let subtotal, tax_amount, processedItems;
     try {
       ({ subtotal, tax_amount, processedItems } = isRental
@@ -982,12 +989,12 @@ router.put('/:id', async (req, res) => {
         await tx.execute({ sql: 'UPDATE quotations SET credit_released_by = NULL, credit_released_at = NULL, credit_release_reason = NULL WHERE id = ?', args: [quote.id] });
       }
       await tx.execute({ sql: `UPDATE quotations SET customer_id=?, employee_id=?, branch_id=?, subtotal=?, tax_amount=?, discount_amount=?, total=?, notes=?, valid_until=?, due_date=?,
-        delivery_required=?, delivery_cost=?, delivery_address=?, pickup_required=?, pickup_cost=?, operator_required=?, operator_fee=?, pickup_address=?, rate_plan=?, po_number=?, currency=?, exchange_rate=?, ship_to=? WHERE id=?`,
-        args: [customer_id||null, employee_id||quote.employee_id||null, branch_id||null, subtotal, tax_amount, disc, total, notes||null, valid_until||null, isRental ? (due_date || quote.due_date) : null,
+        delivery_required=?, delivery_cost=?, delivery_address=?, pickup_required=?, pickup_cost=?, operator_required=?, operator_fee=?, pickup_address=?, rate_plan=?, po_number=?, currency=?, exchange_rate=?, ship_to=?, validity_override_by=?, validity_override_at=?, validity_override_reason=? WHERE id=?`,
+        args: [customer_id||null, employee_id||quote.employee_id||null, branch_id||null, subtotal, tax_amount, disc, total, notes||null, validity.valid_until, isRental ? (due_date || quote.due_date) : null,
           isRental && delivery_required ? 1 : 0, isRental && delivery_required ? parseFloat(delivery_cost||0) : 0, isRental && delivery_required ? (delivery_address||null) : null,
           isRental && pickup_required ? 1 : 0, isRental && pickup_required ? parseFloat(pickup_cost||0) : 0,
           isRental && operator_required ? 1 : 0, isRental && operator_required ? parseFloat(operator_fee||0) : 0,
-          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo, quote.id] });
+          isRental && pickup_required ? String(pickup_address).trim() : null, ratePlan, String(req.body.po_number || '').trim() || null, fx ? fx.currency : null, fx ? fx.exchange_rate : null, shipTo, validity.by || null, validity.at || null, validity.reason || null, quote.id] });
       await tx.execute({ sql: 'DELETE FROM quotation_items WHERE quote_id = ?', args: [quote.id] });
       if (isRental) {
         for (const item of processedItems) {
