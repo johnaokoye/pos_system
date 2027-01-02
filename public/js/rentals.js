@@ -627,7 +627,7 @@ Object.assign(App, {
             <option value="equipment">Sort: Equipment first</option>
             <option value="tool">Sort: Tools first</option>
           </select>
-          <button class="btn btn-secondary btn-sm" onclick="App.exportRentalItemsCsv()" title="Export rental items to CSV">&#8659; Export CSV</button>
+          <button class="btn btn-secondary btn-sm" onclick="App.exportRentalItemsCsv()" title="Export the rental items shown — search, branch, type and class filters apply">&#8659; Export CSV</button>
           ${this.can('rentals_manage_items') ? `
           <a class="btn btn-secondary btn-sm" href="/api/products/export/rentals/template" download title="Download import template">&#8659; Template</a>
           <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0" title="Import rental items from CSV or Excel">&#8657; Import<input type="file" accept=".csv,.tsv,.txt,.xls,.xlsx" style="display:none" onchange="App.importRentalItemsCsv(this)"></label>
@@ -657,12 +657,15 @@ Object.assign(App, {
     else this._riSearchTimer = setTimeout(() => this._filterRentalItemsTable(), 200);
   },
 
+  // The items the list shows: every filter box goes along.
   exportRentalItemsCsv() {
     const a = document.createElement('a');
     const q = new URLSearchParams();
     if (this._riSort) q.set('sort', this._riSort);
-    const cls = document.getElementById('ri-class-filter')?.value;
-    if (cls) q.set('class', cls);
+    for (const [key, id] of [['class', 'ri-class-filter'], ['q', 'ri-search'], ['branch', 'ri-branch-filter'], ['type', 'ri-type-filter']]) {
+      const value = (document.getElementById(id)?.value || '').trim();
+      if (value) q.set(key, value);
+    }
     a.href = '/api/products/export/rentals' + (q.toString() ? `?${q}` : '');
     a.download = '';
     document.body.appendChild(a);

@@ -872,8 +872,14 @@ router.get('/export/rentals', requirePermission('rentals_manage_items'), async (
     const sortClass = ['equipment', 'tool'].includes(req.query.sort) ? req.query.sort : null;
     // ?class=equipment|tool exports only that classification (the list's Class box).
     const onlyClass = ['equipment', 'tool'].includes(req.query.class) ? req.query.class : null;
-    const { rows: rentals } = await db.execute({ sql: `SELECT p.id, p.sku, p.name, p.description, p.long_description, p.model_number, p.size, c.name as category_name,
+    // ?q, ?branch (an id or "unassigned") and ?type=accessory|item are the list's
+    // other boxes, matched the way App._filterRentalItemsTable does.
+    const search = String(req.query.q || '').trim().toLowerCase();
+    const branch = String(req.query.branch || '');
+    const type = ['accessory', 'item'].includes(req.query.type) ? req.query.type : null;
+    const { rows: allRentals } = await db.execute({ sql: `SELECT p.id, p.sku, p.name, p.description, p.long_description, p.model_number, p.size, c.name as category_name,
       (SELECT b.name FROM branch_inventory bi JOIN branches b ON bi.branch_id = b.id WHERE bi.product_id = p.id LIMIT 1) as branch_name,
+      (SELECT bi.branch_id FROM branch_inventory bi WHERE bi.product_id = p.id LIMIT 1) as assigned_branch_id,
       p.stock_qty, p.min_stock, p.tax_rate, p.taxable, p.rental_classification,
       p.rental_rate as daily_rate, p.rental_weekly_rate as weekly_rate, p.rental_monthly_rate as monthly_rate, p.rental_hourly_rate as hourly_rate,
       p.replacement_value, p.acquisition_date, p.cost, p.last_cost, p.is_accessory, p.active
@@ -890,17 +896,27 @@ router.get('/export/rentals', requirePermission('rentals_manage_items'), async (
 
     // An accessory stocked at several locations gets one row per location
     // (with that location's count), so the file re-imports cleanly.
-    const { rows: accStock } = await db.execute({ sql: `SELECT bi.product_id, b.name AS branch_name, bi.stock_qty FROM branch_inventory bi
+    const { rows: accStock } = await db.execute({ sql: `SELECT bi.product_id, bi.branch_id, b.name AS branch_name, bi.stock_qty FROM branch_inventory bi
       JOIN branches b ON b.id = bi.branch_id JOIN products p ON p.id = bi.product_id WHERE p.is_rental = 1 AND p.is_accessory = 1 ORDER BY b.name`, args: [] });
     const accStockById = new Map();
     for (const r of accStock) (accStockById.get(r.product_id) || accStockById.set(r.product_id, []).get(r.product_id)).push(r);
+
+    // With a branch chosen, an accessory keeps only that branch's row.
+    const atBranch = l => !branch || branch === 'unassigned' || String(l.branch_id) === branch;
+    const rentals = allRentals.filter(p => {
+      if (type && (type === 'accessory') !== !!p.is_accessory) return false;
+      if (search && !String(p.name || '').toLowerCase().includes(search) && !String(p.sku || '').toLowerCase().includes(search)) return false;
+      if (!branch) return true;
+      if (branch === 'unassigned') return !p.assigned_branch_id;
+      return p.is_accessory ? (accStockById.get(p.id) || []).some(atBranch) : String(p.assigned_branch_id) === branch;
+    });
 
     const headers = ['sku','name','description','long_description','model_number','size','category_name','branch_name','stock_qty','min_stock','tax_rate','taxable','rental_classification','daily_rate','weekly_rate','monthly_rate','hourly_rate','replacement_value','acquisition_date','cost','last_cost','is_accessory','active'];
     const csvRows = [headers.join(',')];
     for (const p of rentals) {
       const locations = p.is_accessory ? accStockById.get(p.id) : null;
       if (!locations) { csvRows.push(headers.map(h => escape(p[h])).join(',')); continue; }
-      for (const l of locations) csvRows.push(headers.map(h => escape({ ...p, branch_name: l.branch_name, stock_qty: l.stock_qty }[h])).join(','));
+      for (const l of locations.filter(atBranch)) csvRows.push(headers.map(h => escape({ ...p, branch_name: l.branch_name, stock_qty: l.stock_qty }[h])).join(','));
     }
 
     const timestamp = new Date().toISOString().slice(0, 10);
